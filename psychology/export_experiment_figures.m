@@ -17,6 +17,8 @@ export_experiment_003(fullfile(assets_dir, '003-body-self-model-split.png'));
 export_experiment_004_figure(fullfile(assets_dir, '004-felt-energy-observation.png'));
 export_experiment_005_figure(fullfile(assets_dir, '005-body-limited-mobilization.png'));
 export_experiment_006_figure(fullfile(assets_dir, '006-felt-energy-damping.png'));
+export_experiment_007_figure(fullfile(assets_dir, '007-softened-felt-energy-damping.png'));
+export_experiment_008_figure(fullfile(assets_dir, '008-activation-buffered-vitality.png'));
 
 end
 

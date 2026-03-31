@@ -53,7 +53,10 @@ PG.rewardFatiguePenalty  = 0.09;
 PG.observedFatigueLoad   = 0.24;
 PG.feltEnergyOpportunityBoost = 0.14;
 PG.feltEnergyFatiguePenalty   = 0.16;
-PG.feltEnergyBodyFloor        = 0.25;
+PG.feltEnergyBodyFloor        = 0.40;
+PG.feltEnergyBodyExponent     = 0.55;
+PG.feltEnergyActivationBuffer = 0.60;
+PG.feltEnergyFatigueFloor     = 0.30;
 
 % process initial conditions: different bodies for different phenotypes
 capacity0   = 1.00 + 0.35 * maniaBias - 0.35 * depressionBias;

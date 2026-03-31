@@ -38,3 +38,5 @@ Each experiment file should capture:
 - [004-felt-energy-observation.md](/Users/fnx/code/active-inference/docs/experiments/004-felt-energy-observation.md) - Separate felt energy from realized output and reward in the observation model
 - [005-body-limited-mobilization.md](/Users/fnx/code/active-inference/docs/experiments/005-body-limited-mobilization.md) - Make action depend on bodily leverage and retune capacity adaptation
 - [006-felt-energy-damping.md](/Users/fnx/code/active-inference/docs/experiments/006-felt-energy-damping.md) - Make subjective vitality depend more strongly on bodily availability
+- [007-softened-felt-energy-damping.md](/Users/fnx/code/active-inference/docs/experiments/007-softened-felt-energy-damping.md) - Keep bodily damping in felt energy, but soften it so healthy and manic retain more lift
+- [008-activation-buffered-vitality.md](/Users/fnx/code/active-inference/docs/experiments/008-activation-buffered-vitality.md) - Let strong mobilization temporarily buffer the felt impact of fatigue

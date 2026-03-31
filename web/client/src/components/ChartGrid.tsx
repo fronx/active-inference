@@ -275,7 +275,7 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
           <div className="glossary-item">
             <code>felt energy</code>
             <p>Intuitive: how energized the person feels.</p>
-            <p>Mechanical: an interoceptive observation derived from reserve-scaled activation, opportunity boost, and fatigue penalty.</p>
+            <p>Mechanical: an interoceptive observation derived from reserve-scaled activation, opportunity boost, and an activation-buffered fatigue penalty.</p>
           </div>
           <div className="glossary-item">
             <code>realized energy</code>

@@ -829,9 +829,9 @@ export function FullMathSheetModal({
 
   if (!open) return null;
 
-  const handleSelectSheetSlot = (slot: LoopSlotId) => {
+  const handleSelectSheetSlot = (slot: LoopSlotId | null) => {
     setSelectedSlot((cur) => {
-      const next = cur === slot ? null : slot;
+      const next = slot === null || cur === slot ? null : slot;
       setActiveRole(next === "sense" ? "precision" : next);
       return next;
     });

@@ -7,7 +7,6 @@ import {
 } from "../engine/fieldEngine";
 import {
   ActiveInferenceLoop,
-  LoopSlotInspector,
   type LoopChapterFocus,
   type LoopSlotId,
 } from "./ActiveInferenceLoop";
@@ -642,7 +641,7 @@ export function LearnPanel({
           />
         ) : (
           <>
-            <div className="sr-controls-scroll sr-essay-body sr-math-scroll">
+            <div className={`sr-controls-scroll sr-essay-body sr-math-scroll${selectedSlot ? " has-loop-popover" : ""}`}>
               {/* Chapter Header — Toolkit First */}
               <div className="sr-essay-head">
                 <div className="sr-essay-head-row">
@@ -1043,76 +1042,55 @@ export function LearnPanel({
               </div>
 
               {/* ============================================================
-                  LAYER 2 (FLAT HAIRLINE SECTION): COMPOSABLE LOOP & DRILL-IN
+                  LAYER 2 (FLAT HAIRLINE SECTION): COMPOSABLE LOOP OVERLAY
                  ============================================================ */}
               <section
                 ref={loopCardRef}
-                className={`sr-depth-section${showLoop ? " open" : ""}${aifOff ? " aif-off-head" : ""}`}
+                className={`sr-depth-section loop-section${showLoop ? " open" : ""}${aifOff ? " aif-off-head" : ""}`}
               >
-                {(!showLoop || !selectedSlot) && (
-                  <button
-                    type="button"
-                    className="sr-depth-head"
-                    onClick={() => {
-                      const next = !showLoop;
-                      setShowLoop(next);
-                      if (next) {
-                        window.requestAnimationFrame(() =>
-                          loopCardRef.current?.scrollIntoView({
-                            behavior: "smooth",
-                            block: "nearest",
-                          }),
-                        );
-                      }
-                    }}
-                    aria-expanded={showLoop}
-                  >
-                    <span className="sr-depth-title">Composable Loop</span>
-                    <span className="sr-depth-meta">
-                      {aifOff
-                        ? "Loop OFF · inactive"
-                        : showLoop
-                          ? "Click a slot to inspect"
-                          : chapter.loopCaption}
-                    </span>
-                    <span className="sr-depth-caret">{showLoop ? "▾" : "▸"}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="sr-depth-head"
+                  onClick={() => {
+                    const next = !showLoop;
+                    setShowLoop(next);
+                    if (!next) setSelectedSlot(null);
+                    if (next) {
+                      window.requestAnimationFrame(() =>
+                        loopCardRef.current?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "nearest",
+                        }),
+                      );
+                    }
+                  }}
+                  aria-expanded={showLoop}
+                >
+                  <span className="sr-depth-title">Composable Loop</span>
+                  <span className="sr-depth-meta">
+                    {aifOff
+                      ? "Loop OFF · inactive"
+                      : showLoop
+                        ? "Click any box ▾ to open"
+                        : chapter.loopCaption}
+                  </span>
+                  <span className="sr-depth-caret">{showLoop ? "▾" : "▸"}</span>
+                </button>
                 {showLoop && (
                   <div className="sr-depth-body">
-                    {selectedSlot ? (
-                      <LoopSlotInspector
-                        key={selectedSlot}
-                        slot={selectedSlot}
-                        agent={focalAgent}
-                        snapshot={snapshot}
-                        params={params}
-                        onChangeParams={(patch) => onChangeParams(patch, false)}
-                        onTriggerEvent={onTriggerEvent}
-                        onSelectSlot={setSelectedSlot}
-                        onClose={() => setSelectedSlot(null)}
-                        onOpenFullSheet={() => setSheetOpen(true)}
-                      />
-                    ) : (
-                      <ActiveInferenceLoop
-                        focus={loopFocus}
-                        agent={focalAgent}
-                        params={params}
-                        activeRole={activeRole}
-                        selectedSlot={null}
-                        onHoverRole={setActiveRole}
-                        onSelectSlot={(slot) => {
-                          setSelectedSlot(slot);
-                          window.requestAnimationFrame(() =>
-                            loopCardRef.current?.scrollIntoView({
-                              behavior: "smooth",
-                              block: "nearest",
-                            }),
-                          );
-                        }}
-                        compactHeader
-                      />
-                    )}
+                    <ActiveInferenceLoop
+                      focus={loopFocus}
+                      agent={focalAgent}
+                      params={params}
+                      activeRole={activeRole}
+                      selectedSlot={selectedSlot}
+                      onHoverRole={setActiveRole}
+                      onSelectSlot={(slot) => setSelectedSlot(slot)}
+                      snapshot={snapshot}
+                      onChangeParams={(patch) => onChangeParams(patch, false)}
+                      onTriggerEvent={onTriggerEvent}
+                      compactHeader
+                    />
                   </div>
                 )}
               </section>

@@ -216,10 +216,10 @@ const CHAPTERS: ChapterMeta[] = [
     num: "01",
     shortTab: "01",
     badgeKind: "pure",
-    badge: "Toolkit Architecture · One Loop",
-    title: "How the Modeling Toolkit Works",
+    badge: "Architecture · One Loop",
+    title: "The Active Inference Loop",
     toolkitSummary:
-      "Every collective shape in Spirit Realm — Flocks, Plurality, Tribes, Pyramids, PIMO masks — comes from ONE Active Inference loop running identically inside all 24 agents. Turn the loop OFF to dissolve order into drift, then ON to watch it crystallize.",
+      "Every agent runs the same closed loop — four pluggable interfaces wired around one Free Energy engine. Turn the loop OFF for passive drift, ON to reactivate it, and click any slot below to inspect or swap its plug-in.",
     loopCaption: "Whole cycle: η → o → μ → a → η",
   },
   {
@@ -663,91 +663,24 @@ export function LearnPanel({
                   LAYER 1 (TOP — ALWAYS VISIBLE): PLAY & MODELING LEVERS
                  ============================================================ */}
               <div className="sr-layer1-box">
-                {/* CH 01: THE TOOLKIT ARCHITECTURE */}
+                {/* CH 01: THE ACTIVE INFERENCE LOOP */}
                 {chapter.id === "loop" && (
-                  <>
-                    <div className="sr-inline-pair">
-                      <button
-                        type="button"
-                        className={`sr-action-btn${!params.enableAif ? " primary" : ""}`}
-                        onClick={() => onChangeParams({ enableAif: false })}
-                      >
-                        Loop OFF · Passive Drift
-                      </button>
-                      <button
-                        type="button"
-                        className={`sr-action-btn${params.enableAif ? " primary" : ""}`}
-                        onClick={() => onChangeParams({ enableAif: true })}
-                      >
-                        Loop ON · Active Inference
-                      </button>
-                    </div>
-                    <div className="sr-inline-pair">
-                      <button
-                        type="button"
-                        className="sr-action-btn"
-                        onClick={() =>
-                          onTransitionTo({
-                            id: "ch1-flock",
-                            label: "Living Flock",
-                            target: {
-                              enableAif: true,
-                              certaintyFeedback: 0,
-                              bmsSelectivity: 0.18,
-                              binaryPrior: 0,
-                              conformityCost: 0.16,
-                              realityExposure: 0.18,
-                            },
-                            duration: 1.8,
-                          })
-                        }
-                      >
-                        Flock
-                      </button>
-                      <button
-                        type="button"
-                        className="sr-action-btn"
-                        onClick={() =>
-                          onTransitionTo({
-                            id: "ch1-plural",
-                            label: "2D Plurality",
-                            target: {
-                              enableAif: true,
-                              certaintyFeedback: 0.02,
-                              bmsSelectivity: 0.88,
-                              binaryPrior: 0,
-                              conformityCost: 0.28,
-                              realityExposure: 0.08,
-                            },
-                            duration: 1.8,
-                          })
-                        }
-                      >
-                        2D Plurality
-                      </button>
-                      <button
-                        type="button"
-                        className="sr-action-btn"
-                        onClick={() =>
-                          onTransitionTo({
-                            id: "ch1-pyramid",
-                            label: "Self-Made Pyramid",
-                            target: {
-                              enableAif: true,
-                              certaintyFeedback: 0.92,
-                              bmsSelectivity: 0.34,
-                              binaryPrior: 0,
-                              conformityCost: 0.82,
-                              realityExposure: 0.78,
-                            },
-                            duration: 2.0,
-                          })
-                        }
-                      >
-                        Pyramid
-                      </button>
-                    </div>
-                  </>
+                  <div className="sr-inline-pair">
+                    <button
+                      type="button"
+                      className={`sr-action-btn${!params.enableAif ? " primary" : ""}`}
+                      onClick={() => onChangeParams({ enableAif: false })}
+                    >
+                      Loop OFF · Passive Drift
+                    </button>
+                    <button
+                      type="button"
+                      className={`sr-action-btn${params.enableAif ? " primary" : ""}`}
+                      onClick={() => onChangeParams({ enableAif: true })}
+                    >
+                      Loop ON · Active Inference
+                    </button>
+                  </div>
                 )}
 
                 {/* CH 02: PERCEPTION (REALITY VS PEERS) */}

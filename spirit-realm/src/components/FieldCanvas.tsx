@@ -1571,14 +1571,28 @@ export function FieldCanvas({
       ctx.restore();
     }
 
-    // 7. 24 100%-Exchangeable Minds (Morphing Orbs <-> Swept Wings + X-Ray Overlays!)
+    // 7. 24 100%-Exchangeable Agents (Morphing Orbs <-> Swept Wings + X-Ray Overlays!)
     let pomoTotal = 0;
+    let apostateTotal = 0;
     let misalignedTotal = 0;
     for (const ag of agents) {
       if (!ag.alive) continue;
       if (ag.stage === "pomo") pomoTotal += 1;
+      if (ag.stage === "apostate") apostateTotal += 1;
       if (ag.realityStrain > 0.34 && !ag.isBeliefPinned) misalignedTotal += 1;
     }
+    const drawnPills: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    const pillFits = (cx: number, cy: number, w: number, h: number): boolean => {
+      const x1 = cx - w / 2 - 4;
+      const x2 = cx + w / 2 + 4;
+      const y1 = cy - h / 2 - 3;
+      const y2 = cy + h / 2 + 3;
+      for (const p of drawnPills) {
+        if (x1 < p.x2 && x2 > p.x1 && y1 < p.y2 && y2 > p.y1) return false;
+      }
+      drawnPills.push({ x1, y1, x2, y2 });
+      return true;
+    };
     for (const a of agents) {
       const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
       if (!a.alive) {
@@ -1836,21 +1850,23 @@ export function FieldCanvas({
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(txt, ax, ay - r - 17.5);
-      } else if (isApostate) {
+      } else if (isApostate && (isSel || apostateTotal <= 2)) {
         const txt = `APOSTATE · #${a.id}`;
         ctx.font = "650 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
         const tw = ctx.measureText(txt).width + 12;
-        ctx.fillStyle = "rgba(7, 11, 20, 0.90)";
-        ctx.beginPath();
-        ctx.roundRect(ax - tw / 2, ay - r - 25, tw, 16, 8);
-        ctx.fill();
-        ctx.strokeStyle = "rgba(251, 146, 60, 0.82)";
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.fillStyle = "#fdba74";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(txt, ax, ay - r - 17);
+        if (isSel || pillFits(ax, ay - r - 17, tw, 16)) {
+          ctx.fillStyle = "rgba(7, 11, 20, 0.90)";
+          ctx.beginPath();
+          ctx.roundRect(ax - tw / 2, ay - r - 25, tw, 16, 8);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(251, 146, 60, 0.82)";
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = "#fdba74";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(txt, ax, ay - r - 17);
+        }
       } else if (isPomo && (isSel || pomoTotal <= 3)) {
         const txt = `POMO · #${a.id}`;
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";

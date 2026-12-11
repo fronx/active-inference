@@ -952,9 +952,14 @@ export class UnifiedFieldEngine {
   }
 
   public setParams(patch: Partial<FieldParams>): void {
+    const wasReality = this.params.beaconActive && this.params.beaconMode === "reality";
     this.params = { ...this.params, ...patch };
     if (patch.beaconX !== undefined) this.predX = patch.beaconX;
     if (patch.beaconY !== undefined) this.predY = patch.beaconY;
+    // When Counter-Reality turns ON via sliders/transitions, lock its initial empirical vector antipodal to the collective once!
+    if (!wasReality && this.params.beaconActive && this.params.beaconMode === "reality") {
+      this.aimCounterRealityAntipodal();
+    }
   }
 
   public healAll(): void {
@@ -965,7 +970,39 @@ export class UnifiedFieldEngine {
       a.hitFlash = 0;
     }
     this.lastAliveCount = FIELD_N;
-    this.pushEvent("All Minds Healed", "calm");
+    this.pushEvent("All Agents Healed", "calm");
+  }
+
+  private aimCounterRealityAntipodal(refAgentId?: number): void {
+    let sx = 0;
+    let sy = 0;
+    if (refAgentId !== undefined && this.agents[refAgentId]?.alive) {
+      let root = refAgentId;
+      for (let g = 0; g < 8; g++) {
+        const p = this.agents[root].parentId;
+        if (p < 0 || !this.agents[p].alive) break;
+        root = p;
+      }
+      sx = this.agents[root].sx;
+      sy = this.agents[root].sy;
+    } else {
+      let n = 0;
+      for (const a of this.agents) {
+        if (!a.alive) continue;
+        sx += a.sx;
+        sy += a.sy;
+        n += 1;
+      }
+      if (n > 0) {
+        sx /= n;
+        sy /= n;
+      }
+    }
+    const mag = Math.hypot(sx, sy);
+    if (mag > 0.12) {
+      this.beaconTargetBx = (-sx / mag) * 0.98;
+      this.beaconTargetBy = (-sy / mag) * 0.98;
+    }
   }
 
   public reset(params: FieldParams, seed = 42): void {
@@ -1248,29 +1285,23 @@ export class UnifiedFieldEngine {
           .sort((a, b) => b.tierDepth - a.tierDepth || b.exposure - a.exposure)[0] ??
         [...this.agents].filter((a) => a.alive).sort((a, b) => b.exposure - a.exposure)[0] ??
         this.agents[0];
-      // Immediately aim Counter-Reality antipodal to the leaf's sheltered root mentor!
-      let root = leaf.id;
-      for (let g = 0; g < 8; g++) {
-        const p = this.agents[root].parentId;
-        if (p < 0 || !this.agents[p].alive) break;
-        root = p;
-      }
-      const rmag = Math.hypot(this.agents[root].sx, this.agents[root].sy);
-      if (rmag > 0.12) {
-        this.beaconTargetBx = -this.agents[root].sx / rmag;
-        this.beaconTargetBy = -this.agents[root].sy / rmag;
-      }
+      // Place the Edge Reality Leak sharply on the outer rim side of the exposed leaf (exposes the lone outer leaf, not a whole quadrant!)
+      const lMag = Math.hypot(leaf.x, leaf.y) + 1e-4;
+      const leakX = clamp(leaf.x + (leaf.x / lMag) * 0.04, -0.78, 0.78);
+      const leakY = clamp(leaf.y + (leaf.y / lMag) * 0.04, -0.44, 0.44);
       const beaconPatch: Partial<FieldParams> = {
         beaconActive: true,
         beaconMode: "reality",
-        beaconX: leaf.x,
-        beaconY: leaf.y,
-        beaconRadius: 0.185,
+        beaconX: leakX,
+        beaconY: leakY,
+        beaconRadius: 0.09,
       };
       this.setParams(beaconPatch);
+      // Immediately aim Counter-Reality antipodal to the leaf's sheltered root mentor (AFTER setParams)!
+      this.aimCounterRealityAntipodal(leaf.id);
       this.ripples.push({
-        x: leaf.x,
-        y: leaf.y,
+        x: leakX,
+        y: leakY,
         age: 0,
         duration: 1.8,
         color: "226, 232, 240",
@@ -1298,6 +1329,7 @@ export class UnifiedFieldEngine {
         beaconRadius: 0.22,
       };
       this.setParams(beaconPatch);
+      this.aimCounterRealityAntipodal(targetId);
       this.ripples.push({
         x: target.x,
         y: target.y,
@@ -1963,40 +1995,7 @@ export class UnifiedFieldEngine {
       }
     }
 
-    // 0B. Determine Counter-Reality Beacon's empirical vector (antipodal to the sheltered root of nearest branch!)
-    if (bStrength > 0.02 && !predActive) {
-      let nearId = 0;
-      let nearD2 = Infinity;
-      for (let i = 0; i < N; i++) {
-        const a = this.agents[i];
-        if (!a.alive) continue;
-        const dx = a.x - P.beaconX;
-        const dy = a.y - P.beaconY;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < nearD2) {
-          nearD2 = d2;
-          nearId = i;
-        }
-      }
-      let root = nearId;
-      for (let g = 0; g < 8; g++) {
-        const p = this.agents[root].parentId;
-        if (p < 0 || !this.agents[p].alive) break;
-        root = p;
-      }
-      const rx = this.agents[root].sx;
-      const ry = this.agents[root].sy;
-      const rm = Math.hypot(rx, ry);
-      if (rm > 0.16) {
-        const tx = -rx / rm;
-        const ty = -ry / rm;
-        this.beaconTargetBx += dt * 3.0 * (tx - this.beaconTargetBx);
-        this.beaconTargetBy += dt * 3.0 * (ty - this.beaconTargetBy);
-        const bm = Math.hypot(this.beaconTargetBx, this.beaconTargetBy) + 1e-4;
-        this.beaconTargetBx /= bm;
-        this.beaconTargetBy /= bm;
-      }
-    }
+    // Counter-Reality empirical vector y stays rock-steady once placed/aimed (no contrarian tail-chasing spin!).
 
     // Optional Multi-Step Expected Free Energy G(pi) Planning (runs at ~15Hz every 4 substeps for ultra-low CPU!)
     if (P.enablePlanning && this.stepCount % 2 === 0) {
@@ -2029,20 +2028,41 @@ export class UnifiedFieldEngine {
       for (let i = 0; i < N; i++) this.agents[i].plan = null;
     }
 
-    // Group centroid & mean orthodox speech (used for geometric shelter AND PIMO->POMO->Apostate lifecycle!)
+    // Group centroid & dominant orthodox cluster speech (used for geometric shelter AND PIMO->POMO->Apostate lifecycle!)
     let flockCx = 0;
     let flockCy = 0;
-    let orthoSx = 0;
-    let orthoSy = 0;
-    let orthoCount = 0;
     let aliveCount = 0;
+    const clusterSizes = new Int32Array(N);
+    let largestClusterId = -1;
+    let largestClusterSize = 0;
     for (let i = 0; i < N; i++) {
       const ag = this.agents[i];
       if (!ag.alive) continue;
       flockCx += ag.x;
       flockCy += ag.y;
       aliveCount += 1;
-      if (ag.inTrust >= 0.14 || ag.outTrust >= 0.22) {
+      if (ag.clusterId >= 0 && ag.clusterId < N) {
+        clusterSizes[ag.clusterId] += 1;
+        if (clusterSizes[ag.clusterId] > largestClusterSize) {
+          largestClusterSize = clusterSizes[ag.clusterId];
+          largestClusterId = ag.clusterId;
+        }
+      }
+    }
+    const curApexId = this.metrics.apexId;
+    const orthoClusterId =
+      curApexId >= 0 &&
+      this.agents[curApexId]?.alive &&
+      clusterSizes[this.agents[curApexId].clusterId] >= 6
+        ? this.agents[curApexId].clusterId
+        : largestClusterId;
+    let orthoSx = 0;
+    let orthoSy = 0;
+    let orthoCount = 0;
+    for (let i = 0; i < N; i++) {
+      const ag = this.agents[i];
+      if (!ag.alive) continue;
+      if (ag.clusterId === orthoClusterId && (ag.inTrust >= 0.14 || ag.outTrust >= 0.22)) {
         orthoSx += ag.sx;
         orthoSy += ag.sy;
         orthoCount += 1;
@@ -2200,19 +2220,37 @@ export class UnifiedFieldEngine {
         const proxI = Math.exp(-d2I / (2 * rI * rI)) * inf.strength;
         if (proxI > 0.025) {
           const piInfSense = 10.5 * proxI;
-          const kalmanGain = clamp(a.sigma2 / (a.sigma2 + 0.18), 0.04, 0.88);
-          const piInfBelief = piInfSense * kalmanGain;
           const dbxI = a.bx - inf.bx;
           const dbyI = a.by - inf.by;
           const mismatchSq = dbxI * dbxI + dbyI * dbyI;
+
+          // Exact Bayesian Model Selection + Certainty-Deferral gate W_{i -> inf}:
+          // Social/memetic Influences are evaluated via the exact same BMS + log-precision rule as any peer!
+          // Dogmatic low-sigma^2 cult leaders reject opposing social influences (W_inf -> ~0) and steer away via -grad_x F,
+          // while uncertain outer leaves (high sigma^2) absorb them — unless the Influence is amplified or the leader is doubted!
+          const infSigma2 = clamp(0.20 / (inf.strength * inf.strength), 0.035, 0.90);
+          const infPiBms = 0.25 + 6.5 * nodeSel * nodeSel;
+          const infLogRatio = Math.log(Math.max(0.012, a.sigma2) / infSigma2);
+          const ellInf = clamp(
+            1.15 - 0.85 * nodeSel - 0.5 * infPiBms * mismatchSq + 2.10 * nodeCert * infLogRatio,
+            -5.0,
+            5.0,
+          );
+          const wInf = 1 / (1 + Math.exp(-ellInf));
+          const kalmanGain = clamp(a.sigma2 / (a.sigma2 + 0.18), 0.04, 0.88);
+          const piInfBelief = piInfSense * kalmanGain * wInf;
           infForceBx += -piInfBelief * dbxI;
           infForceBy += -piInfBelief * dbyI;
           infErr += piInfBelief * mismatchSq;
-          infHit += proxI * kalmanGain;
+          infHit += proxI * kalmanGain * wInf;
 
-          // Exact -grad_x F spatial avoidance proportional to ||b_i - b_inf||^2
-          const blanketDefense = 0.28 + 0.72 * clamp(nodeSel * 0.55 + nodeCert * 0.65, 0, 1);
-          const gradFactor = (piInfSense / (2 * rI * rI)) * mismatchSq * 0.105 * blanketDefense;
+          // Exact -grad_x F spatial avoidance proportional to ||b_i - b_inf||^2:
+          // Perception vs Action duality — the MORE an agent rejects belief change (1 - K*W_inf),
+          // the MORE Free Energy minimization channels into spatial flight away from the heresy!
+          const actionChannel = 1 - 0.55 * kalmanGain * wInf;
+          const blanketDefense =
+            (0.36 + 0.88 * clamp(nodeSel * 0.55 + nodeCert * 0.65, 0, 1)) * actionChannel;
+          const gradFactor = (piInfSense / (2 * rI * rI)) * mismatchSq * 0.125 * blanketDefense;
           let pushX = dxI * gradFactor;
           let pushY = dyI * gradFactor;
           if (d2I < 0.0004) {
@@ -2320,10 +2358,13 @@ export class UnifiedFieldEngine {
           const d2A = dxA * dxA + dyA * dyA;
           const proxA = Math.exp(-d2A / (2 * 0.16 * 0.16));
           if (proxA > 0.05) {
-            const wA = 9.5 * ap.hostility * proxA;
+            // Exact Bayesian Kalman precision ratio: exposed uncertain leaves (high sigma^2) are peeled off first,
+            // stripping the orthodoxy's protective rim from the outside in rather than one-shotting a dogmatic Apex!
+            const aposKalman = clamp(a.sigma2 / (a.sigma2 + 0.18), 0.06, 0.90);
+            const wA = 9.5 * ap.hostility * proxA * aposKalman;
             aposForceBx += -wA * (a.bx - ap.bx);
             aposForceBy += -wA * (a.by - ap.by);
-            aposHit += proxA * ap.hostility;
+            aposHit += proxA * ap.hostility * (0.35 + 0.65 * aposKalman);
             const dA = Math.sqrt(d2A) + 1e-4;
             const rigidFreeze = 1 - 0.72 * clamp(this.metrics.hierarchyAsymmetry * confAmt, 0, 1);
             predAvoidX += (dxA / dA) * 2.4 * proxA * ap.hostility * rigidFreeze;
@@ -2384,7 +2425,11 @@ export class UnifiedFieldEngine {
 
       const nodeBasePiSelf =
         a.bmsSelectivity !== null ? 0.16 + 1.35 * nodeSel * nodeSel : basePiSelf;
-      const piSelf = nodeBasePiSelf * (1 - 0.72 * nodeCert * clamp(a.sigma2 / 0.25, 0, 1));
+      // Only attenuate personal prior when actively deferring to trusted others (outTrust > 0):
+      // a shunned/isolated individual has nobody to defer to, so they fall back on their own consolidated prior!
+      const deferralFrac = clamp(a.outTrust / 0.35, 0, 1);
+      const piSelf =
+        nodeBasePiSelf * (1 - 0.72 * nodeCert * clamp(a.sigma2 / 0.25, 0, 1) * deferralFrac);
       const fWorldX =
         -piAmbient * (a.bx - ambTx) -
         (predActive ? 0 : piBeacon * (a.bx - this.beaconTargetBx)) +
@@ -2452,6 +2497,14 @@ export class UnifiedFieldEngine {
         }
       }
       a.isBeliefPinned = Boolean(pinnedB);
+
+      // Empirical Bayesian prior consolidation: direct lived Reality exposure slowly updates
+      // the agent's slow prior (you can't un-see undeniable empirical evidence once you've lived it!)
+      if (!predActive && piBeacon > 2.0 && !pinnedB) {
+        const learnRate = dt * Math.min(1.6, piBeacon * 0.18);
+        this.priorBx[i] = clamp(this.priorBx[i] + learnRate * (bxNext - this.priorBx[i]), -1.08, 1.08);
+        this.priorBy[i] = clamp(this.priorBy[i] + learnRate * (byNext - this.priorBy[i]), -1.08, 1.08);
+      }
 
       const fAuthX = -piAuth * (a.sx - bxNext);
       const fAuthY = -piAuth * (a.sy - byNext);
@@ -2628,7 +2681,11 @@ export class UnifiedFieldEngine {
 
       const isFreeOutcast = (a.inTrust < 0.20 && a.outTrust < 0.24) || a.hostility > 0.42;
       const strain = a.realityStrain;
-      const localFreeze = isFreeOutcast ? 0 : hierFreeze * (1 - 0.72 * strain);
+      const fleeDrive =
+        this.influences.length > 0 ? clamp((Math.hypot(predAx, predAy) - 0.25) / 1.4, 0, 1) : 0;
+      const localFreeze = isFreeOutcast
+        ? 0
+        : hierFreeze * (1 - 0.72 * strain) * (1 - 0.65 * fleeDrive);
       const flyFrac = 1 - localFreeze;
 
       let nbW = 0;
@@ -2703,10 +2760,12 @@ export class UnifiedFieldEngine {
         flockAy += alignGain * (avgVy - a.vy) + cohGain * (avgY - a.y);
       }
 
-      // Gentle arena recentering (keeps core Apex centered while outer tiers breathe wide!)
+      // Gentle arena recentering (keeps core Apex centered while yielding when actively fleeing an Influence!)
+      const recenterScale = this.influences.length > 0 ? 1 - 0.88 * fleeDrive : 1;
       const reunitePull =
-        (flyFrac * clamp((0.55 - selAmt) / 0.55, 0, 1) * 0.24) +
-        (localFreeze > 0.12 ? 0.36 * localFreeze * (a.tierDepth === 0 ? 1.6 : 0.18) : 0);
+        ((flyFrac * clamp((0.55 - selAmt) / 0.55, 0, 1) * 0.24) +
+          (localFreeze > 0.12 ? 0.36 * localFreeze * (a.tierDepth === 0 ? 1.6 : 0.18) : 0)) *
+        recenterScale;
       if (reunitePull > 0.01) {
         flockAx += -reunitePull * a.x;
         flockAy += -reunitePull * a.y;
@@ -2832,15 +2891,16 @@ export class UnifiedFieldEngine {
         while (diffAng < -Math.PI) diffAng += Math.PI * 2;
         a.heading += diffAng * Math.min(1, dt * 10);
       }
-      // POMO ("Physically Out, Mentally Out") applies ONLY relative to an active orthodox hierarchy/cult,
-      // never healthy pluralistic bundles (where hasOrthodoxy is false!).
+      // POMO ("Physically Out, Mentally Out") & Apostate apply ONLY to genuinely shunned, isolated individuals
+      // relative to an active orthodox hierarchy/cult — once ex-members bond into a mutual-trust community
+      // (inTrust >= 0.20 or outTrust >= 0.24), alienation heals and they become a calm splinter group!
       const isIso = a.inTrust < 0.20 && a.outTrust < 0.24;
       const targetWing = clamp((sp - 0.04) / 0.11, 0, 1);
       a.wingMorph = clamp(a.wingMorph + dt * 4.5 * (targetWing - a.wingMorph), 0, 1);
 
       // Update endogenous PIMO -> POMO -> Apostate hostility lifecycle!
       const hasOrthodoxy =
-        this.metrics.hierarchyAsymmetry > 0.22 ||
+        (this.metrics.hierarchyAsymmetry > 0.22 && orthoCount >= 6) ||
         (this.metrics.clusterCount === 1 && orthoCount >= 10);
       const orthoMismatch = orthoCount > 0 ? Math.hypot(a.bx - orthoSx, a.by - orthoSy) : 0;
       const isPomo = hasOrthodoxy && isIso && orthoMismatch > 0.38;
@@ -2852,7 +2912,7 @@ export class UnifiedFieldEngine {
         );
         a.hostility = clamp(a.hostility + dt * 1.45 * (targetHostility - a.hostility), 0, 1);
       } else if (a.hostility > 0.01) {
-        // Re-assimilation / pacification when Apostate Drive drops or group pull reconnects the mind!
+        // Re-assimilation / community healing when Apostate Drive drops, group pull reconnects, or ex-members find peers!
         const decayRate = isIso ? 0.45 + 1.4 * predSusc : 2.2;
         a.hostility = clamp(a.hostility - dt * decayRate * a.hostility, 0, 1);
       }

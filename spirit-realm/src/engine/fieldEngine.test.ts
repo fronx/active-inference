@@ -358,13 +358,16 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     runSec(eng, 2.5);
     expect(eng.agents[focalId!].maskGap).toBeGreaterThan(0.14);
 
-    // 2. Tighten intolerance (shunning threshold) -> PIMO gets severed into POMO -> radicalizes into an Apostate Predator!
+    // 2. Tighten intolerance (shunning threshold) -> PIMO gets severed into lone POMO -> radicalizes into a hunting Apostate!
     eng.setParams({ bmsSelectivity: 0.82, conformityCost: 0.52 });
-    runSec(eng, 6.5);
+    runSec(eng, 4.0);
     expect(eng.metrics.apostateCount).toBeGreaterThanOrEqual(1);
     const apostate = eng.agents.find((a) => a.stage === "apostate");
     expect(apostate).toBeDefined();
     expect(apostate!.hostility).toBeGreaterThan(0.42);
+    // Apostates must be genuinely isolated/shunned — never a cozy mutual-trust cluster!
+    expect(apostate!.inTrust).toBeLessThan(0.20);
+    expect(apostate!.outTrust).toBeLessThan(0.24);
   });
 
   it("Editable Belief Space (Leader Leaving Followers Behind): dragging an Apex far under high intolerance strands the leader and crowns a successor", () => {
@@ -525,43 +528,79 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     const aMag = Math.hypot(apex.bx, apex.by) + 1e-4;
     // Drop a conflicting External Influence right next to the collective on its right flank!
     const inf = eng.addInfluence(c0.x + 0.14, c0.y, (-apex.bx / aMag) * 0.95, (-apex.by / aMag) * 0.95);
-    const distBefore = Math.hypot(c0.x - inf.x, c0.y - inf.y);
+    const meanDistBefore =
+      eng.agents.reduce((s, a) => s + Math.hypot(a.x - inf.x, a.y - inf.y), 0) / eng.agents.length;
 
     runSec(eng, 6.0);
 
-    // Measure distance of orthodox core (minds still holding original stance) from the Influence!
-    let coreX = 0;
-    let coreY = 0;
+    // Measure distance of orthodox core (agents still holding original stance) from the Influence!
+    let coreDistSum = 0;
     let coreN = 0;
-    let maxAlignedDot = -1;
     for (const a of eng.agents) {
       if (!a.alive) continue;
       const dotInf =
         (a.bx * inf.bx + a.by * inf.by) /
         (Math.hypot(a.bx, a.by) * Math.hypot(inf.bx, inf.by) + 1e-4);
-      if (dotInf > maxAlignedDot) maxAlignedDot = dotInf;
       if (dotInf < 0.2) {
-        coreX += a.x;
-        coreY += a.y;
+        coreDistSum += Math.hypot(a.x - inf.x, a.y - inf.y);
         coreN += 1;
       }
     }
     expect(coreN).toBeGreaterThanOrEqual(8);
-    coreX /= coreN;
-    coreY /= coreN;
-    const distAfter = Math.hypot(coreX - inf.x, coreY - inf.y);
-    // Exact -grad_x F steers the orthodox collective safely AWAY from the opposing Influence!
-    expect(distAfter).toBeGreaterThan(distBefore + 0.14);
-    // Moving the influence right onto a specific rim mind pulls that mind's stance toward the influence!
+    const meanDistAfter = coreDistSum / coreN;
+    const apexDistAfter = Math.hypot(
+      eng.agents[eng.metrics.apexId].x - inf.x,
+      eng.agents[eng.metrics.apexId].y - inf.y,
+    );
+    // Exact -grad_x F steers the orthodox collective & Apex safely AWAY from the opposing Influence!
+    expect(meanDistAfter).toBeGreaterThan(meanDistBefore + 0.14);
+    expect(apexDistAfter).toBeGreaterThan(0.28);
+    // Moving the influence right onto a specific exposed rim leaf pulls that uncertain leaf toward the influence!
     const rim = [...eng.agents]
-      .filter((a) => a.alive && a.id !== eng.metrics.apexId)
-      .sort((a, b) => Math.hypot(a.x - inf.x, a.y - inf.y) - Math.hypot(b.x - inf.x, b.y - inf.y))[0]!;
-    eng.moveInfluence(inf.id, rim.x, rim.y);
-    runSec(eng, 3.0);
+      .filter((a) => a.alive && a.id !== eng.metrics.apexId && a.sigma2 > 0.28)
+      .sort((a, b) => b.sigma2 - a.sigma2)[0]!;
+    for (let k = 0; k < 90; k++) {
+      eng.moveInfluence(inf.id, rim.x, rim.y);
+      eng.step(1 / 30);
+    }
     const rimDotAfter =
       (rim.bx * inf.bx + rim.by * inf.by) /
       (Math.hypot(rim.bx, rim.by) * Math.hypot(inf.bx, inf.by) + 1e-4);
     expect(rimDotAfter).toBeGreaterThan(0.35);
+
+    // Crucial distinction: placing a 100% opposing Social Influence RIGHT ON TOP of the dogmatic Cult Apex
+    // bounces off its Bayesian epistemic armor (low sigma^2 -> W_{apex->inf} ~ 0), whereas Reality pierces it!
+    const apexNow = eng.agents[eng.metrics.apexId];
+    const origApexBx = apexNow.bx;
+    const origApexBy = apexNow.by;
+    const origMag = Math.hypot(origApexBx, origApexBy) + 1e-4;
+    eng.clearInfluences();
+    const directInf = eng.addInfluence(
+      apexNow.x,
+      apexNow.y,
+      (-origApexBx / origMag) * 0.95,
+      (-origApexBy / origMag) * 0.95,
+    );
+    // Keep holding directInf right on the Apex for 2.5s
+    for (let k = 0; k < 75; k++) {
+      eng.moveInfluence(directInf.id, apexNow.x, apexNow.y);
+      eng.step(1 / 30);
+    }
+    const apexStayDot =
+      (apexNow.bx * origApexBx + apexNow.by * origApexBy) /
+      (Math.hypot(apexNow.bx, apexNow.by) * origMag + 1e-4);
+    // Dogmatic Cult Leader remains unshaken by a standard opposing Social Influence!
+    expect(apexStayDot).toBeGreaterThan(0.65);
+    expect(apexNow.sigma2).toBeLessThan(0.22);
+
+    // Now lock Counter-Reality right on the exact same Apex -> empirical truth DOES pierce its certainty!
+    eng.clearInfluences();
+    eng.placeBeacon("reality", apexNow.x, apexNow.y);
+    const fixedY = { bx: eng.liveView().beacon.targetBx, by: eng.liveView().beacon.targetBy };
+    runSec(eng, 2.5);
+    // Counter-Reality empirical vector y stays rock-steady (never chases its own tail!)
+    expect(Math.hypot(eng.liveView().beacon.targetBx - fixedY.bx, eng.liveView().beacon.targetBy - fixedY.by)).toBeLessThan(0.01);
+    expect(apexNow.sigma2).toBeGreaterThan(0.32);
   });
 
   it("Multi-Node Overrides & Context Actions: radical honesty (conformityCost = 0) drops PIMO masks while flipped conformists mask up, and batch reset restores global laws", () => {

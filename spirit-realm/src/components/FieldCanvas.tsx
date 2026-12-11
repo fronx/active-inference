@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   beliefVecColor,
   beliefVecRGB,
@@ -28,6 +28,9 @@ interface Props {
 interface Viewport {
   w: number;
   h: number;
+  baseCx: number;
+  baseCy: number;
+  baseScale: number;
   cx: number;
   cy: number;
   scale: number;
@@ -37,25 +40,37 @@ interface Viewport {
   padBottom: number;
 }
 
+interface CameraState {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
 function getViewport(
   w: number,
   h: number,
   hasRightPanel: boolean,
   hasWideLeftPanel: boolean,
+  cam: CameraState,
 ): Viewport {
   const padLeft = w > 960 ? (hasWideLeftPanel ? 372 : 344) : 24;
-  const padRight = hasRightPanel && w > 1060 ? 326 : 36;
+  const padRight = hasRightPanel && w > 1060 ? 316 : 36;
   const padTop = 94;
   const padBottom = 94;
   const usableW = Math.max(300, w - padLeft - padRight);
   const usableH = Math.max(260, h - padTop - padBottom);
-  const scale = Math.min(usableW / 2.18, usableH / 1.32);
+  const baseScale = Math.min(usableW / 2.08, usableH / 1.18);
+  const baseCx = padLeft + usableW / 2;
+  const baseCy = padTop + usableH / 2;
   return {
     w,
     h,
-    cx: padLeft + usableW / 2,
-    cy: padTop + usableH / 2,
-    scale,
+    baseCx,
+    baseCy,
+    baseScale,
+    cx: baseCx + cam.panX,
+    cy: baseCy + cam.panY,
+    scale: baseScale * cam.zoom,
     padLeft,
     padRight,
     padTop,
@@ -299,14 +314,27 @@ export function FieldCanvas({
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingBeaconRef = useRef(false);
+  const panningRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+  }>({ active: false, moved: false, startX: 0, startY: 0, startPanX: 0, startPanY: 0 });
+  const camRef = useRef<CameraState>({ zoom: 1, panX: 0, panY: 0 });
+  const [camUi, setCamUi] = useState<{ zoom: number; moved: boolean }>({ zoom: 1, moved: false });
   const vpRef = useRef<Viewport>({
     w: 1200,
     h: 760,
+    baseCx: 600,
+    baseCy: 380,
+    baseScale: 420,
     cx: 600,
     cy: 380,
     scale: 420,
     padLeft: 344,
-    padRight: 36,
+    padRight: 316,
     padTop: 94,
     padBottom: 94,
   });
@@ -392,7 +420,7 @@ export function FieldCanvas({
       canvas.height = targetH;
     }
 
-    const vp = getViewport(cw, ch, hasRight, wideLeft);
+    const vp = getViewport(cw, ch, hasRight, wideLeft, camRef.current);
     vpRef.current = vp;
 
     // 1. Cached Obsidian Backdrop + Subtle Dot Grid (zero per-frame gradient/grid recompute!)
@@ -405,11 +433,11 @@ export function FieldCanvas({
       if (bctx) {
         bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         const bg = bctx.createRadialGradient(
-          vp.cx,
-          vp.cy - 40,
+          vp.baseCx,
+          vp.baseCy - 40,
           20,
-          vp.cx,
-          vp.cy,
+          vp.baseCx,
+          vp.baseCy,
           Math.max(cw, ch) * 0.72,
         );
         bg.addColorStop(0, "#0f1729");
@@ -420,8 +448,8 @@ export function FieldCanvas({
 
         bctx.fillStyle = "rgba(148, 163, 184, 0.08)";
         const step = 44;
-        for (let gx = vp.cx % step; gx < cw; gx += step) {
-          for (let gy = vp.cy % step; gy < ch; gy += step) {
+        for (let gx = vp.baseCx % step; gx < cw; gx += step) {
+          for (let gy = vp.baseCy % step; gy < ch; gy += step) {
             bctx.fillRect(gx, gy, 1.2, 1.2);
           }
         }
@@ -1289,9 +1317,57 @@ export function FieldCanvas({
     ctx.font = "500 10px ui-monospace, SFMono-Regular, monospace";
     ctx.fillStyle = "rgba(148, 163, 184, 0.68)";
     ctx.textAlign = "center";
-    ctx.fillText(axisCaption, vp.cx, vp.h - 78);
+    ctx.fillText(axisCaption, vp.baseCx, vp.h - 78);
     ctx.restore();
   }, []);
+
+  const syncCamUi = useCallback(() => {
+    const c = camRef.current;
+    const moved = Math.abs(c.zoom - 1) > 0.02 || Math.hypot(c.panX, c.panY) > 6;
+    setCamUi({ zoom: c.zoom, moved });
+    drawFrame(latestSnapRef.current, params);
+  }, [drawFrame, params]);
+
+  const applyZoom = useCallback(
+    (nextZoomRaw: number, anchorX?: number, anchorY?: number) => {
+      const vp = vpRef.current;
+      const nextZoom = clamp(nextZoomRaw, 0.55, 2.8);
+      const ax = anchorX ?? vp.baseCx;
+      const ay = anchorY ?? vp.baseCy;
+      const wx = (ax - vp.cx) / vp.scale;
+      const wy = (ay - vp.cy) / vp.scale;
+      const nextScale = vp.baseScale * nextZoom;
+      camRef.current = {
+        zoom: nextZoom,
+        panX: clamp(ax - vp.baseCx - wx * nextScale, -560, 560),
+        panY: clamp(ay - vp.baseCy - wy * nextScale, -420, 420),
+      };
+      syncCamUi();
+    },
+    [syncCamUi],
+  );
+
+  const resetCamera = useCallback(() => {
+    camRef.current = { zoom: 1, panX: 0, panY: 0 };
+    syncCamUi();
+  }, [syncCamUi]);
+
+  // Smooth cursor-centered wheel & trackpad-pinch zoom (non-passive so browser never scrolls/zooms page)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const speed = e.ctrlKey ? 0.011 : 0.0018;
+      const factor = Math.exp(-e.deltaY * speed);
+      applyZoom(camRef.current.zoom * factor, px, py);
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [applyZoom]);
 
   useEffect(() => {
     registerDraw?.(drawFrame);
@@ -1325,7 +1401,7 @@ export function FieldCanvas({
 
     if (curProj === "space" && live.beacon.active) {
       const [bx, by] = toScreen(live.beacon.x, live.beacon.y, vp);
-      if (Math.hypot(px - bx, py - by) <= 26) {
+      if (Math.hypot(px - bx, py - by) <= 28) {
         draggingBeaconRef.current = true;
         onDragBeaconState?.(true);
         canvas.setPointerCapture(e.pointerId);
@@ -1342,24 +1418,43 @@ export function FieldCanvas({
       }
     }
 
-    if (curProj === "space" && live.beacon.active) {
-      const [wx, wy] = toWorld(px, py, vp);
-      draggingBeaconRef.current = true;
-      onDragBeaconState?.(true);
-      onMoveBeacon(clamp(wx, -0.78, 0.78), clamp(wy, -0.38, 0.38));
-      canvas.setPointerCapture(e.pointerId);
-    } else {
-      onSelect(null);
-    }
+    // Drag empty canvas to pan smoothly!
+    panningRef.current = {
+      active: true,
+      moved: false,
+      startX: px,
+      startY: py,
+      startPanX: camRef.current.panX,
+      startPanY: camRef.current.panY,
+    };
+    canvas.setPointerCapture(e.pointerId);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!draggingBeaconRef.current) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const [wx, wy] = toWorld(e.clientX - rect.left, e.clientY - rect.top, vpRef.current);
-    onMoveBeacon(clamp(wx, -0.78, 0.78), clamp(wy, -0.38, 0.38));
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+
+    if (draggingBeaconRef.current) {
+      const [wx, wy] = toWorld(px, py, vpRef.current);
+      onMoveBeacon(clamp(wx, -0.82, 0.82), clamp(wy, -0.48, 0.48));
+      return;
+    }
+
+    const pan = panningRef.current;
+    if (pan.active) {
+      const dx = px - pan.startX;
+      const dy = py - pan.startY;
+      if (Math.hypot(dx, dy) > 3) pan.moved = true;
+      camRef.current = {
+        ...camRef.current,
+        panX: clamp(pan.startPanX + dx, -560, 560),
+        panY: clamp(pan.startPanY + dy, -420, 420),
+      };
+      syncCamUi();
+    }
   };
 
   const handlePointerUp = () => {
@@ -1367,16 +1462,54 @@ export function FieldCanvas({
       draggingBeaconRef.current = false;
       onDragBeaconState?.(false);
     }
+    if (panningRef.current.active) {
+      const wasClick = !panningRef.current.moved;
+      panningRef.current.active = false;
+      if (wasClick) onSelect(null);
+    }
   };
 
+  const leftPadPx = hasWideLeftPanel ? 372 : 344;
+
   return (
-    <canvas
-      ref={canvasRef}
-      className="realm-canvas"
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        className="realm-canvas"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onDoubleClick={resetCamera}
+      />
+      <div
+        className="sr-zoom-pill"
+        style={{ left: leftPadPx }}
+        aria-label="Canvas zoom controls"
+      >
+        <button
+          type="button"
+          onClick={() => applyZoom(camRef.current.zoom / 1.22)}
+          title="Zoom out (or scroll / pinch)"
+        >
+          −
+        </button>
+        <button
+          type="button"
+          className={`sr-zoom-val${camUi.moved ? " moved" : ""}`}
+          onClick={resetCamera}
+          title="Reset zoom and pan (or double-click canvas)"
+        >
+          {Math.round(camUi.zoom * 100)}%
+        </button>
+        <button
+          type="button"
+          onClick={() => applyZoom(camRef.current.zoom * 1.22)}
+          title="Zoom in (or scroll / pinch)"
+        >
+          +
+        </button>
+      </div>
+    </>
   );
 }

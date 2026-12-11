@@ -482,10 +482,10 @@ export class UnifiedFieldEngine {
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     for (let i = 0; i < FIELD_N; i++) {
       const slot = perm[i];
-      const rad = 0.05 + 0.35 * Math.sqrt((slot + 0.4) / FIELD_N) + (rand() - 0.5) * 0.03;
+      const rad = 0.08 + 0.42 * Math.sqrt((slot + 0.4) / FIELD_N) + (rand() - 0.5) * 0.03;
       const ang = slot * goldenAngle + (rand() - 0.5) * 0.22;
-      const x = Math.cos(ang) * rad * 1.35;
-      const y = Math.sin(ang) * rad * 0.78;
+      const x = Math.cos(ang) * rad * 1.28;
+      const y = Math.sin(ang) * rad * 0.90;
       const heading = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.35;
       const initSp = 0.18;
 
@@ -692,7 +692,7 @@ export class UnifiedFieldEngine {
         beaconMode: "reality",
         beaconX: leaf.x,
         beaconY: leaf.y,
-        beaconRadius: 0.145,
+        beaconRadius: 0.185,
       };
       this.setParams(beaconPatch);
       this.ripples.push({
@@ -1437,6 +1437,7 @@ export class UnifiedFieldEngine {
       let sepY = 0;
       let mentorAx = 0;
       let mentorAy = 0;
+      let mentorW = 0;
 
       for (let j = 0; j < N; j++) {
         if (i === j || !this.agents[j].alive) continue;
@@ -1457,27 +1458,33 @@ export class UnifiedFieldEngine {
           nbVy += bond * b.vy;
           nbX += bond * b.x;
           nbY += bond * b.y;
-        } else if (selAmt > 0.55 && bond < 0.18 && d < 0.62) {
-          const rep = 0.34 * selAmt * (0.62 - d);
+        } else if (selAmt > 0.55 && bond < 0.18 && d < 0.72) {
+          const rep = 0.36 * selAmt * (0.72 - d);
           sepX -= rep * ux;
           sepY -= rep * uy;
         }
 
-        // Organic 2D mentor gravity: deferring subordinates naturally form concentric shells around trusted mentors!
+        // Organic 2D mentor gravity (normalized so multi-mentor leaves never crush inward!)
         const deferAsym = Math.max(0, wij - wji);
         if (this.localMask[rowOff + j] === 1 && deferAsym > 0.08 && !isFreeOutcast) {
-          const rOrbit = 0.135;
-          const radPull = (d - rOrbit) * 3.4 * deferAsym;
+          const rOrbit = 0.215;
+          const radPull = (d - rOrbit) * 2.4 * deferAsym;
           mentorAx += radPull * ux;
           mentorAy += radPull * uy;
+          mentorW += deferAsym;
         }
 
-        const rMin = 0.105 + 0.03 * localFreeze;
+        const rMin = 0.155 + 0.025 * localFreeze;
         if (d < rMin) {
-          const push = (rMin - d) * 6.0;
+          const push = (rMin - d) * 6.4;
           sepX -= push * ux;
           sepY -= push * uy;
         }
+      }
+
+      if (mentorW > 1.0) {
+        mentorAx /= mentorW;
+        mentorAy /= mentorW;
       }
 
       let flockAx = sepX;
@@ -1487,16 +1494,16 @@ export class UnifiedFieldEngine {
         const avgVy = nbVy / nbW;
         const avgX = nbX / nbW;
         const avgY = nbY / nbW;
-        const alignGain = 3.6 * (0.25 + 0.75 * flyFrac);
-        const cohGain = 1.45 * (0.65 + 0.35 * flyFrac);
+        const alignGain = 3.4 * (0.25 + 0.75 * flyFrac);
+        const cohGain = 0.78 * (0.45 + 0.55 * flyFrac);
         flockAx += alignGain * (avgVx - a.vx) + cohGain * (avgX - a.x);
         flockAy += alignGain * (avgVy - a.vy) + cohGain * (avgY - a.y);
       }
 
-      // Gentle arena recentering when open/trusting or calm concentric core settling under high hierarchy
+      // Gentle arena recentering (keeps core Apex centered while outer tiers breathe wide!)
       const reunitePull =
-        (flyFrac * clamp((0.55 - selAmt) / 0.55, 0, 1) * 0.42) +
-        (localFreeze > 0.12 ? 0.55 * localFreeze * (a.tierDepth === 0 ? 1.8 : 0.45) : 0);
+        (flyFrac * clamp((0.55 - selAmt) / 0.55, 0, 1) * 0.24) +
+        (localFreeze > 0.12 ? 0.36 * localFreeze * (a.tierDepth === 0 ? 1.6 : 0.18) : 0);
       if (reunitePull > 0.01) {
         flockAx += -reunitePull * a.x;
         flockAy += -reunitePull * a.y;
@@ -1566,10 +1573,10 @@ export class UnifiedFieldEngine {
       }
 
       // Gentle arena containment walls keeping all hulls & birds 100% unclipped
-      if (a.x > 0.68) ax -= 6.5 * (a.x - 0.68);
-      if (a.x < -0.68) ax -= 6.5 * (a.x + 0.68);
-      if (a.y > 0.34) ay -= 6.5 * (a.y - 0.34);
-      if (a.y < -0.34) ay -= 6.5 * (a.y + 0.34);
+      if (a.x > 0.74) ax -= 6.5 * (a.x - 0.74);
+      if (a.x < -0.74) ax -= 6.5 * (a.x + 0.74);
+      if (a.y > 0.44) ay -= 6.5 * (a.y - 0.44);
+      if (a.y < -0.44) ay -= 6.5 * (a.y + 0.44);
 
       a.decomp.kinFlock.x = flockAx;
       a.decomp.kinFlock.y = flockAy;
@@ -1582,8 +1589,8 @@ export class UnifiedFieldEngine {
       const vyNew = clamp(a.vy + dt * ay, -0.68, 0.68);
       this.nextVx[i] = vxNew;
       this.nextVy[i] = vyNew;
-      this.nextX[i] = clamp(a.x + dt * vxNew, -0.78, 0.78);
-      this.nextY[i] = clamp(a.y + dt * vyNew, -0.40, 0.40);
+      this.nextX[i] = clamp(a.x + dt * vxNew, -0.84, 0.84);
+      this.nextY[i] = clamp(a.y + dt * vyNew, -0.50, 0.50);
     }
 
     for (let i = 0; i < N; i++) {

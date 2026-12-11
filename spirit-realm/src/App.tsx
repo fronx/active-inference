@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TOUR_CHAPTERS, type ChapterAction } from "./chapters";
 import { SpiritRealmEngine } from "./engine/activeInference";
+import {
+  DEFAULT_EMERGENT_PARAMS,
+  EmergentActiveInferenceEngine,
+  type EmergentParams,
+  type EmergentSnapshot,
+} from "./engine/emergentEngine";
 import type {
   HighlightTerm,
   RealmParams,
@@ -8,6 +14,8 @@ import type {
   TransparencyLayer,
 } from "./engine/types";
 import { RealmCanvas, type SelectedEntity } from "./components/RealmCanvas";
+import { EmergentCanvas } from "./components/EmergentCanvas";
+import { EmergentInspector, EmergentLabSidebar } from "./components/EmergentLabPanel";
 import { TourSidebar } from "./components/TourSidebar";
 import type { MorphPreset } from "./components/PhaseCompass";
 import { NodeInspector } from "./components/NodeInspector";
@@ -48,9 +56,13 @@ const XRAY_LAYERS: Array<{ id: TransparencyLayer; label: string; tip: string }> 
 ];
 
 export default function App() {
-  const [mode, setMode] = useState<"tour" | "sandbox">("tour");
+  const [mode, setMode] = useState<"tour" | "sandbox" | "emergent">("tour");
   const [chapterIdx, setChapterIdx] = useState(0);
   const [params, setParams] = useState<RealmParams>(() => ({ ...TOUR_CHAPTERS[0].params }));
+  const [emergentParams, setEmergentParams] = useState<EmergentParams>(() => ({
+    ...DEFAULT_EMERGENT_PARAMS,
+  }));
+  const [emergentSelectedId, setEmergentSelectedId] = useState<number | null>(null);
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
@@ -64,14 +76,26 @@ export default function App() {
   if (!engineRef.current) {
     engineRef.current = new SpiritRealmEngine(TOUR_CHAPTERS[0].params, 42);
   }
+  const emergentRef = useRef<EmergentActiveInferenceEngine | null>(null);
+  if (!emergentRef.current) {
+    emergentRef.current = new EmergentActiveInferenceEngine(DEFAULT_EMERGENT_PARAMS, 42);
+  }
 
   const [snapshot, setSnapshot] = useState<RealmSnapshot>(() => engineRef.current!.snapshot());
+  const [emergentSnap, setEmergentSnap] = useState<EmergentSnapshot>(() =>
+    emergentRef.current!.snapshot(),
+  );
+  const modeRef = useRef(mode);
   const playingRef = useRef(playing);
   const speedRef = useRef(speed);
   const scrubRef = useRef(scrubIndex);
   const paramsRef = useRef(params);
+  const emergentParamsRef = useRef(emergentParams);
   const morphRef = useRef<ActiveMorph | null>(null);
   const canvasDrawRef = useRef<((snap: RealmSnapshot, p: RealmParams) => void) | null>(null);
+  const emergentDrawRef = useRef<((snap: EmergentSnapshot, p: EmergentParams) => void) | null>(
+    null,
+  );
 
   const registerCanvasDraw = useCallback(
     (fn: ((snap: RealmSnapshot, p: RealmParams) => void) | null) => {
@@ -79,7 +103,16 @@ export default function App() {
     },
     [],
   );
+  const registerEmergentDraw = useCallback(
+    (fn: ((snap: EmergentSnapshot, p: EmergentParams) => void) | null) => {
+      emergentDrawRef.current = fn;
+    },
+    [],
+  );
 
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
   useEffect(() => {
     playingRef.current = playing;
   }, [playing]);
@@ -92,10 +125,13 @@ export default function App() {
   useEffect(() => {
     paramsRef.current = params;
   }, [params]);
+  useEffect(() => {
+    emergentParamsRef.current = emergentParams;
+  }, [emergentParams]);
 
   // Low-overhead decoupled physics + 60fps imperative Canvas loop (12Hz React UI updates, stops completely when paused or hidden!)
   useEffect(() => {
-    if (!playing || scrubIndex !== null) return;
+    if (!playing || (mode !== "emergent" && scrubIndex !== null)) return;
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -117,6 +153,21 @@ export default function App() {
       const elapsed = Math.min(0.04, (now - lastTs) / 1000);
       lastTs = now;
       lastRenderTs = now;
+
+      if (modeRef.current === "emergent") {
+        const em = emergentRef.current;
+        if (em && playingRef.current) {
+          em.step(elapsed * speedRef.current);
+          emergentDrawRef.current?.(em.liveView(), emergentParamsRef.current);
+          if (now - lastUiTs >= 84) {
+            lastUiTs = now;
+            setEmergentSnap(em.snapshot());
+          }
+        }
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
+
       const eng = engineRef.current;
 
       if (eng && playingRef.current && scrubRef.current === null) {
@@ -167,7 +218,7 @@ export default function App() {
 
     rafId = window.requestAnimationFrame(frame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [playing, scrubIndex]);
+  }, [playing, scrubIndex, mode]);
 
   const handleChangeLayer = useCallback(
     (nextLayer: TransparencyLayer) => {
@@ -331,7 +382,63 @@ export default function App() {
     }
   }, [handlePatchParams]);
 
+  const handleChangeEmergentParams = useCallback(
+    (patch: Partial<EmergentParams>, reset = false) => {
+      setEmergentParams((prev) => {
+        const next = { ...prev, ...patch };
+        emergentParamsRef.current = next;
+        const em = emergentRef.current;
+        if (em) {
+          if (reset) {
+            em.reset(next, 42);
+            setEmergentSelectedId(null);
+          } else {
+            em.setParams(patch);
+          }
+          setEmergentSnap(em.snapshot());
+          emergentDrawRef.current?.(em.liveView(), next);
+        }
+        return next;
+      });
+      setPlaying(true);
+    },
+    [],
+  );
+
+  const handleMoveEmergentBeacon = useCallback((x: number, y: number) => {
+    const em = emergentRef.current;
+    if (!em || !emergentParamsRef.current.beaconActive) return;
+    emergentParamsRef.current = { ...emergentParamsRef.current, beaconX: x, beaconY: y };
+    em.setParams({ beaconX: x, beaconY: y });
+    emergentDrawRef.current?.(em.liveView(), emergentParamsRef.current);
+  }, []);
+
+  const handleDethroneApex = useCallback(() => {
+    const em = emergentRef.current;
+    if (!em) return;
+    const apexId = em.metrics.apexId >= 0 ? em.metrics.apexId : 0;
+    const apex = em.agents[apexId];
+    handleChangeEmergentParams(
+      {
+        beaconActive: true,
+        beaconX: apex.x,
+        beaconY: apex.y,
+        beaconRadius: 0.24,
+      },
+      false,
+    );
+    setEmergentSelectedId(apexId);
+  }, [handleChangeEmergentParams]);
+
   const handleStepOnce = useCallback(() => {
+    if (modeRef.current === "emergent") {
+      const em = emergentRef.current;
+      if (!em) return;
+      setPlaying(false);
+      em.step((1 / 60) * 3);
+      setEmergentSnap(em.snapshot());
+      return;
+    }
     const eng = engineRef.current;
     if (!eng) return;
     setPlaying(false);
@@ -341,6 +448,14 @@ export default function App() {
   }, []);
 
   const handleReset = useCallback(() => {
+    if (modeRef.current === "emergent") {
+      const em = emergentRef.current;
+      if (!em) return;
+      em.reset(emergentParamsRef.current, 42);
+      setEmergentSnap(em.snapshot());
+      setPlaying(true);
+      return;
+    }
     const eng = engineRef.current;
     if (!eng) return;
     setScrubIndex(null);
@@ -366,25 +481,40 @@ export default function App() {
   }, [scrubIndex]);
 
   const eng = engineRef.current!;
+  const em = emergentRef.current!;
   const displayedSnapshot =
     scrubIndex !== null && eng.history[scrubIndex] ? eng.history[scrubIndex] : snapshot;
   const w = displayedSnapshot.whole;
+  const emM = emergentSnap.metrics;
+  const isEmergent = mode === "emergent";
 
   return (
     <div className="sr-app">
       {/* Full-viewport live Active Inference canvas */}
-      <RealmCanvas
-        snapshot={displayedSnapshot}
-        params={params}
-        selected={selected}
-        hasRightPanel={selected !== null || keyOpen}
-        layer={layer}
-        highlightTerm={highlightTerm}
-        onSelect={setSelected}
-        onMoveBeacon={handleMoveBeacon}
-        onDragBeaconState={handleDragBeaconState}
-        registerDraw={registerCanvasDraw}
-      />
+      {isEmergent ? (
+        <EmergentCanvas
+          snapshot={emergentSnap}
+          params={emergentParams}
+          selectedId={emergentSelectedId}
+          hasRightPanel={emergentSelectedId !== null}
+          onSelect={setEmergentSelectedId}
+          onMoveBeacon={handleMoveEmergentBeacon}
+          registerDraw={registerEmergentDraw}
+        />
+      ) : (
+        <RealmCanvas
+          snapshot={displayedSnapshot}
+          params={params}
+          selected={selected}
+          hasRightPanel={selected !== null || keyOpen}
+          layer={layer}
+          highlightTerm={highlightTerm}
+          onSelect={setSelected}
+          onMoveBeacon={handleMoveBeacon}
+          onDragBeaconState={handleDragBeaconState}
+          registerDraw={registerCanvasDraw}
+        />
+      )}
 
       {/* Top HUD */}
       <header className="sr-topbar">
@@ -404,130 +534,192 @@ export default function App() {
               className={mode === "sandbox" ? "active" : ""}
               onClick={() => setMode("sandbox")}
             >
-              Free Sandbox
+              Sandbox
+            </button>
+            <button
+              type="button"
+              className={mode === "emergent" ? "active" : ""}
+              onClick={() => setMode("emergent")}
+              title="Zero-Seating-Chart Lab: no unitId, no treeSlot, no Crown — pure pairwise Bayes trust matrix W_ij"
+            >
+              Zero-Scaffold
             </button>
           </nav>
         </div>
 
-        {/* 4-Layer Incremental Transparency Ladder + Pure AIF Scaffolding Strip Toggle */}
-        <div className="sr-center-controls">
-          <nav className="sr-xray-switch" aria-label="X-Ray transparency depth">
-            {XRAY_LAYERS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                title={item.tip}
-                className={layer === item.id ? "active" : ""}
-                onClick={() => handleChangeLayer(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
+        {/* Center Controls: X-Ray + Pure AIF + G(pi) in Main Studio, or Pure Pairwise Bayes tag in Zero-Scaffold Lab */}
+        {isEmergent ? (
+          <div className="sr-center-controls">
+            <span className="sr-lab-banner-chip">
+              Pure Pairwise Bayes · 24 Unlabeled Agents · W_ij
+            </span>
+          </div>
+        ) : (
+          <div className="sr-center-controls">
+            <nav className="sr-xray-switch" aria-label="X-Ray transparency depth">
+              {XRAY_LAYERS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={item.tip}
+                  className={layer === item.id ? "active" : ""}
+                  onClick={() => handleChangeLayer(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
 
-          <button
-            type="button"
-            className={`sr-pure-btn${params.pureAIF ? " active" : ""}`}
-            onClick={handleTogglePureAIF}
-            title="Strip bolted-on heuristics: switches to pure Bayesian Model Selection, -dF/dp policing, Student-t precision, mixture-only double-well & Langevin noise"
-          >
-            {params.pureAIF ? "Pure AIF: ON" : "Pure AIF"}
-          </button>
+            <button
+              type="button"
+              className={`sr-pure-btn${params.pureAIF ? " active" : ""}`}
+              onClick={handleTogglePureAIF}
+              title="Strip bolted-on heuristics: switches to pure Bayesian Model Selection, -dF/dp policing, Student-t precision, mixture-only double-well & Langevin noise"
+            >
+              {params.pureAIF ? "Pure AIF: ON" : "Pure AIF"}
+            </button>
 
-          <button
-            type="button"
-            className={`sr-plan-btn${params.enablePlanning ? " active" : ""}`}
-            onClick={handleTogglePlanning}
-            title="Multi-step Expected Free Energy G(π) planning: anticipatory predator evasion, curiosity vs. active ignorance, strategic PIMO & imagined future arcs"
-          >
-            {params.enablePlanning ? "G(π): ON" : "G(π) Plan"}
-          </button>
-        </div>
+            <button
+              type="button"
+              className={`sr-plan-btn${params.enablePlanning ? " active" : ""}`}
+              onClick={handleTogglePlanning}
+              title="Multi-step Expected Free Energy G(π) planning: anticipatory predator evasion, curiosity vs. active ignorance, strategic PIMO & imagined future arcs"
+            >
+              {params.enablePlanning ? "G(π): ON" : "G(π) Plan"}
+            </button>
+          </div>
+        )}
 
-        <div className="sr-hud-metrics">
-          {displayedSnapshot.beacon.active && displayedSnapshot.beacon.mode === "predator" && (
-            <div className="sr-hud-pill" title="Living intact agents surviving predator strikes">
-              <span>Alive</span>
-              <strong
-                className={
-                  w.aliveCount === 24 ? "mint" : w.aliveCount > 18 ? "amber" : "coral"
-                }
-              >
-                {w.aliveCount}/24
-              </strong>
+        {isEmergent ? (
+          <div className="sr-hud-metrics">
+            <div className="sr-hud-pill" title="Directed asymmetry & authority concentration emerging purely from W_ij">
+              <span>Hierarchy</span>
+              <strong className="amber">{Math.round(emM.hierarchyAsymmetry * 100)}%</strong>
             </div>
-          )}
-          <div className="sr-hud-pill" title="Local bundle alignment minus internal PIMO strain">
-            <span>Coherence</span>
-            <strong className="mint">{Math.round(w.coherence * 100)}%</strong>
+            <div className="sr-hud-pill" title="PageRank authority Gini coefficient across all 24 unlabeled agents">
+              <span>Gini</span>
+              <strong className="coral">{Math.round(emM.authorityGini * 100)}%</strong>
+            </div>
+            <div className="sr-hud-pill" title="Emergent clusters detected purely from live mutual trust W_ij > 0.36">
+              <span>Clusters</span>
+              <strong className="mint">{emM.clusterCount}</strong>
+            </div>
+            <div className="sr-hud-pill" title="Spontaneous PIMO nodes (private doubt behind public mask)">
+              <span>PIMO</span>
+              <strong className="violet">{emM.pimoCount}</strong>
+            </div>
+            <div className="sr-hud-pill" title="Spontaneously isolated/excommunicated nodes (inTrust < 14%)">
+              <span>Out</span>
+              <strong>{emM.isolatedCount}</strong>
+            </div>
           </div>
-          <div className="sr-hud-pill" title="Global belief uniformity across all 24 agents">
-            <span>Consensus</span>
-            <strong className="coral">{Math.round(w.consensusLevel * 100)}%</strong>
+        ) : (
+          <div className="sr-hud-metrics">
+            {displayedSnapshot.beacon.active && displayedSnapshot.beacon.mode === "predator" && (
+              <div className="sr-hud-pill" title="Living intact agents surviving predator strikes">
+                <span>Alive</span>
+                <strong
+                  className={
+                    w.aliveCount === 24 ? "mint" : w.aliveCount > 18 ? "amber" : "coral"
+                  }
+                >
+                  {w.aliveCount}/24
+                </strong>
+              </div>
+            )}
+            <div className="sr-hud-pill" title="Local bundle alignment minus internal PIMO strain">
+              <span>Coherence</span>
+              <strong className="mint">{Math.round(w.coherence * 100)}%</strong>
+            </div>
+            <div className="sr-hud-pill" title="Global belief uniformity across all 24 agents">
+              <span>Consensus</span>
+              <strong className="coral">{Math.round(w.consensusLevel * 100)}%</strong>
+            </div>
+            <div className="sr-hud-pill" title="Bipolar tribal polarization across rival camps">
+              <span>Polariz.</span>
+              <strong className="violet">{Math.round(w.polarization * 100)}%</strong>
+            </div>
+            <div className="sr-hud-pill" title="Degree of collapse into a rigid top-down tree">
+              <span>Hierarchy</span>
+              <strong className="amber">{Math.round(w.hierarchyIndex * 100)}%</strong>
+            </div>
           </div>
-          <div className="sr-hud-pill" title="Bipolar tribal polarization across rival camps">
-            <span>Polariz.</span>
-            <strong className="violet">{Math.round(w.polarization * 100)}%</strong>
-          </div>
-          <div className="sr-hud-pill" title="Degree of collapse into a rigid top-down tree">
-            <span>Hierarchy</span>
-            <strong className="amber">{Math.round(w.hierarchyIndex * 100)}%</strong>
-          </div>
-        </div>
+        )}
 
-        <button
-          type="button"
-          className={`sr-key-btn${keyOpen ? " active" : ""}`}
-          onClick={() => setKeyOpen((o) => !o)}
-        >
-          Key
-        </button>
+        {!isEmergent && (
+          <button
+            type="button"
+            className={`sr-key-btn${keyOpen ? " active" : ""}`}
+            onClick={() => setKeyOpen((o) => !o)}
+          >
+            Key
+          </button>
+        )}
       </header>
 
-      {/* Left floating tour / sandbox panel */}
-      <TourSidebar
-        mode={mode}
-        chapterIdx={chapterIdx}
-        params={params}
-        snapshot={displayedSnapshot}
-        history={eng.history}
-        activeMorphLabel={activeMorphLabel}
-        onSelectChapter={loadChapter}
-        onChapterAction={handleChapterAction}
-        onChangeParams={(p) => handlePatchParams(p, false)}
-        onMorphTo={handleMorphPreset}
-        onHealAll={handleHealAll}
-        onEnterSandbox={() => setMode("sandbox")}
-      />
+      {/* Left floating panel */}
+      {isEmergent ? (
+        <EmergentLabSidebar
+          params={emergentParams}
+          snapshot={emergentSnap}
+          onChangeParams={handleChangeEmergentParams}
+          onDethroneApex={handleDethroneApex}
+        />
+      ) : (
+        <TourSidebar
+          mode={mode}
+          chapterIdx={chapterIdx}
+          params={params}
+          snapshot={displayedSnapshot}
+          history={eng.history}
+          activeMorphLabel={activeMorphLabel}
+          onSelectChapter={loadChapter}
+          onChapterAction={handleChapterAction}
+          onChangeParams={(p) => handlePatchParams(p, false)}
+          onMorphTo={handleMorphPreset}
+          onHealAll={handleHealAll}
+          onEnterSandbox={() => setMode("sandbox")}
+        />
+      )}
 
-      {/* Right floating node & X-Ray inspector */}
-      <NodeInspector
-        selected={selected}
-        snapshot={displayedSnapshot}
-        params={params}
-        layer={layer}
-        highlightTerm={highlightTerm}
-        onHoverTerm={setHighlightTerm}
-        onChangeLayer={handleChangeLayer}
-        onSelect={setSelected}
-        onClose={() => {
-          setSelected(null);
-          setHighlightTerm(null);
-        }}
-        onPatchParams={(p) => handlePatchParams(p, false)}
-      />
+      {/* Right floating inspector */}
+      {isEmergent ? (
+        <EmergentInspector
+          selectedId={emergentSelectedId}
+          snapshot={emergentSnap}
+          W={em.W}
+          onClose={() => setEmergentSelectedId(null)}
+          onSelect={setEmergentSelectedId}
+        />
+      ) : (
+        <NodeInspector
+          selected={selected}
+          snapshot={displayedSnapshot}
+          params={params}
+          layer={layer}
+          highlightTerm={highlightTerm}
+          onHoverTerm={setHighlightTerm}
+          onChangeLayer={handleChangeLayer}
+          onSelect={setSelected}
+          onClose={() => {
+            setSelected(null);
+            setHighlightTerm(null);
+          }}
+          onPatchParams={(p) => handlePatchParams(p, false)}
+        />
+      )}
 
       {/* Visual Key Popover */}
-      <VisualKey open={keyOpen} onClose={() => setKeyOpen(false)} />
+      {!isEmergent && <VisualKey open={keyOpen} onClose={() => setKeyOpen(false)} />}
 
       {/* Bottom Timeline Dock */}
       <TimelineDock
         playing={playing}
         speed={speed}
-        simTime={displayedSnapshot.t}
-        historyLen={eng.history.length}
-        scrubIndex={scrubIndex}
-        events={eng.events}
+        simTime={isEmergent ? emergentSnap.t : displayedSnapshot.t}
+        historyLen={isEmergent ? 1 : eng.history.length}
+        scrubIndex={isEmergent ? null : scrubIndex}
+        events={isEmergent ? [] : eng.events}
         onTogglePlay={handleTogglePlay}
         onStep={handleStepOnce}
         onReset={handleReset}

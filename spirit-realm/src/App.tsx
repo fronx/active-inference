@@ -24,6 +24,8 @@ interface ActiveGlide {
   targetAgentId?: number;
 }
 
+const BASE_TIME_SCALE = 0.5;
+
 const SMOOTH_KEYS: Array<keyof FieldParams> = [
   "certaintyFeedback",
   "bmsSelectivity",
@@ -115,7 +117,7 @@ export default function App() {
 
       const eng = engineRef.current;
       if (eng && playingRef.current) {
-        const dtSim = elapsed * speedRef.current;
+        const dtSim = elapsed * BASE_TIME_SCALE * speedRef.current;
         const g = glideRef.current;
         let morphed: FieldParams | null = null;
 
@@ -314,7 +316,7 @@ export default function App() {
     const eng = engineRef.current;
     if (!eng) return;
     setPlaying(false);
-    eng.step((1 / 60) * 3);
+    eng.step((1 / 60) * 3 * BASE_TIME_SCALE);
     setSnapshot(eng.snapshot());
     canvasDrawRef.current?.(eng.liveView(), paramsRef.current);
   }, []);

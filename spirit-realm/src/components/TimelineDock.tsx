@@ -11,7 +11,7 @@ interface Props {
   onSpeed: (s: number) => void;
 }
 
-const SPEEDS = [0.25, 1, 2];
+const SPEEDS = [0.25, 0.5, 1, 2];
 
 export function TimelineDock({
   playing,

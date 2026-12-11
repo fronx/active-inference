@@ -6,9 +6,15 @@ import {
   runSimulation,
   runCultSimulation,
   runCultSweep,
+  runAgencySimulation,
+  runAgencyPhaseMap,
 } from "./python.js";
 import { cacheHash, getCache, setCache, paramHash } from "./cache.js";
 import type {
+  AgencyParams,
+  AgencyPhaseMapParams,
+  AgencyPhaseMapResult,
+  AgencyResult,
   CultParams,
   CultResult,
   CultSweepParams,
@@ -153,7 +159,7 @@ app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     backend: "python",
-    models: ["psychology_v2", "cult_dynamics"],
+    models: ["psychology_v2", "cult_dynamics", "overlapping_agency"],
   });
 });
 
@@ -266,6 +272,50 @@ app.post("/api/cult/sweep", async (req, res) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     log(`Cult sweep error: ${message}`);
+    res.status(400).json({ error: message });
+  }
+});
+
+// Overlapping-agency 2D vector simulation endpoint (cached JSON)
+app.post("/api/agency/simulate", async (req, res) => {
+  const params: AgencyParams = req.body;
+  try {
+    const hash = cacheHash("agency", params);
+    const cached = getCache<AgencyResult>(hash);
+    if (cached) {
+      log(`Cache hit agency (${hash})`);
+      res.json({ ...cached, cached: true });
+      return;
+    }
+    const result = await runAgencySimulation(params);
+    setCache(hash, result);
+    log(`Agency simulation complete (${result.elapsedMs}ms), cached as ${hash}`);
+    res.json({ ...result, cached: false });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log(`Agency error: ${message}`);
+    res.status(400).json({ error: message });
+  }
+});
+
+// 2D Hierarchy-Subset Phase Map endpoint (cached JSON)
+app.post("/api/agency/phase-map", async (req, res) => {
+  const params: AgencyPhaseMapParams = req.body;
+  try {
+    const hash = cacheHash("agency_pm", params);
+    const cached = getCache<AgencyPhaseMapResult>(hash);
+    if (cached) {
+      log(`Cache hit agency_pm (${hash})`);
+      res.json({ ...cached, cached: true });
+      return;
+    }
+    const result = await runAgencyPhaseMap(params);
+    setCache(hash, result);
+    log(`Agency phase map complete (${result.elapsedMs}ms), cached as ${hash}`);
+    res.json({ ...result, cached: false });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log(`Agency phase map error: ${message}`);
     res.status(400).json({ error: message });
   }
 });

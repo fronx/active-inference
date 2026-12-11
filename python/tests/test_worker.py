@@ -102,3 +102,30 @@ def test_explorer_worker_cult_and_sweep_tasks() -> None:
     assert "standing" in sweep_out["branchA"]
     assert "standing" in sweep_out["branchB"]
 
+    agency_out = run_explorer_request(
+        {
+            "task": "agency",
+            "cultAngleDeg": -28.0,
+            "cultScope": 0.25,
+            "selfAttenuation": 0.0,
+            "cultExclusivity": 0.20,
+            "cultPolicing": 0.55,
+            "allyStrength": 0.35,
+            "N": 28,
+        }
+    )
+    assert len(agency_out["timesteps"]) == 28
+    assert agency_out["diagnostics"]["ok"] is True
+    assert len(agency_out["agencies"]) == 3
+
+    pm_out = run_explorer_request(
+        {
+            "task": "agency_phase_map",
+            "cultAngleDeg": -32.0,
+            "gridSize": 4,
+            "N": 20,
+        }
+    )
+    assert len(pm_out["cells"]) == 16
+    assert 0.0 <= pm_out["hierarchyFraction"] <= 1.0
+

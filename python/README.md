@@ -58,9 +58,9 @@ print(tmaze[0].metadata["action_labels"]["position"])  # ['go_cue', 'go_right']
 - `aif.solvers` — Numerical-parity ports of `spm_ADEM` (`solve_adem`) and `spm_MDP_VB_X` (`solve_mdp_vb_x`).
 - `aif.core` — Shared `StateLayout` (zero-overhead named-field packer replacing `spm_vec`/`spm_unvec`), `SimulationResult`, `FreeEnergyTrace`, and unified `solve()`.
 - `aif.adapters` — Declarative `ContinuousModel`/`ContinuousAdapter` (explicit time `t`, strict restriction-matrix validation, `from_spm_spec`) and `DiscreteModel`/`DiscreteAdapter` (named factors, modalities, actions, policies, multi-trial overrides).
-- `aif.dsl` — High-level modeling DSL (`ContinuousSystem`, `Regime`, `Intervention`, `Population`/`by_role`, composable `Signal` streams, Markov-blanket `gate` channels, automatic decentralized `R` compilation, and `describe()` anatomy).
+- `aif.dsl` — High-level modeling DSL (`ContinuousSystem`, `Regime`, `Intervention`, `Population`/`by_role`, composable `Signal` streams, Markov-blanket `gate` channels, pluggable `InnerProductSpace`/`EmbeddingSubspace` type class, `OverlappingAgencySystem`, and `describe()` anatomy).
 - `aif.workbench` — Compile-time physics guardrails (`diagnose()`), 1D & two-branch hysteresis phase sweeps (`sweep_1d`, `hysteresis_sweep`), and behavioral contracts (`assert_shared_physics`, `assert_bistable`, `assert_diagnostics_ok`).
-- `aif.models` — Reference ports of Psychology v2, Morphogenesis, T-Maze, and DSL-backed multi-agent Cult Dynamics (murmurations, echo chambers, hierarchical & internalized-spirit cults).
+- `aif.models` — Reference ports of Psychology v2, Morphogenesis, T-Maze, DSL-backed multi-agent Cult Dynamics, and 2D Overlapping-Agency Force Alignment (`aif.models.agency`).
 
 ## Verification & Parity Testing
 

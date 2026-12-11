@@ -3,10 +3,14 @@ import { ParameterPanel } from "./components/ParameterPanel";
 import { ChartGrid } from "./components/ChartGrid";
 import { CultPanel } from "./components/CultPanel";
 import { CultCharts } from "./components/CultCharts";
+import { AgencyPanel } from "./components/AgencyPanel";
+import { AgencyCharts } from "./components/AgencyCharts";
 import { simulate } from "./api";
 import { simulateCult, sweepCultMembrane } from "./cultApi";
+import { fetchAgencyPhaseMap, simulateAgency } from "./agencyApi";
 import { PRESETS } from "./presets";
 import { CULT_PRESETS } from "./cultPresets";
+import { AGENCY_PRESETS } from "./agencyPresets";
 import type {
   SimulationMeta,
   SimulationParams,
@@ -19,8 +23,15 @@ import type {
   CultResult,
   CultSweepResult,
 } from "./cultTypes";
+import type {
+  AgencyParams,
+  AgencyPhaseMapCell,
+  AgencyPhaseMapResult,
+  AgencyPresetName,
+  AgencyResult,
+} from "./agencyTypes";
 
-type ExplorerTab = "cult" | "psychology";
+type ExplorerTab = "agency" | "cult" | "psychology";
 
 const STATUS_LABELS: Record<string, string> = {
   sending: "Sending to Python...",
@@ -43,6 +54,13 @@ function detectPreset(params: SimulationParams): PresetName {
 function detectCultPreset(params: CultParams): CultPresetName {
   for (const [name, preset] of Object.entries(CULT_PRESETS)) {
     if (deepEqual(params, preset)) return name as CultPresetName;
+  }
+  return "custom";
+}
+
+function detectAgencyPreset(params: AgencyParams): AgencyPresetName {
+  for (const [name, preset] of Object.entries(AGENCY_PRESETS)) {
+    if (deepEqual(params, preset)) return name as AgencyPresetName;
   }
   return "custom";
 }
@@ -77,9 +95,10 @@ function paramsFromSearch(search: string): SimulationParams | null {
 function initialTabFromSearch(search: string): ExplorerTab {
   const u = new URLSearchParams(search);
   const tab = u.get("tab");
-  if (tab === "psychology" || tab === "cult") return tab;
+  if (tab === "psychology" || tab === "cult" || tab === "agency") return tab;
   if (u.has("p") || u.has("ep")) return "psychology";
-  return "cult";
+  if (u.has("cp")) return "cult";
+  return "agency";
 }
 
 function cultParamsFromSearch(search: string): CultParams {
@@ -89,6 +108,15 @@ function cultParamsFromSearch(search: string): CultParams {
     return CULT_PRESETS[cp as keyof typeof CULT_PRESETS];
   }
   return CULT_PRESETS.internalized_pimo;
+}
+
+function agencyParamsFromSearch(search: string): AgencyParams {
+  const u = new URLSearchParams(search);
+  const ap = u.get("ap");
+  if (ap && ap in AGENCY_PRESETS) {
+    return AGENCY_PRESETS[ap as keyof typeof AGENCY_PRESETS];
+  }
+  return AGENCY_PRESETS.last_days_mortgage;
 }
 
 export default function App() {
@@ -127,6 +155,23 @@ export default function App() {
   const cultAbortRef = useRef<AbortController | null>(null);
   const cultSweepAbortRef = useRef<AbortController | null>(null);
   const cultDebounceRef = useRef<number | null>(null);
+
+  // ---------------- Overlapping Agency Playground state ----------------
+  const initialAgency = agencyParamsFromSearch(location.search);
+  const [agencyParams, setAgencyParams] = useState<AgencyParams>(initialAgency);
+  const [agencyPreset, setAgencyPreset] = useState<AgencyPresetName>(
+    detectAgencyPreset(initialAgency),
+  );
+  const [agencyResult, setAgencyResult] = useState<AgencyResult | null>(null);
+  const [agencyPhaseMap, setAgencyPhaseMap] =
+    useState<AgencyPhaseMapResult | null>(null);
+  const [agencyRunning, setAgencyRunning] = useState(false);
+  const [agencyMapping, setAgencyMapping] = useState(false);
+  const [agencyError, setAgencyError] = useState<string | null>(null);
+  const agencyRunId = useRef(0);
+  const agencyAbortRef = useRef<AbortController | null>(null);
+  const agencyMapAbortRef = useRef<AbortController | null>(null);
+  const agencyDebounceRef = useRef<number | null>(null);
 
   const runPsychSim = useCallback((p: SimulationParams, pushHistory: boolean) => {
     if (pushHistory && !skipPush.current) {
@@ -240,9 +285,73 @@ export default function App() {
       });
   }, []);
 
+  const runAgencySim = useCallback((p: AgencyParams, pushHistory: boolean) => {
+    if (pushHistory) {
+      const preset = detectAgencyPreset(p);
+      const search =
+        preset !== "custom" ? `?tab=agency&ap=${preset}` : `?tab=agency`;
+      if (location.search !== search) history.pushState(null, "", search);
+    }
+
+    agencyAbortRef.current?.abort();
+    const controller = new AbortController();
+    agencyAbortRef.current = controller;
+
+    const id = ++agencyRunId.current;
+    setAgencyRunning(true);
+    setAgencyError(null);
+
+    simulateAgency(p, controller.signal)
+      .then((res) => {
+        if (agencyRunId.current === id) {
+          setAgencyResult(res);
+          setAgencyRunning(false);
+        }
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (agencyRunId.current === id) {
+          setAgencyError(err instanceof Error ? err.message : String(err));
+          setAgencyRunning(false);
+        }
+      });
+  }, []);
+
+  const runAgencyMap = useCallback((p: AgencyParams) => {
+    agencyMapAbortRef.current?.abort();
+    const controller = new AbortController();
+    agencyMapAbortRef.current = controller;
+
+    setAgencyMapping(true);
+    setAgencyError(null);
+
+    fetchAgencyPhaseMap(
+      {
+        cultAngleDeg: p.cultAngleDeg,
+        cultPolicing: Math.max(p.cultPolicing, 0.7),
+        allyStrength: Math.max(p.allyStrength, 0.55),
+        gridSize: 7,
+        N: 28,
+      },
+      controller.signal,
+    )
+      .then((res) => {
+        setAgencyPhaseMap(res);
+        setAgencyMapping(false);
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setAgencyError(err instanceof Error ? err.message : String(err));
+        setAgencyMapping(false);
+      });
+  }, []);
+
   // Run initial active tab simulation on mount
   useEffect(() => {
-    if (tab === "cult") {
+    if (tab === "agency") {
+      runAgencySim(agencyParams, false);
+      runAgencyMap(agencyParams);
+    } else if (tab === "cult") {
       runCultSim(cultParams, false);
     } else {
       runPsychSim(psychParams, false);
@@ -251,10 +360,14 @@ export default function App() {
       psychAbortRef.current?.abort();
       cultAbortRef.current?.abort();
       cultSweepAbortRef.current?.abort();
+      agencyAbortRef.current?.abort();
+      agencyMapAbortRef.current?.abort();
       if (psychDebounceRef.current !== null)
         window.clearTimeout(psychDebounceRef.current);
       if (cultDebounceRef.current !== null)
         window.clearTimeout(cultDebounceRef.current);
+      if (agencyDebounceRef.current !== null)
+        window.clearTimeout(agencyDebounceRef.current);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -269,22 +382,31 @@ export default function App() {
         setPsychPreset(detectPreset(p));
         skipPush.current = true;
         runPsychSim(p, false);
-      } else {
+      } else if (nextTab === "cult") {
         const cp = cultParamsFromSearch(location.search);
         setCultParams(cp);
         setCultPreset(detectCultPreset(cp));
         runCultSim(cp, false);
+      } else {
+        const ap = agencyParamsFromSearch(location.search);
+        setAgencyParams(ap);
+        setAgencyPreset(detectAgencyPreset(ap));
+        runAgencySim(ap, false);
       }
     }
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [runPsychSim, runCultSim]);
+  }, [runPsychSim, runCultSim, runAgencySim]);
 
   const handleSwitchTab = useCallback(
     (next: ExplorerTab) => {
       if (next === tab) return;
       setTab(next);
-      if (next === "cult") {
+      if (next === "agency") {
+        if (!agencyResult && !agencyRunning) runAgencySim(agencyParams, true);
+        else history.pushState(null, "", `?tab=agency`);
+        if (!agencyPhaseMap && !agencyMapping) runAgencyMap(agencyParams);
+      } else if (next === "cult") {
         if (!cultResult && !cultRunning) runCultSim(cultParams, true);
         else history.pushState(null, "", `?tab=cult`);
       } else {
@@ -295,12 +417,19 @@ export default function App() {
     },
     [
       tab,
+      agencyResult,
+      agencyRunning,
+      agencyPhaseMap,
+      agencyMapping,
+      agencyParams,
       cultResult,
       cultRunning,
       cultParams,
       psychData.length,
       psychRunning,
       psychParams,
+      runAgencySim,
+      runAgencyMap,
       runCultSim,
       runPsychSim,
     ],
@@ -385,6 +514,61 @@ export default function App() {
     runCultMembraneSweep(cultParams);
   }, [cultParams, runCultMembraneSweep]);
 
+  // Overlapping Agency handlers
+  const handleAgencyParamChange = useCallback(
+    (p: AgencyParams) => {
+      setAgencyParams(p);
+      setAgencyPreset(detectAgencyPreset(p));
+      if (agencyDebounceRef.current !== null)
+        window.clearTimeout(agencyDebounceRef.current);
+      agencyDebounceRef.current = window.setTimeout(() => {
+        runAgencySim(p, true);
+      }, 120);
+    },
+    [runAgencySim],
+  );
+
+  const handleAgencyPreset = useCallback(
+    (name: AgencyPresetName) => {
+      if (name === "custom") return;
+      if (agencyDebounceRef.current !== null)
+        window.clearTimeout(agencyDebounceRef.current);
+      const p = AGENCY_PRESETS[name];
+      setAgencyParams(p);
+      setAgencyPreset(name);
+      runAgencySim(p, true);
+    },
+    [runAgencySim],
+  );
+
+  const handleAgencyRun = useCallback(() => {
+    if (agencyDebounceRef.current !== null)
+      window.clearTimeout(agencyDebounceRef.current);
+    runAgencySim(agencyParams, true);
+  }, [agencyParams, runAgencySim]);
+
+  const handleAgencyPhaseMap = useCallback(() => {
+    runAgencyMap(agencyParams);
+  }, [agencyParams, runAgencyMap]);
+
+  const handleSelectPhaseCell = useCallback(
+    (cell: AgencyPhaseMapCell) => {
+      const next: AgencyParams = {
+        ...agencyParams,
+        cultScope: cell.cultScope,
+        selfAttenuation: cell.subsumption,
+        cultExclusivity: cell.subsumption,
+        cultPolicing: Math.max(agencyParams.cultPolicing, 0.7),
+        allyStrength: Math.max(agencyParams.allyStrength, 0.55),
+        cultInitialMembership: 1.0,
+      };
+      setAgencyParams(next);
+      setAgencyPreset(detectAgencyPreset(next));
+      runAgencySim(next, true);
+    },
+    [agencyParams, runAgencySim],
+  );
+
   const psychStatusLabel = psychStatus
     ? (STATUS_LABELS[psychStatus] ?? psychStatus)
     : null;
@@ -395,6 +579,13 @@ export default function App() {
         <div className="header-left">
           <h1>Active Inference Explorer</h1>
           <nav className="tab-switcher" aria-label="Model workspace">
+            <button
+              type="button"
+              className={`tab-btn${tab === "agency" ? " active" : ""}`}
+              onClick={() => handleSwitchTab("agency")}
+            >
+              Hierarchy &amp; Force Space
+            </button>
             <button
               type="button"
               className={`tab-btn${tab === "cult" ? " active" : ""}`}
@@ -412,10 +603,10 @@ export default function App() {
           </nav>
         </div>
 
-        {tab === "psychology" && psychMeta && (
+        {tab === "agency" && agencyResult && (
           <span className="timing-badge">
-            Python ADEM · {psychMeta.elapsedMs.toFixed(0)} ms
-            {psychMeta.cached ? " (cached)" : ""}
+            OverlappingAgency · {agencyResult.elapsedMs.toFixed(0)} ms
+            {agencyResult.cached ? " (cached)" : ""}
           </span>
         )}
         {tab === "cult" && cultResult && (
@@ -424,9 +615,40 @@ export default function App() {
             {cultResult.cached ? " (cached)" : ""}
           </span>
         )}
+        {tab === "psychology" && psychMeta && (
+          <span className="timing-badge">
+            Python ADEM · {psychMeta.elapsedMs.toFixed(0)} ms
+            {psychMeta.cached ? " (cached)" : ""}
+          </span>
+        )}
       </header>
 
-      {tab === "cult" ? (
+      {tab === "agency" ? (
+        <div className="main">
+          <AgencyPanel
+            params={agencyParams}
+            preset={agencyPreset}
+            running={agencyRunning}
+            mapping={agencyMapping}
+            onChange={handleAgencyParamChange}
+            onPreset={handleAgencyPreset}
+            onRun={handleAgencyRun}
+            onPhaseMap={handleAgencyPhaseMap}
+          />
+          <div className="chart-area">
+            {agencyError && <div className="error">{agencyError}</div>}
+            <AgencyCharts
+              result={agencyResult}
+              phaseMap={agencyPhaseMap}
+              params={agencyParams}
+              running={agencyRunning}
+              mapping={agencyMapping}
+              onRefreshPhaseMap={handleAgencyPhaseMap}
+              onSelectPhaseCell={handleSelectPhaseCell}
+            />
+          </div>
+        </div>
+      ) : tab === "cult" ? (
         <div className="main">
           <CultPanel
             params={cultParams}

@@ -37,8 +37,9 @@ See [psychology.md](psychology.md) for the full model description.
 
 The `python/` package (`aif`) ports SPM12's continuous (`spm_ADEM`) and discrete (`spm_MDP_VB_X`) solvers to Python (`numpy`/`scipy` + optional `jax`) with a declarative modeling DSL (`aif.dsl`), compile-time diagnostics & hysteresis workbench (`aif.workbench`), and reference models (Psychology v2, Morphogenesis, T-Maze, and Cult Dynamics). See [python/README.md](python/README.md).
 
-The interactive **Active Inference Explorer** in `web/` is backed by a persistent Python worker (`aif.workers.explorer`) and provides two workspaces:
+The interactive **Active Inference Explorer** in `web/` is backed by a persistent Python worker (`aif.workers.explorer`) and provides three workspaces:
 
+- **Hierarchy & Force Space**: Interactive 2D playground built on `OverlappingAgencySystem` and the pluggable `InnerProductSpace` type class (`EuclideanSpace` & LLM `EmbeddingSubspace`). Rotate vectors, stretch precision tensors, and click a live 2D `Scope × Subsumption` phase map showing that strict tree hierarchy is just one corner subset (~20%) of force-alignment space alongside *Orthogonal Pluralism*, *Aligned Synergy*, *Last Days + 30-Yr Mortgage Compartmentalization*, and *Competing Membranes (PIMO)*.
 - **Cults, Swarms & Membranes**: Compare 5 shared-physics collective regimes (*Murmuration*, *Open Community*, *Echo Chamber*, *Hierarchical Cult*, and *Internalized Spirit Cult*), scrub the live collective Markov-blanket SVG ring, toggle `Start Inside` vs. `Start Outside` to observe PIMO preference falsification and excommunication snap-through, run live two-branch bimodal hysteresis sweeps, and inspect DSL anatomy & `diagnose()` guardrails.
 - **Psychology (v2)**: Compare Healthy, Depressed, Manic, and Therapy interventions with live debounced sliders (~60 ms per run).
 

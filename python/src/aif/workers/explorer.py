@@ -20,6 +20,11 @@ from typing import Any, cast
 import numpy as np
 
 from aif import SimulationResult, solve
+from aif.models.agency import (
+    AgencyPlaygroundParams,
+    compute_hierarchy_phase_map,
+    solve_agency_playground,
+)
 from aif.models.cult import (
     CultRegime,
     EdgeRole,
@@ -198,6 +203,89 @@ def run_cult_sweep_request(payload: dict[str, Any]) -> dict[str, Any]:
     return hyst.to_json_dict()
 
 
+def run_agency_request(payload: dict[str, Any]) -> dict[str, Any]:
+    """Run a 2D overlapping-agency force-alignment simulation with diagnostics."""
+    timesteps = int(payload.get("N", 40))
+    if not (16 <= timesteps <= 80):
+        raise ValueError(f"N must be between 16 and 80, got {timesteps}.")
+
+    params = AgencyPlaygroundParams(
+        cult_angle_deg=float(payload.get("cultAngleDeg", -28.0)),
+        cult_scope=float(payload.get("cultScope", 0.25)),
+        self_attenuation=float(payload.get("selfAttenuation", 0.0)),
+        cult_exclusivity=float(payload.get("cultExclusivity", 0.20)),
+        cult_policing=float(payload.get("cultPolicing", 0.55)),
+        ally_strength=float(payload.get("allyStrength", 0.35)),
+        cult_initial_membership=float(payload.get("cultInitialMembership", 1.0)),
+        ally_initial_membership=float(payload.get("allyInitialMembership", 1.0)),
+        timesteps=timesteps,
+    )
+
+    t0 = time.perf_counter()
+    sys_obj, _res, tr = solve_agency_playground(params, diff="finite_diff")
+    diag = diagnose(sys_obj.compile(timesteps=12), diff="finite_diff", check_jax=False)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    agencies_payload = []
+    for idx, ag in enumerate(sys_obj.agencies):
+        agencies_payload.append(
+            {
+                "name": ag.name,
+                "direction": [round(float(v), 4) for v in ag.direction],
+                "axisPrecisions": [round(float(v), 4) for v in ag.axis_precisions],
+                "effectivePrecisionsEnd": _round_list(tr["effective_precisions_end"][idx]),
+                "finalAxisShares": _round_list(tr["final_axis_shares"][idx]),
+                "membership": _round_list(tr["membership"][idx]),
+                "isEmbodied": ag.is_embodied,
+                "color": ag.color,
+                "description": ag.description,
+            }
+        )
+
+    return {
+        "timesteps": list(range(1, timesteps + 1)),
+        "elapsedMs": round(elapsed_ms, 2),
+        "axes": list(sys_obj.axes),
+        "agencies": agencies_payload,
+        "belief": _round_list(tr["belief"]),
+        "expression": _round_list(tr["expression"]),
+        "pimoGap": _round_list(tr["pimo_gap"]),
+        "residualGuilt": _round_list(tr["residual_guilt"]),
+        "hierarchyIndex": _round_list(tr["hierarchy_index"]),
+        "rankDominance": _round_list(tr["rank_dominance"]),
+        "freeEnergy": _round_list(tr["free_energy"]),
+        "dominantAgency": tr["dominant_agency"],
+        "regimeLabel": tr["regime_label"],
+        "regimeTone": tr["regime_tone"],
+        "pairwise": tr["pairwise"],
+        "diagnostics": diag.to_json_dict(),
+        "dslAnatomy": sys_obj.describe(),
+    }
+
+
+def run_agency_phase_map_request(payload: dict[str, Any]) -> dict[str, Any]:
+    """Compute a 2D (cultScope x subsumption) hierarchy-subset phase map."""
+    grid_size = int(payload.get("gridSize", 7))
+    timesteps = int(payload.get("N", 28))
+    if not (4 <= grid_size <= 9):
+        raise ValueError(f"gridSize must be between 4 and 9, got {grid_size}.")
+    if not (16 <= timesteps <= 48):
+        raise ValueError(f"N must be between 16 and 48, got {timesteps}.")
+
+    base = AgencyPlaygroundParams(
+        cult_angle_deg=float(payload.get("cultAngleDeg", -32.0)),
+        cult_scope=0.5,
+        self_attenuation=0.0,
+        cult_exclusivity=0.0,
+        cult_policing=float(payload.get("cultPolicing", 0.75)),
+        ally_strength=float(payload.get("allyStrength", 0.55)),
+        cult_initial_membership=1.0,
+        ally_initial_membership=1.0,
+        timesteps=timesteps,
+    )
+    return compute_hierarchy_phase_map(base, grid_size=grid_size, timesteps=timesteps, diff="finite_diff")
+
+
 def run_request(payload: dict[str, Any]) -> dict[str, Any]:
     """Dispatch an incoming explorer worker request by ``task``."""
     task = str(payload.get("task", "psychology"))
@@ -207,7 +295,13 @@ def run_request(payload: dict[str, Any]) -> dict[str, Any]:
         return run_cult_request(payload)
     if task == "cult_sweep":
         return run_cult_sweep_request(payload)
-    raise ValueError(f"Unknown explorer task {task!r}. Expected 'psychology', 'cult', or 'cult_sweep'.")
+    if task == "agency":
+        return run_agency_request(payload)
+    if task == "agency_phase_map":
+        return run_agency_phase_map_request(payload)
+    raise ValueError(
+        f"Unknown explorer task {task!r}. Expected 'psychology', 'cult', 'cult_sweep', 'agency', or 'agency_phase_map'."
+    )
 
 
 def main() -> None:

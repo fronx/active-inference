@@ -3,6 +3,10 @@ import { existsSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import type {
+  AgencyParams,
+  AgencyPhaseMapParams,
+  AgencyPhaseMapResult,
+  AgencyResult,
   CultParams,
   CultResult,
   CultSweepParams,
@@ -183,5 +187,21 @@ export function runCultSweep(params: CultSweepParams): Promise<CultSweepResult> 
   return enqueue<CultSweepResult>(
     { task: "cult_sweep", ...params },
     `cult_sweep(${params.regime}, steps=${params.steps})`,
+  );
+}
+
+export function runAgencySimulation(params: AgencyParams): Promise<AgencyResult> {
+  return enqueue<AgencyResult>(
+    { task: "agency", ...params },
+    `agency(scope=${params.cultScope.toFixed(2)}, sub=${params.selfAttenuation.toFixed(2)})`,
+  );
+}
+
+export function runAgencyPhaseMap(
+  params: AgencyPhaseMapParams,
+): Promise<AgencyPhaseMapResult> {
+  return enqueue<AgencyPhaseMapResult>(
+    { task: "agency_phase_map", ...params },
+    `agency_phase_map(grid=${params.gridSize}x${params.gridSize})`,
   );
 }

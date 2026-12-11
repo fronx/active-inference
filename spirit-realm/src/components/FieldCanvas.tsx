@@ -31,6 +31,7 @@ interface Props {
   onMoveInfluence?: (id: number, x: number, y: number) => void;
   onDragInfluenceBelief?: (id: number, bx: number, by: number) => void;
   onRemoveInfluence?: (id: number) => void;
+  onDragCitizen?: (id: number | null, x?: number, y?: number) => void;
   registerDraw?: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
 }
 
@@ -326,6 +327,7 @@ export function FieldCanvas({
   onMoveInfluence,
   onDragInfluenceBelief,
   onRemoveInfluence,
+  onDragCitizen,
   registerDraw,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -333,6 +335,7 @@ export function FieldCanvas({
   const draggingBeliefIdRef = useRef<number | null>(null);
   const draggingInfIdRef = useRef<number | null>(null);
   const draggingInfBeliefIdRef = useRef<number | null>(null);
+  const draggingCitizenIdRef = useRef<number | null>(null);
   const marqueeRef = useRef<{
     active: boolean;
     additive: boolean;
@@ -651,48 +654,66 @@ export function FieldCanvas({
       }
     }
 
-    // 1C. Ambient Everyday Outside World (calm non-extreme passersby fading in smoothly with Reality Exposure!)
+    // 1C. Ambient Everyday Outside World (calm non-extreme passersby fading in with Reality Exposure — draggable!)
     const worldAlpha = clamp((curParams.realityExposure - 0.04) / 0.35, 0, 1);
-    if (worldAlpha > 0.02 && worldCitizens.length > 0) {
+    if ((worldAlpha > 0.02 || draggingCitizenIdRef.current !== null) && worldCitizens.length > 0) {
+      const drawAlpha = Math.max(worldAlpha, draggingCitizenIdRef.current !== null ? 0.85 : 0);
       if (curProj === "space") {
-        // Subtle silver-white contact filaments whenever an exposed collective rim mind brushes past a passerby
+        // Luminous hue-tinted contact filaments whenever an exposed rim mind brushes past a passerby!
         ctx.save();
-        ctx.lineWidth = 1.0;
         for (const wc of worldCitizens) {
           const [wx, wy] = toScreen(wc.x, wc.y, vp);
+          const isHeld = draggingCitizenIdRef.current === wc.id;
+          let maxClose = 0;
+          const reach = isHeld ? 0.30 : 0.27;
           for (const a of agents) {
-            if (!a.alive || a.exposure < 0.24) continue;
+            if (!a.alive || (!isHeld && a.exposure < 0.26)) continue;
             const dW = Math.hypot(a.x - wc.x, a.y - wc.y);
-            if (dW < 0.24) {
+            if (dW < reach) {
               const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
-              const close = clamp(1 - dW / 0.24, 0, 1);
-              ctx.strokeStyle = `rgba(226, 232, 240, ${0.28 * worldAlpha * close})`;
+              const close = clamp(1 - dW / reach, 0, 1);
+              if (close > maxClose) maxClose = close;
+              ctx.strokeStyle = beliefVecColor(wc.bx, wc.by, (isHeld ? 0.72 : 0.52) * drawAlpha * close);
+              ctx.lineWidth = isHeld ? 1.8 : 1.3;
               ctx.beginPath();
               ctx.moveTo(wx, wy);
               ctx.lineTo(ax, ay);
               ctx.stroke();
             }
           }
-          // Calm translucent hollow-rimmed everyday outsider (distinct from the 24 collective minds!)
-          ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.30 * worldAlpha);
+          // Contact pulse ring when actively influencing a nearby mind (or held by user)
+          if (maxClose > 0.08 || isHeld) {
+            ctx.strokeStyle = beliefVecColor(wc.bx, wc.by, (isHeld ? 0.65 : 0.44 * maxClose) * drawAlpha);
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash([2.5, 2.5]);
+            ctx.beginPath();
+            ctx.arc(wx, wy, isHeld ? 15 : 10 + 4 * maxClose, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          // Calm translucent hollow-rimmed everyday outsider (distinct from the 24 solid collective minds!)
+          const rWc = isHeld ? 6.8 : 5.6 + maxClose * 1.1;
+          ctx.fillStyle = beliefVecColor(wc.bx, wc.by, (isHeld ? 0.68 : 0.42 + 0.22 * maxClose) * drawAlpha);
           ctx.beginPath();
-          ctx.arc(wx, wy, 5.2, 0, Math.PI * 2);
+          ctx.arc(wx, wy, rWc, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = `rgba(203, 213, 225, ${0.42 * worldAlpha})`;
-          ctx.lineWidth = 1.15;
+          ctx.strokeStyle = isHeld
+            ? "#f8fafc"
+            : `rgba(226, 232, 240, ${(0.48 + 0.28 * maxClose) * drawAlpha})`;
+          ctx.lineWidth = isHeld ? 1.8 : 1.25;
           ctx.stroke();
         }
         ctx.restore();
-      } else if (curProj === "belief" && worldAlpha > 0.08) {
-        // Show the moderate everyday world living peacefully inside the ||b|| ~ 0.42 middle ring
+      } else if (curProj === "belief" && drawAlpha > 0.08) {
+        // Show the moderate everyday world living peacefully inside the ||b|| ~ 0.48 middle ring
         ctx.save();
         for (const wc of worldCitizens) {
           const [wx, wy] = toScreen(wc.bx * BELIEF_PLANE_R, -wc.by * BELIEF_PLANE_R, vp);
-          ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.26 * worldAlpha);
+          ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.34 * drawAlpha);
           ctx.beginPath();
-          ctx.arc(wx, wy, 3.6, 0, Math.PI * 2);
+          ctx.arc(wx, wy, 3.8, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = `rgba(203, 213, 225, ${0.36 * worldAlpha})`;
+          ctx.strokeStyle = `rgba(203, 213, 225, ${0.42 * drawAlpha})`;
           ctx.lineWidth = 1.0;
           ctx.stroke();
         }
@@ -1623,19 +1644,21 @@ export function FieldCanvas({
       ctx.restore();
     }
 
-    // 9. Explicit Coordinate Caption (directly answers "What do x and y mean?")
-    ctx.save();
-    const axisCaption =
-      curProj === "space"
-        ? "Shift+drag = box-select minds  ·  Right-click = node menu  ·  Shift+click empty = place ◆ Influence"
-        : curProj === "belief"
-          ? "x, y = private stance b ∈ ℝ² (drag dots/selection or ◆)  ·  Shift+drag = box-select  ·  Right-click = menu"
-          : "y = emergent deference tier (read-only)  ·  Shift+drag = box-select  ·  Right-click = node menu";
-    ctx.font = "500 10px ui-monospace, SFMono-Regular, monospace";
-    ctx.fillStyle = "rgba(148, 163, 184, 0.68)";
-    ctx.textAlign = "center";
-    ctx.fillText(axisCaption, vp.baseCx, vp.h - 78);
-    ctx.restore();
+    // 9. Explicit Coordinate Caption (hidden automatically when bottom SelectionDock is up so they never overlap!)
+    if (!hasSel) {
+      ctx.save();
+      const axisCaption =
+        curProj === "space"
+          ? "Click / Shift+drag minds for detail dock  ·  Drag rim dots  ·  Shift+click empty = place ◆ Influence"
+          : curProj === "belief"
+            ? "x, y = private stance b ∈ ℝ² (drag dots/selection or ◆)  ·  Shift+drag = box-select"
+            : "y = emergent deference tier (read-only)  ·  Click / Shift+drag minds to adjust properties";
+      ctx.font = "500 10px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(148, 163, 184, 0.68)";
+      ctx.textAlign = "center";
+      ctx.fillText(axisCaption, vp.baseCx, vp.h - 78);
+      ctx.restore();
+    }
   }, []);
 
   const syncCamUi = useCallback(() => {
@@ -1775,6 +1798,20 @@ export function FieldCanvas({
       }
     }
 
+    // 3. Draggable World Passersby (rim dots) when visible in Interaction Space!
+    if (curProj === "space" && !modKey && params.realityExposure > 0.06 && onDragCitizen) {
+      for (const wc of live.worldCitizens) {
+        const [wx, wy] = toScreen(wc.x, wc.y, vp);
+        if (Math.hypot(px - wx, py - wy) <= 16) {
+          draggingCitizenIdRef.current = wc.id;
+          const [worldX, worldY] = toWorld(px, py, vp);
+          onDragCitizen(wc.id, clamp(worldX, -0.82, 0.82), clamp(worldY, -0.48, 0.48));
+          canvas.setPointerCapture(e.pointerId);
+          return;
+        }
+      }
+    }
+
     // Shift+drag or Cmd/Ctrl+drag on empty canvas starts Marquee box-select!
     // (A stationary Shift+click on empty Interaction Space still drops an External Influence on pointerUp!)
     if (modKey) {
@@ -1874,6 +1911,12 @@ export function FieldCanvas({
       return;
     }
 
+    if (draggingCitizenIdRef.current !== null && onDragCitizen) {
+      const [wx, wy] = toWorld(px, py, vpRef.current);
+      onDragCitizen(draggingCitizenIdRef.current, clamp(wx, -0.82, 0.82), clamp(wy, -0.48, 0.48));
+      return;
+    }
+
     if (draggingInfIdRef.current !== null && onMoveInfluence) {
       const [wx, wy] = toWorld(px, py, vpRef.current);
       onMoveInfluence(draggingInfIdRef.current, clamp(wx, -0.82, 0.82), clamp(wy, -0.48, 0.48));
@@ -1942,6 +1985,10 @@ export function FieldCanvas({
       }
       drawFrame(latestSnapRef.current, params);
       return;
+    }
+    if (draggingCitizenIdRef.current !== null) {
+      draggingCitizenIdRef.current = null;
+      onDragCitizen?.(null);
     }
     if (draggingInfIdRef.current !== null) {
       draggingInfIdRef.current = null;

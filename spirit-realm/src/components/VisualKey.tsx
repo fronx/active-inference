@@ -83,8 +83,9 @@ export function VisualKey({ open, onClose }: Props) {
         <li>
           <span className="dot white-ring" />
           <span>
-            <strong>White ring</strong> = Counter-Reality Beacon; <strong>muted perimeter rings</strong>{" "}
-            = calm everyday World Passersby fading in with <em>Reality Exposure</em>.
+            <strong>White ring</strong> = Counter-Reality Beacon; <strong>muted rim dots</strong> =
+            calm everyday World Passersby fading in with <em>Reality Exposure</em> (<strong>drag any
+            rim dot</strong> right up to a mind to test everyday contact!).
           </span>
         </li>
         <li>
@@ -98,10 +99,10 @@ export function VisualKey({ open, onClose }: Props) {
         <li>
           <span className="dot cyan" />
           <span>
-            <strong>Multi-Select &amp; Right-Click Menu</strong> = <strong>Shift/Cmd-click</strong>{" "}
-            minds or <strong>Shift+drag</strong> a box to multi-select; <strong>right-click</strong>{" "}
-            any mind or selection to tune per-node <em>αᵢ</em>, <em>Π_bms,ᵢ</em>, mask <em>λᵢ</em>,
-            or inject certainty/doubt/belief flips (dashed cyan ring = custom node priors).
+            <strong>Selection Detail Dock &amp; Multi-Select</strong> = Click any mind,{" "}
+            <strong>Shift/Cmd-click</strong>, or <strong>Shift+drag</strong> a box to pop up the
+            bottom detail bar automatically (tune per-node <em>αᵢ</em>, <em>Πᵢ</em>, mask <em>λᵢ</em>,
+            or inject certainty/doubt/flips; dashed cyan ring = custom node priors).
           </span>
         </li>
         <li>

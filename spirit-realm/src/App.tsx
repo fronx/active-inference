@@ -13,6 +13,7 @@ import { LearnPanel, type FieldTransitionRequest } from "./components/LearnPanel
 import { LabSidebar } from "./components/LabSidebar";
 import { RightLensDock, type RightDockState } from "./components/RightLensDock";
 import { NodeContextMenu, type ContextMenuState } from "./components/NodeContextMenu";
+import { SelectionDock } from "./components/SelectionDock";
 import { TimelineDock } from "./components/TimelineDock";
 import { VisualKey } from "./components/VisualKey";
 
@@ -416,6 +417,15 @@ export default function App() {
     pipDrawRef.current?.(live, paramsRef.current);
   }, []);
 
+  const handleDragCitizen = useCallback((id: number | null, x?: number, y?: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.moveWorldCitizen(id, x, y);
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
   const handleSetAgentsOverrides = useCallback((ids: number[], patch: AgentOverridePatch) => {
     const eng = engineRef.current;
     if (!eng || ids.length === 0) return;
@@ -558,6 +568,7 @@ export default function App() {
         onMoveInfluence={handleMoveInfluence}
         onDragInfluenceBelief={handleDragInfluenceBelief}
         onRemoveInfluence={handleRemoveInfluence}
+        onDragCitizen={handleDragCitizen}
         registerDraw={registerCanvasDraw}
       />
 
@@ -652,25 +663,6 @@ export default function App() {
               <strong className="orange">{m.apostateCount}</strong>
             </div>
           )}
-          {selectedIds.length > 1 && (
-            <button
-              type="button"
-              className="sr-hud-pill sr-hud-sel-pill"
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setContextMenu({
-                  kind: "agents",
-                  x: rect.left,
-                  y: rect.bottom + 8,
-                  agentIds: selectedIds,
-                });
-              }}
-              title="Click to adjust properties for all selected minds (or right-click any selected mind)"
-            >
-              <span>Selected</span>
-              <strong className="cyan">{selectedIds.length} ▾</strong>
-            </button>
-          )}
           {snapshot.influences.length > 0 && (
             <div
               className="sr-hud-pill"
@@ -758,14 +750,25 @@ export default function App() {
         onDragBelief={handleDragBelief}
         onDragInfluenceBelief={handleDragInfluenceBelief}
         onRemoveInfluence={handleRemoveInfluence}
-        onSetAgentsOverrides={handleSetAgentsOverrides}
-        onApplyAgentAction={handleApplyAgentAction}
         onOpenContextMenu={setContextMenu}
         onExpandToMain={setProjection}
         registerPipDraw={registerPipDraw}
       />
 
-      {/* Right-Click Floating Context Menu (Single Mind, Multi-Selection, External Influence & World) */}
+      {/* Automatic Bottom Selection Detail Bar (appears whenever 1 or more minds are selected!) */}
+      <SelectionDock
+        selectedIds={selectedIds}
+        snapshot={snapshot}
+        params={params}
+        centerOffsetPx={canvasCenterOffsetPx}
+        hasWideLeftPanel={mode === "learn"}
+        onClearSelection={() => setSelectedIds([])}
+        onSelectIds={(ids) => handleSelectMany(ids, false)}
+        onSetOverrides={handleSetAgentsOverrides}
+        onAgentAction={handleApplyAgentAction}
+      />
+
+      {/* Right-Click Floating Context Menu (Bonus power shortcut for Minds, External Influences & World) */}
       <NodeContextMenu
         menu={contextMenu}
         snapshot={snapshot}

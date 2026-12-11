@@ -409,6 +409,7 @@ export class UnifiedFieldEngine {
   private predHostility = 1.0;
   private predConvertedLogged = false;
   private beaconDragged = false;
+  private draggedCitizenId = -1;
   private draggedBeliefs = new Map<number, { bx: number; by: number }>();
   private beaconStrength = 0;
   private beaconTargetBx = -1;
@@ -750,6 +751,26 @@ export class UnifiedFieldEngine {
     this.pushEvent("Cleared External Influences", "calm");
   }
 
+  /** Directly grab & move any ambient World Passerby (rim dot) to test everyday contact up close! */
+  public moveWorldCitizen(id: number | null, x?: number, y?: number): void {
+    if (id === null) {
+      this.draggedCitizenId = -1;
+      return;
+    }
+    const wc = this.worldCitizens.find((item) => item.id === id);
+    if (!wc) {
+      this.draggedCitizenId = -1;
+      return;
+    }
+    this.draggedCitizenId = id;
+    if (x !== undefined && y !== undefined) {
+      wc.vx = clamp((x - wc.x) * 8, -0.45, 0.45);
+      wc.vy = clamp((y - wc.y) * 8, -0.45, 0.45);
+      wc.x = clamp(x, -0.82, 0.82);
+      wc.y = clamp(y, -0.48, 0.48);
+    }
+  }
+
   public setParams(patch: Partial<FieldParams>): void {
     this.params = { ...this.params, ...patch };
     if (patch.beaconX !== undefined) this.predX = patch.beaconX;
@@ -783,6 +804,7 @@ export class UnifiedFieldEngine {
     this.predHostility = 1.0;
     this.predConvertedLogged = false;
     this.beaconDragged = false;
+    this.draggedCitizenId = -1;
     this.draggedBeliefs.clear();
     this.beaconStrength = params.beaconActive ? 1 : 0;
     this.beaconTargetBx = -1;
@@ -800,12 +822,12 @@ export class UnifiedFieldEngine {
     const WORLD_CITIZEN_N = 12;
     for (let w = 0; w < WORLD_CITIZEN_N; w++) {
       const ang = (w / WORLD_CITIZEN_N) * Math.PI * 2 + (wRand() - 0.5) * 0.24;
-      const rx = 0.60 + 0.16 * wRand();
-      const ry = 0.36 + 0.10 * wRand();
+      const rx = 0.50 + 0.16 * wRand();
+      const ry = 0.30 + 0.10 * wRand();
       const wx = Math.cos(ang) * rx;
       const wy = Math.sin(ang) * ry;
       const bAng = (w / WORLD_CITIZEN_N) * Math.PI * 2 + 0.4;
-      const bMag = 0.34 + 0.20 * wRand();
+      const bMag = 0.42 + 0.16 * wRand();
       const tang = ang + Math.PI * 0.5;
       this.worldCitizens.push({
         id: w,
@@ -1226,22 +1248,30 @@ export class UnifiedFieldEngine {
     const predActive = bStrength > 0.02 && P.beaconMode === "predator";
     if (this.predCooldown > 0) this.predCooldown = Math.max(0, this.predCooldown - dt);
 
-    // 0A. Ambient Everyday World Citizens: 12 calm, non-extreme passersby drifting independently around the outer belt!
-    // Completely unaffected by the cult's social pressure — their moderate beliefs represent everyday society outside.
+    // 0A. Ambient Everyday World Citizens: 12 calm, non-extreme passersby meandering around the outer rim!
+    // Completely unaffected by cult social pressure — drag any rim dot right up to a mind to test everyday contact!
     for (let w = 0; w < this.worldCitizens.length; w++) {
       const wc = this.worldCitizens[w];
-      const baseAng = (w / this.worldCitizens.length) * Math.PI * 2 + this.t * 0.085 + Math.sin(this.t * 0.27 + wc.phase) * 0.22;
-      const targetRx = 0.62 + 0.11 * Math.sin(this.t * 0.34 + wc.phase * 1.7);
-      const targetRy = 0.38 + 0.065 * Math.cos(this.t * 0.29 + wc.phase * 1.3);
-      const tx = Math.cos(baseAng) * targetRx;
-      const ty = Math.sin(baseAng) * targetRy;
-      wc.vx = clamp(wc.vx + dt * (1.8 * (tx - wc.x) - 1.5 * wc.vx), -0.18, 0.18);
-      wc.vy = clamp(wc.vy + dt * (1.8 * (ty - wc.y) - 1.5 * wc.vy), -0.14, 0.14);
-      wc.x = clamp(wc.x + dt * wc.vx, -0.80, 0.80);
-      wc.y = clamp(wc.y + dt * wc.vy, -0.47, 0.47);
-      // Gentle moderate belief drift inside the everyday middle ring (||b|| in [0.34, 0.52])
-      const bAng = (w / this.worldCitizens.length) * Math.PI * 2 + 0.4 + 0.28 * Math.sin(this.t * 0.18 + wc.phase);
-      const bMag = 0.42 + 0.08 * Math.cos(this.t * 0.24 + wc.phase * 1.9);
+      if (wc.id !== this.draggedCitizenId) {
+        const baseAng =
+          (w / this.worldCitizens.length) * Math.PI * 2 +
+          this.t * 0.088 +
+          Math.sin(this.t * 0.28 + wc.phase) * 0.24;
+        const targetRx = 0.57 + 0.12 * Math.sin(this.t * 0.34 + wc.phase * 1.7);
+        const targetRy = 0.35 + 0.08 * Math.cos(this.t * 0.29 + wc.phase * 1.3);
+        const tx = Math.cos(baseAng) * targetRx;
+        const ty = Math.sin(baseAng) * targetRy;
+        wc.vx = clamp(wc.vx + dt * (1.8 * (tx - wc.x) - 1.5 * wc.vx), -0.18, 0.18);
+        wc.vy = clamp(wc.vy + dt * (1.8 * (ty - wc.y) - 1.5 * wc.vy), -0.14, 0.14);
+        wc.x = clamp(wc.x + dt * wc.vx, -0.80, 0.80);
+        wc.y = clamp(wc.y + dt * wc.vy, -0.47, 0.47);
+      }
+      // Gentle moderate belief drift inside the everyday middle ring (||b|| in [0.40, 0.56])
+      const bAng =
+        (w / this.worldCitizens.length) * Math.PI * 2 +
+        0.4 +
+        0.28 * Math.sin(this.t * 0.18 + wc.phase);
+      const bMag = 0.48 + 0.08 * Math.cos(this.t * 0.24 + wc.phase * 1.9);
       wc.bx += dt * 0.8 * (Math.cos(bAng) * bMag - wc.bx);
       wc.by += dt * 0.8 * (Math.sin(bAng) * bMag - wc.by);
     }
@@ -1552,35 +1582,46 @@ export class UnifiedFieldEngine {
       const nodeSel = a.bmsSelectivity !== null ? clamp(a.bmsSelectivity, 0, 1) : selAmt;
       const nodeConf = a.conformityCost !== null ? clamp(a.conformityCost, 0, 1) : confAmt;
 
-      // Unbiased isotropic noisy world contact + concrete everyday World Citizens on the outer belt!
-      // Conserves total ambient precision piAmbient so outer rim minds feel real nearby passersby without inflating envVol.
+      // Unbiased isotropic noisy world contact + concrete everyday World Passersby (rim dots)!
+      // When Reality Exposure is raised, passersby brushing the outer rim pull exposed leaves toward everyday
+      // beliefs via Kalman-weighted perception (-grad_b F), and dragging any rim dot up close exerts strong contact!
       const ambientSense = expAmt * Math.max(0, a.exposure - 0.14) * 0.95;
       const piAmbient = 0.01 + 0.52 * ambientSense;
-      let ambTx = 0.18 * Math.cos(this.t * 0.78 + i * 1.41);
-      let ambTy = 0.18 * Math.sin(this.t * 0.83 + i * 1.73);
-      if (expAmt > 0.08 && a.exposure > 0.28) {
-        const rWc = 0.13;
+      const ambTx = 0.18 * Math.cos(this.t * 0.78 + i * 1.41);
+      const ambTy = 0.18 * Math.sin(this.t * 0.83 + i * 1.73);
+      let wcForceBx = 0;
+      let wcForceBy = 0;
+      let wcErr = 0;
+      let wcAvoidX = 0;
+      let wcAvoidY = 0;
+      if (expAmt > 0.10 || this.draggedCitizenId >= 0) {
+        const rWc = 0.14;
         const inv2r2 = 1 / (2 * rWc * rWc);
-        let wcWeight = 0;
-        let wcSumX = 0;
-        let wcSumY = 0;
+        const wcKalman = clamp(a.sigma2 / (a.sigma2 + 0.18), 0.08, 0.86);
         for (let w = 0; w < this.worldCitizens.length; w++) {
           const wc = this.worldCitizens[w];
+          const isHeld = wc.id === this.draggedCitizenId;
+          if (!isHeld && (expAmt <= 0.10 || a.exposure < 0.36)) continue;
           const dxW = a.x - wc.x;
           const dyW = a.y - wc.y;
           const d2W = dxW * dxW + dyW * dyW;
-          if (d2W > 0.055) continue;
-          const wProx = Math.exp(-d2W * inv2r2);
-          if (wProx > 0.08) {
-            wcWeight += wProx;
-            wcSumX += wProx * wc.bx;
-            wcSumY += wProx * wc.by;
+          if (d2W > (isHeld ? 0.09 : 0.055)) continue;
+          const effExp = isHeld ? Math.max(0.85, expAmt) : expAmt;
+          const wProx = Math.exp(-d2W * inv2r2) * effExp;
+          if (wProx > 0.06) {
+            const piWcBelief = (isHeld ? 5.6 : 0.55) * wProx * (isHeld ? Math.max(0.38, wcKalman) : wcKalman);
+            const dbxW = a.bx - wc.bx;
+            const dbyW = a.by - wc.by;
+            const wcMismatchSq = dbxW * dbxW + dbyW * dbyW;
+            wcForceBx += -piWcBelief * dbxW;
+            wcForceBy += -piWcBelief * dbyW;
+            if (isHeld) {
+              wcErr += piWcBelief * wcMismatchSq;
+              const gWc = (piWcBelief / (2 * rWc * rWc)) * wcMismatchSq * 0.048;
+              wcAvoidX += clamp(dxW * gWc, -2.4, 2.4);
+              wcAvoidY += clamp(dyW * gWc, -2.4, 2.4);
+            }
           }
-        }
-        if (wcWeight > 0.08) {
-          const blend = clamp(wcWeight * 0.45 * expAmt, 0, 0.58);
-          ambTx = ambTx * (1 - blend) + (wcSumX / wcWeight) * blend;
-          ambTy = ambTy * (1 - blend) + (wcSumY / wcWeight) * blend;
         }
       }
 
@@ -1640,8 +1681,8 @@ export class UnifiedFieldEngine {
 
       let piBeacon = 0;
       let beaconHit = 0;
-      let predAvoidX = infAvoidX;
-      let predAvoidY = infAvoidY;
+      let predAvoidX = infAvoidX + wcAvoidX;
+      let predAvoidY = infAvoidY + wcAvoidY;
       let aposForceBx = 0;
       let aposForceBy = 0;
       let aposHit = 0;
@@ -1773,12 +1814,14 @@ export class UnifiedFieldEngine {
       const fWorldX =
         -piAmbient * (a.bx - ambTx) -
         (predActive ? 0 : piBeacon * (a.bx - this.beaconTargetBx)) +
+        wcForceBx +
         infForceBx +
         predInfluenceBx +
         aposForceBx;
       const fWorldY =
         -piAmbient * (a.by - ambTy) -
         (predActive ? 0 : piBeacon * (a.by - this.beaconTargetBy)) +
+        wcForceBy +
         infForceBy +
         predInfluenceBy +
         aposForceBy;
@@ -1849,6 +1892,7 @@ export class UnifiedFieldEngine {
       const extErr =
         piAmbient * ((bxNext - ambTx) ** 2 + (byNext - ambTy) ** 2) +
         piBeacon * ((bxNext - this.beaconTargetBx) ** 2 + (byNext - this.beaconTargetBy) ** 2) +
+        wcErr +
         infErr;
       const envVol =
         1.18 * expAmt * a.exposure +

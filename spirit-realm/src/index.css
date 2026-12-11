@@ -1057,6 +1057,154 @@ body,
   border-color: rgba(148, 163, 184, 0.42);
 }
 
+/* Automatic Bottom Selection Detail Dock (slides up cleanly above TimelineDock on selection!) */
+.sr-sel-dock {
+  position: absolute;
+  bottom: 76px;
+  transform: translateX(-50%);
+  z-index: 26;
+  border-radius: 12px;
+  padding: 8px 11px;
+  background: rgba(9, 14, 26, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.56);
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.sr-sel-id {
+  width: 156px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 9px;
+  border-right: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.sr-sel-id-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sr-sel-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #f8fafc;
+}
+
+.sr-sel-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-sel-meta strong {
+  color: #e2e8f0;
+}
+
+.sr-sel-tier {
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 650;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  color: #bae6fd;
+}
+
+.sr-sel-cluster-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: rgba(14, 165, 233, 0.14);
+  color: #bae6fd;
+  font-size: 9.8px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+.sr-sel-cluster-btn:hover {
+  background: rgba(14, 165, 233, 0.28);
+  color: #ffffff;
+}
+
+.sr-sel-hint {
+  font-size: 9.4px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sr-sel-sliders {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sr-sel-slider {
+  min-width: 0;
+  overflow: hidden;
+  padding: 4px 7px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sr-sel-slider.custom {
+  border-color: rgba(56, 189, 248, 0.50);
+  background: rgba(14, 165, 233, 0.12);
+}
+
+.sr-sel-slider-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.sr-sel-slider.custom .sr-ctx-slider-right strong {
+  color: #7dd3fc;
+}
+
+.sr-sel-slider input[type="range"] {
+  width: 100%;
+  accent-color: #38bdf8;
+  height: 13px;
+}
+
+.sr-sel-actions {
+  width: 164px;
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.sr-sel-actions .sr-ctx-act {
+  padding: 4px 5px;
+  font-size: 9.8px;
+}
+
 /* Provenance micro-badges inside X-Ray Inspector */
 .sr-head-with-prov {
   display: inline-flex;

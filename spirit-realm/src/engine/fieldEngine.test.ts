@@ -476,6 +476,18 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     const newAsym = eng.W[leaf.id * 24 + prevParent] - eng.W[prevParent * 24 + leaf.id];
     expect(newAsym).toBeLessThan(prevAsym - 0.08);
     expect(eng.metrics.hierarchyAsymmetry).toBeGreaterThan(0.45);
+
+    // 3. Dragging an opposing World Passerby (rim dot) right onto the outer leaf visibly pulls its belief toward the passerby!
+    const oppCitizen = [...eng.worldCitizens].sort(
+      (a, b) =>
+        (a.bx * leaf.bx + a.by * leaf.by) - (b.bx * leaf.bx + b.by * leaf.by),
+    )[0]!;
+    const distBeforeWc = Math.hypot(leaf.bx - oppCitizen.bx, leaf.by - oppCitizen.by);
+    eng.moveWorldCitizen(oppCitizen.id, leaf.x, leaf.y);
+    runSec(eng, 2.2);
+    const distAfterWc = Math.hypot(leaf.bx - oppCitizen.bx, leaf.by - oppCitizen.by);
+    eng.moveWorldCitizen(null);
+    expect(distAfterWc).toBeLessThan(distBeforeWc - 0.25);
   });
 
   it("External Influence Sources & Exact -grad_x F Collective Epistemic Avoidance: rigid collective steers away to persist while absorbed leaves align", () => {

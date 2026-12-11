@@ -5,8 +5,6 @@ import {
   clamp,
   FIELD_N,
   hasCustomAgentOverrides,
-  type AgentContextAction,
-  type AgentOverridePatch,
   type FieldAgent,
   type FieldParams,
   type FieldSnapshot,
@@ -41,8 +39,6 @@ interface Props {
   onDragBelief: (agentId: number | null, bx?: number, by?: number) => void;
   onDragInfluenceBelief?: (id: number, bx: number, by: number) => void;
   onRemoveInfluence?: (id: number) => void;
-  onSetAgentsOverrides?: (ids: number[], patch: AgentOverridePatch) => void;
-  onApplyAgentAction?: (ids: number[], action: AgentContextAction) => void;
   onOpenContextMenu?: (menu: ContextMenuState | null) => void;
   onExpandToMain: (proj: ViewProjection) => void;
   registerPipDraw: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
@@ -549,8 +545,6 @@ export function RightLensDock({
   onDragBelief,
   onDragInfluenceBelief,
   onRemoveInfluence,
-  onSetAgentsOverrides,
-  onApplyAgentAction,
   onOpenContextMenu,
   onExpandToMain,
   registerPipDraw,
@@ -816,34 +810,6 @@ export function RightLensDock({
     );
   })();
   const editTargets = selectedAgents.length > 0 ? selectedAgents : [focalAgent];
-  const editTargetIds = editTargets.map((ag) => ag.id);
-
-  const summarizeDockOverride = (
-    key: "certaintyTrust" | "bmsSelectivity" | "conformityCost",
-    globalVal: number,
-  ) => {
-    let allNull = true;
-    let allCustom = true;
-    let minV = Infinity;
-    let maxV = -Infinity;
-    let effSum = 0;
-    for (const ag of editTargets) {
-      const v = ag[key];
-      if (v === null) {
-        allCustom = false;
-        effSum += globalVal;
-      } else {
-        allNull = false;
-        effSum += v;
-        if (v < minV) minV = v;
-        if (v > maxV) maxV = v;
-      }
-    }
-    const avg = effSum / Math.max(1, editTargets.length);
-    if (allNull) return { val: globalVal, state: "global" as const };
-    if (allCustom && maxV - minV < 0.015) return { val: avg, state: "custom" as const };
-    return { val: avg, state: "mixed" as const };
-  };
 
   const m = snapshot.metrics;
   const a = focalAgent;
@@ -1047,7 +1013,7 @@ export function RightLensDock({
           <div className="sr-pip-content">
             <div className="sr-status-pill">
               {isMulti
-                ? `Multi-Selection (${selectedAgents.length} minds · Right-click for quick menu)`
+                ? `Multi-Selection (${selectedAgents.length} minds · tune below)`
                 : roleSummary}
             </div>
             <div className="sr-compact-strip">
@@ -1123,168 +1089,6 @@ export function RightLensDock({
                 </div>
               </div>
             )}
-
-            {onSetAgentsOverrides &&
-              (() => {
-                const cSum = summarizeDockOverride("certaintyTrust", params.certaintyFeedback);
-                const bSum = summarizeDockOverride("bmsSelectivity", params.bmsSelectivity);
-                const mSum = summarizeDockOverride("conformityCost", params.conformityCost);
-                return (
-                  <div className="sr-node-overrides">
-                    <div className={`sr-node-alpha${cSum.state !== "global" ? " custom" : ""}`}>
-                      <div className="sr-node-alpha-head">
-                        <span>Trust in Certainty (αᵢ)</span>
-                        <span className="sr-node-alpha-right">
-                          <strong>
-                            {cSum.state === "global"
-                              ? `Global (${Math.round(params.certaintyFeedback * 100)}%)`
-                              : cSum.state === "mixed"
-                                ? `Mixed (~${Math.round(cSum.val * 100)}%)`
-                                : `${Math.round(cSum.val * 100)}%`}
-                          </strong>
-                          {cSum.state !== "global" && (
-                            <button
-                              type="button"
-                              className="sr-alpha-reset"
-                              onClick={() =>
-                                onSetAgentsOverrides(editTargetIds, { certaintyTrust: null })
-                              }
-                            >
-                              Reset
-                            </button>
-                          )}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.02}
-                        value={cSum.val}
-                        onChange={(e) =>
-                          onSetAgentsOverrides(editTargetIds, {
-                            certaintyTrust: parseFloat(e.target.value),
-                          })
-                        }
-                      />
-                      <div className="sr-node-alpha-scale">
-                        <span>0% Skeptic</span>
-                        <span>{cSum.state === "global" ? "inherits global α" : "custom αᵢ"}</span>
-                        <span>100% Deferrer</span>
-                      </div>
-                    </div>
-
-                    <div className={`sr-node-alpha${bSum.state !== "global" ? " custom" : ""}`}>
-                      <div className="sr-node-alpha-head">
-                        <span>Intolerance (Π_bms,ᵢ)</span>
-                        <span className="sr-node-alpha-right">
-                          <strong>
-                            {bSum.state === "global"
-                              ? `Global (${Math.round(params.bmsSelectivity * 100)}%)`
-                              : bSum.state === "mixed"
-                                ? `Mixed (~${Math.round(bSum.val * 100)}%)`
-                                : `${Math.round(bSum.val * 100)}%`}
-                          </strong>
-                          {bSum.state !== "global" && (
-                            <button
-                              type="button"
-                              className="sr-alpha-reset"
-                              onClick={() =>
-                                onSetAgentsOverrides(editTargetIds, { bmsSelectivity: null })
-                              }
-                            >
-                              Reset
-                            </button>
-                          )}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.02}
-                        value={bSum.val}
-                        onChange={(e) =>
-                          onSetAgentsOverrides(editTargetIds, {
-                            bmsSelectivity: parseFloat(e.target.value),
-                          })
-                        }
-                      />
-                    </div>
-
-                    <div className={`sr-node-alpha${mSum.state !== "global" ? " custom" : ""}`}>
-                      <div className="sr-node-alpha-head">
-                        <span>Mask Pressure (λᵢ)</span>
-                        <span className="sr-node-alpha-right">
-                          <strong>
-                            {mSum.state === "global"
-                              ? `Global (${Math.round(params.conformityCost * 100)}%)`
-                              : mSum.state === "mixed"
-                                ? `Mixed (~${Math.round(mSum.val * 100)}%)`
-                                : `${Math.round(mSum.val * 100)}%`}
-                          </strong>
-                          {mSum.state !== "global" && (
-                            <button
-                              type="button"
-                              className="sr-alpha-reset"
-                              onClick={() =>
-                                onSetAgentsOverrides(editTargetIds, { conformityCost: null })
-                              }
-                            >
-                              Reset
-                            </button>
-                          )}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.02}
-                        value={mSum.val}
-                        onChange={(e) =>
-                          onSetAgentsOverrides(editTargetIds, {
-                            conformityCost: parseFloat(e.target.value),
-                          })
-                        }
-                      />
-                    </div>
-
-                    {onApplyAgentAction && (
-                      <div className="sr-ctx-actions">
-                        <button
-                          type="button"
-                          className="sr-ctx-act"
-                          onClick={() => onApplyAgentAction(editTargetIds, "certainty")}
-                        >
-                          ⚡ Certainty
-                        </button>
-                        <button
-                          type="button"
-                          className="sr-ctx-act"
-                          onClick={() => onApplyAgentAction(editTargetIds, "doubt")}
-                        >
-                          ☁ Doubt
-                        </button>
-                        <button
-                          type="button"
-                          className="sr-ctx-act"
-                          onClick={() => onApplyAgentAction(editTargetIds, "flip_belief")}
-                        >
-                          ⇄ Flip b
-                        </button>
-                        <button
-                          type="button"
-                          className="sr-ctx-act"
-                          onClick={() => onApplyAgentAction(editTargetIds, "reset_overrides")}
-                        >
-                          ↺ Global
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
 
             {params.enablePlanning && !isMulti && <EfePolicyBars agent={a} />}
 

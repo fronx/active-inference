@@ -152,6 +152,7 @@ export default function App() {
         snapshot={displayedSnapshot}
         params={params}
         selected={selected}
+        hasRightPanel={selected !== null || keyOpen}
         onSelect={setSelected}
         onMoveBeacon={handleMoveBeacon}
       />

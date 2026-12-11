@@ -11,6 +11,7 @@ interface Props {
   snapshot: RealmSnapshot;
   params: RealmParams;
   selected: SelectedEntity;
+  hasRightPanel: boolean;
   onSelect: (entity: SelectedEntity) => void;
   onMoveBeacon: (x: number, y: number) => void;
 }
@@ -45,15 +46,15 @@ interface Viewport {
   scale: number;
 }
 
-function getViewport(w: number, h: number): Viewport {
+function getViewport(w: number, h: number, hasRightPanel: boolean): Viewport {
   // World box: x in [-1, 1], y in [-0.62, 0.62]
-  const padLeft = w > 960 ? 330 : 24;
-  const padRight = 24;
-  const padTop = 76;
-  const padBottom = 86;
+  const padLeft = w > 960 ? 336 : 24;
+  const padRight = hasRightPanel && w > 1060 ? 296 : 28;
+  const padTop = 80;
+  const padBottom = 88;
   const usableW = Math.max(300, w - padLeft - padRight);
   const usableH = Math.max(260, h - padTop - padBottom);
-  const scale = Math.min(usableW / 2.04, usableH / 1.24);
+  const scale = Math.min(usableW / 2.08, usableH / 1.26);
   const cx = padLeft + usableW / 2;
   const cy = padTop + usableH / 2;
   return { w, h, cx, cy, scale };
@@ -71,6 +72,7 @@ export function RealmCanvas({
   snapshot,
   params,
   selected,
+  hasRightPanel,
   onSelect,
   onMoveBeacon,
 }: Props) {
@@ -95,7 +97,7 @@ export function RealmCanvas({
     }
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const vp = getViewport(cw, ch);
+    const vp = getViewport(cw, ch, hasRightPanel);
     vpRef.current = vp;
 
     // 1. Deep Luminous Obsidian Studio backdrop
@@ -346,22 +348,29 @@ export function RealmCanvas({
           ctx.stroke();
         }
 
-        // Unit label & alignment readout
-        ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.fillStyle = "#e2e8f0";
-        ctx.textAlign = "center";
+        // Unit label & compact alignment pill cleanly above node (zero overlap with circle!)
         const displayName = params.unitSpecialization > 0.45 ? unit.roleLabel : unit.name;
-        ctx.fillText(displayName, ux, uy - r - 9);
-
-        ctx.font = "500 9.5px ui-monospace, SFMono-Regular, monospace";
-        ctx.fillStyle = unit.standing < 0.25 ? "#22d3ee" : "#94a3b8";
-        ctx.fillText(
+        const metricText =
           unit.standing < 0.25
             ? `SCHISM · U ${Math.round(unit.cohesion * 100)}%`
-            : `W ${Math.round(unit.alignWhole * 100)}% · U ${Math.round(unit.cohesion * 100)}%`,
-          ux,
-          uy + 3.5,
-        );
+            : `W ${Math.round(unit.alignWhole * 100)}% · U ${Math.round(unit.cohesion * 100)}%`;
+
+        ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = "#f1f5f9";
+        ctx.textAlign = "center";
+        ctx.fillText(displayName, ux, uy - r - 23);
+
+        ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
+        const tw = ctx.measureText(metricText).width + 10;
+        ctx.fillStyle = "rgba(7, 11, 20, 0.85)";
+        ctx.beginPath();
+        ctx.roundRect(ux - tw / 2, uy - r - 19, tw, 14, 7);
+        ctx.fill();
+        ctx.strokeStyle = unit.standing < 0.25 ? "rgba(34, 211, 238, 0.45)" : "rgba(148, 163, 184, 0.22)";
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        ctx.fillStyle = unit.standing < 0.25 ? "#67e8f9" : "#cbd5e1";
+        ctx.fillText(metricText, ux, uy - r - 9);
         ctx.restore();
       }
     }
@@ -532,7 +541,7 @@ export function RealmCanvas({
         }
       }
     }
-  }, [snapshot, params, selected]);
+  }, [snapshot, params, selected, hasRightPanel]);
 
   // Pointer interactions: drag Beacon OR click any node (Agent / Unit / Whole)
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {

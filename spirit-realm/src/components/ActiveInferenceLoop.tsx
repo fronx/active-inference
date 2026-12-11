@@ -89,6 +89,7 @@ export function ActiveInferenceLoop({
   large = false,
 }: LoopProps) {
   const plugs = currentPlugLabels(params);
+  const aifOff = !params.enableAif;
 
   const slotToRole = (slot: LoopSlotId): AifRole => {
     if (slot === "sense" && (focus === "blanket" || focus === "precision")) return "precision";
@@ -96,6 +97,7 @@ export function ActiveInferenceLoop({
   };
 
   const slotAlpha = (slot: LoopSlotId): number => {
+    if (aifOff) return slot === "energy" ? 0.92 : 0.34;
     if (selectedSlot) return selectedSlot === slot ? 1 : 0.44;
     if (activeRole) {
       if (activeRole === "precision" && (slot === "sense" || slot === "internal")) return 1;
@@ -110,6 +112,7 @@ export function ActiveInferenceLoop({
   };
 
   const isHighlighted = (slot: LoopSlotId): boolean => {
+    if (aifOff) return false;
     if (selectedSlot) return selectedSlot === slot;
     if (activeRole) {
       if (activeRole === "precision" && slot === "sense") return true;
@@ -123,6 +126,7 @@ export function ActiveInferenceLoop({
   };
 
   const arrowOpacity = (kind: "in" | "perceive" | "act" | "out"): number => {
+    if (aifOff) return 0.18;
     if (selectedSlot) {
       if (kind === "in") return selectedSlot === "world" || selectedSlot === "sense" ? 0.92 : 0.25;
       if (kind === "perceive") return selectedSlot === "sense" || selectedSlot === "internal" ? 0.95 : 0.25;
@@ -196,42 +200,46 @@ export function ActiveInferenceLoop({
           strokeDasharray="5 5"
         />
 
-        {/* === 4 CLEAN FLOW ARROWS (ZERO FLOATING TEXT OVERFLOW) === */}
+        {/* === 4 CLEAN FLOW ARROWS (DASHED & MUTED WHEN LOOP IS OFF) === */}
         {/* World -> Sensation */}
         <path
           d="M 152 30 Q 74 30 74 73"
           fill="none"
-          stroke={senseColor}
-          strokeWidth="2.1"
+          stroke={aifOff ? "#64748b" : senseColor}
+          strokeWidth={aifOff ? "1.4" : "2.1"}
+          strokeDasharray={aifOff ? "4 4" : undefined}
           strokeOpacity={arrowOpacity("in")}
-          markerEnd={`url(#m-in${mSuf})`}
+          markerEnd={aifOff ? undefined : `url(#m-in${mSuf})`}
         />
         {/* Sensation -> Model */}
         <path
           d="M 74 128 Q 74 162 146 162"
           fill="none"
-          stroke={AIF_ROLES.internal.color}
-          strokeWidth="2.1"
+          stroke={aifOff ? "#64748b" : AIF_ROLES.internal.color}
+          strokeWidth={aifOff ? "1.4" : "2.1"}
+          strokeDasharray={aifOff ? "4 4" : undefined}
           strokeOpacity={arrowOpacity("perceive")}
-          markerEnd={`url(#m-perc${mSuf})`}
+          markerEnd={aifOff ? undefined : `url(#m-perc${mSuf})`}
         />
         {/* Model -> Action */}
         <path
           d="M 310 162 Q 386 162 386 131"
           fill="none"
-          stroke={AIF_ROLES.active.color}
-          strokeWidth="2.1"
+          stroke={aifOff ? "#64748b" : AIF_ROLES.active.color}
+          strokeWidth={aifOff ? "1.4" : "2.1"}
+          strokeDasharray={aifOff ? "4 4" : undefined}
           strokeOpacity={arrowOpacity("act")}
-          markerEnd={`url(#m-act${mSuf})`}
+          markerEnd={aifOff ? undefined : `url(#m-act${mSuf})`}
         />
         {/* Action -> World */}
         <path
           d="M 386 76 Q 386 30 311 30"
           fill="none"
-          stroke={AIF_ROLES.world.color}
-          strokeWidth="2.1"
+          stroke={aifOff ? "#64748b" : AIF_ROLES.world.color}
+          strokeWidth={aifOff ? "1.4" : "2.1"}
+          strokeDasharray={aifOff ? "4 4" : undefined}
           strokeOpacity={arrowOpacity("out")}
-          markerEnd={`url(#m-out${mSuf})`}
+          markerEnd={aifOff ? undefined : `url(#m-out${mSuf})`}
         />
 
         {/* === SLOT 1: WORLD <InteractionSpace> === */}
@@ -384,6 +392,8 @@ export function LoopSlotInspector({
   onOpenFullSheet: () => void;
 }) {
   const [showSlotMath, setShowSlotMath] = useState(false);
+  const aifOff = !params.enableAif;
+  const slotBypassed = aifOff && slot !== "energy";
 
   const SLOT_TABS: Array<{ id: LoopSlotId; sym: string; label: string; color: string }> = [
     { id: "world", sym: "η", label: "World", color: AIF_ROLES.world.color },
@@ -465,7 +475,7 @@ export function LoopSlotInspector({
   }[slot];
 
   return (
-    <div className="sr-slot-detail flat">
+    <div className={`sr-slot-detail flat${slotBypassed ? " bypassed" : ""}`}>
       {/* Hierarchical Breadcrumb + 1-Click Lateral Slot Switcher */}
       <div className="sr-slot-crumb-bar">
         <button
@@ -479,6 +489,7 @@ export function LoopSlotInspector({
         <div className="sr-slot-lateral" role="tablist" aria-label="Switch active inference slot">
           {SLOT_TABS.map((t) => {
             const active = t.id === slot;
+            const pillColor = aifOff && t.id !== "energy" ? "#64748b" : t.color;
             return (
               <button
                 key={t.id}
@@ -489,9 +500,9 @@ export function LoopSlotInspector({
                 style={
                   active
                     ? {
-                        color: t.color,
-                        borderColor: `${t.color}99`,
-                        background: `${t.color}22`,
+                        color: pillColor,
+                        borderColor: `${pillColor}99`,
+                        background: `${pillColor}22`,
                       }
                     : undefined
                 }
@@ -505,8 +516,21 @@ export function LoopSlotInspector({
         </div>
       </div>
 
+      {slotBypassed && (
+        <div className="sr-slot-bypass-banner">
+          <span>Loop is OFF · this slot is inactive during passive drift</span>
+          <button
+            type="button"
+            className="sr-slot-bypass-on"
+            onClick={() => onChangeParams({ enableAif: true })}
+          >
+            Turn Loop ON
+          </button>
+        </div>
+      )}
+
       <div className="sr-slot-detail-titles">
-        <span className="sr-slot-sig" style={{ color: meta.color }}>
+        <span className="sr-slot-sig" style={{ color: slotBypassed ? "#64748b" : meta.color }}>
           {meta.typeHole}
         </span>
         <strong>{meta.title}</strong>
@@ -515,13 +539,16 @@ export function LoopSlotInspector({
       <p className="sr-slot-contract">{meta.contract}</p>
 
       {/* Live Plug-In Switchers for this exact Type Hole */}
-      <div className="sr-slot-plug-block">
-        <span className="sr-slot-sublabel">Plug into this slot:</span>
+      <div className={`sr-slot-plug-block${slotBypassed ? " disabled" : ""}`}>
+        <span className="sr-slot-sublabel">
+          {slotBypassed ? "Plug-ins (inactive while loop is OFF):" : "Plug into this slot:"}
+        </span>
         {slot === "world" && (
           <div className="sr-slot-plug-row">
             <button
               type="button"
               className="sr-slot-plug-btn"
+              disabled={slotBypassed}
               onClick={() => onTriggerEvent("edge_leak")}
             >
               + Counter-Reality
@@ -529,6 +556,7 @@ export function LoopSlotInspector({
             <button
               type="button"
               className="sr-slot-plug-btn"
+              disabled={slotBypassed}
               onClick={() => onTriggerEvent("predator_raid")}
             >
               + Hunting Predator
@@ -536,6 +564,7 @@ export function LoopSlotInspector({
             <button
               type="button"
               className="sr-slot-plug-btn"
+              disabled={slotBypassed}
               onClick={() => onTriggerEvent("wedge")}
             >
               + Divergence Shock
@@ -547,21 +576,24 @@ export function LoopSlotInspector({
           <div className="sr-slot-plug-row">
             <button
               type="button"
-              className={`sr-slot-plug-btn${params.bmsSelectivity < 0.45 && params.certaintyFeedback < 0.35 ? " active" : ""}`}
+              disabled={slotBypassed}
+              className={`sr-slot-plug-btn${!slotBypassed && params.bmsSelectivity < 0.45 && params.certaintyFeedback < 0.35 ? " active" : ""}`}
               onClick={() => onChangeParams({ bmsSelectivity: 0.18, certaintyFeedback: 0 })}
             >
               Open Web
             </button>
             <button
               type="button"
-              className={`sr-slot-plug-btn${params.bmsSelectivity >= 0.45 && params.certaintyFeedback < 0.35 ? " active" : ""}`}
+              disabled={slotBypassed}
+              className={`sr-slot-plug-btn${!slotBypassed && params.bmsSelectivity >= 0.45 && params.certaintyFeedback < 0.35 ? " active" : ""}`}
               onClick={() => onChangeParams({ bmsSelectivity: 0.86, certaintyFeedback: 0 })}
             >
               + Dissent Cliff
             </button>
             <button
               type="button"
-              className={`sr-slot-plug-btn${params.certaintyFeedback >= 0.35 ? " active" : ""}`}
+              disabled={slotBypassed}
+              className={`sr-slot-plug-btn${!slotBypassed && params.certaintyFeedback >= 0.35 ? " active" : ""}`}
               onClick={() =>
                 onChangeParams({
                   certaintyFeedback: 0.92,
@@ -580,32 +612,36 @@ export function LoopSlotInspector({
             <div className="sr-slot-plug-row">
               <button
                 type="button"
-                className={`sr-slot-plug-btn${params.binaryPrior < 0.45 ? " active" : ""}`}
+                disabled={slotBypassed}
+                className={`sr-slot-plug-btn${!slotBypassed && params.binaryPrior < 0.45 ? " active" : ""}`}
                 onClick={() => onChangeParams({ binaryPrior: 0 })}
               >
                 ℝ² Open Plane (360° Ring)
               </button>
               <button
                 type="button"
-                className={`sr-slot-plug-btn${params.binaryPrior >= 0.45 ? " active" : ""}`}
+                disabled={slotBypassed}
+                className={`sr-slot-plug-btn${!slotBypassed && params.binaryPrior >= 0.45 ? " active" : ""}`}
                 onClick={() => onChangeParams({ binaryPrior: 1.0, bmsSelectivity: 0.86 })}
               >
                 ±e₁ Binary Axis (Double-Well)
               </button>
             </div>
-            <div className="sr-slot-plug-effect">
-              {params.binaryPrior < 0.45 ? (
-                <>
-                  <strong>Active plug-in · Isotropic Ring:</strong> equal prior energy at every
-                  360° angle → dissenting groups settle into 3+ directions (Plurality).
-                </>
-              ) : (
-                <>
-                  <strong>Active plug-in · ±e₁ Double-Well:</strong> crushes perpendicular axis{" "}
-                  <code>bᵧ → 0</code> and pulls <code>bₓ → ±0.88</code> (Us-vs-Them).
-                </>
-              )}
-            </div>
+            {!slotBypassed && (
+              <div className="sr-slot-plug-effect">
+                {params.binaryPrior < 0.45 ? (
+                  <>
+                    <strong>Active plug-in · Isotropic Ring:</strong> equal prior energy at every
+                    360° angle → dissenting groups settle into 3+ directions (Plurality).
+                  </>
+                ) : (
+                  <>
+                    <strong>Active plug-in · ±e₁ Double-Well:</strong> crushes perpendicular axis{" "}
+                    <code>bᵧ → 0</code> and pulls <code>bₓ → ±0.88</code> (Us-vs-Them).
+                  </>
+                )}
+              </div>
+            )}
           </>
         )}
 
@@ -613,21 +649,24 @@ export function LoopSlotInspector({
           <div className="sr-slot-plug-row">
             <button
               type="button"
-              className={`sr-slot-plug-btn${params.conformityCost < 0.5 ? " active" : ""}`}
+              disabled={slotBypassed}
+              className={`sr-slot-plug-btn${!slotBypassed && params.conformityCost < 0.5 ? " active" : ""}`}
               onClick={() => onChangeParams({ conformityCost: 0.12 })}
             >
               Honest Speech
             </button>
             <button
               type="button"
-              className={`sr-slot-plug-btn${params.conformityCost >= 0.5 ? " active" : ""}`}
+              disabled={slotBypassed}
+              className={`sr-slot-plug-btn${!slotBypassed && params.conformityCost >= 0.5 ? " active" : ""}`}
               onClick={() => onChangeParams({ conformityCost: 0.92 })}
             >
               + PIMO Mask
             </button>
             <button
               type="button"
-              className={`sr-slot-plug-btn${params.enablePlanning ? " active" : ""}`}
+              disabled={slotBypassed}
+              className={`sr-slot-plug-btn${!slotBypassed && params.enablePlanning ? " active" : ""}`}
               onClick={() => onChangeParams({ enablePlanning: !params.enablePlanning })}
             >
               {params.enablePlanning ? "5-Step G(π): ON" : "+ 5-Step G(π)"}

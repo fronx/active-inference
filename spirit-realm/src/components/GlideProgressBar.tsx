@@ -13,6 +13,7 @@ export interface GlideDialDelta {
 
 export interface GlideViewState {
   id: string;
+  fromLabel?: string;
   label: string;
   progress: number;
   autoPlaying: boolean;
@@ -122,14 +123,24 @@ export function GlideProgressBar({
         <div className="sr-glide-label-wrap">
           <span className={`sr-glide-dot${isRunning ? " live" : isDone ? " done" : " hold"}`} />
           <span className="sr-glide-title">
-            {glide.scrubbing
-              ? "Scrubbing → "
-              : isDone
-                ? "Glided → "
-                : glide.holdPaused
-                  ? "Held → "
-                  : "Gliding → "}
-            <strong>{glide.label}</strong>
+            {glide.fromLabel ? (
+              <>
+                <span className="sr-glide-from">{glide.fromLabel}</span>
+                {" → "}
+                <strong>{glide.label}</strong>
+              </>
+            ) : (
+              <>
+                {glide.scrubbing
+                  ? "Scrubbing → "
+                  : isDone
+                    ? "Glided → "
+                    : glide.holdPaused
+                      ? "Held → "
+                      : "Gliding → "}
+                <strong>{glide.label}</strong>
+              </>
+            )}
           </span>
         </div>
 

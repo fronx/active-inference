@@ -21,6 +21,7 @@ import { VisualKey } from "./components/VisualKey";
 
 interface ActiveGlide {
   id: string;
+  fromLabel: string;
   label: string;
   start: FieldParams;
   target: FieldParams;
@@ -62,6 +63,7 @@ function buildGlideView(g: ActiveGlide, curParams: FieldParams): GlideViewState 
   }
   return {
     id: g.id,
+    fromLabel: g.fromLabel,
     label: g.label,
     progress: g.progress,
     autoPlaying: g.autoPlaying,
@@ -366,7 +368,8 @@ export default function App() {
     const eng = engineRef.current;
     if (!eng) return;
     const cur = { ...paramsRef.current };
-    const liveBeacon = eng.liveView().beacon;
+    const live = eng.liveView();
+    const liveBeacon = live.beacon;
     const start: FieldParams = { ...cur, beaconX: liveBeacon.x, beaconY: liveBeacon.y };
     const target: FieldParams = { ...start, ...req.target };
     if (req.target.beaconActive && req.target.beaconMode === "predator" && !cur.beaconActive) {
@@ -383,6 +386,7 @@ export default function App() {
 
     const nextGlide: ActiveGlide = {
       id: req.id,
+      fromLabel: live.metrics.regimeLabel,
       label: req.label,
       start,
       target,

@@ -12,7 +12,7 @@ import {
   type LoopSlotId,
 } from "./ActiveInferenceLoop";
 import type { ViewProjection } from "./FieldCanvas";
-import { GlideProgressBar, type GlideViewState } from "./GlideProgressBar";
+import type { GlideViewState } from "./GlideProgressBar";
 import { LabSidebar } from "./LabSidebar";
 import { FullMathSheetModal, MasterSystemCard } from "./MasterSystemCard";
 import {
@@ -524,6 +524,7 @@ export function LearnPanel({
     projection === "space" ? "belief" : projection === "belief" ? "tree" : "space";
 
   const loopFocus: LoopChapterFocus = chapter.id === "lab" ? "loop" : chapter.id;
+  const aifOff = !params.enableAif;
 
   return (
     <>
@@ -662,7 +663,20 @@ export function LearnPanel({
               {/* ============================================================
                   LAYER 1 (TOP — ALWAYS VISIBLE): PLAY & MODELING LEVERS
                  ============================================================ */}
-              <div className="sr-layer1-box">
+              {aifOff && chapter.id !== "loop" && (
+                <div className="sr-slot-bypass-banner">
+                  <span>Loop is OFF · levers below are inactive during drift</span>
+                  <button
+                    type="button"
+                    className="sr-slot-bypass-on"
+                    onClick={() => onChangeParams({ enableAif: true })}
+                  >
+                    Turn Loop ON
+                  </button>
+                </div>
+              )}
+
+              <div className={`sr-layer1-box${aifOff && chapter.id !== "loop" ? " aif-off" : ""}`}>
                 {/* CH 01: THE ACTIVE INFERENCE LOOP */}
                 {chapter.id === "loop" && (
                   <div className="sr-inline-pair">
@@ -1028,25 +1042,12 @@ export function LearnPanel({
                 )}
               </div>
 
-              <GlideProgressBar
-                glide={glideView}
-                params={params}
-                showDetailsDrawer={true}
-                onScrubStart={onGlideScrubStart}
-                onScrub={onGlideScrub}
-                onScrubEnd={onGlideScrubEnd}
-                onToggleHold={onGlideToggleHold}
-                onReplay={onGlideReplay}
-                onChangeParams={(patch) => onChangeParams(patch, false)}
-                onOpenLab={() => enterChapter(0)}
-              />
-
               {/* ============================================================
                   LAYER 2 (FLAT HAIRLINE SECTION): COMPOSABLE LOOP & DRILL-IN
                  ============================================================ */}
               <section
                 ref={loopCardRef}
-                className={`sr-depth-section${showLoop ? " open" : ""}`}
+                className={`sr-depth-section${showLoop ? " open" : ""}${aifOff ? " aif-off-head" : ""}`}
               >
                 {(!showLoop || !selectedSlot) && (
                   <button
@@ -1068,7 +1069,11 @@ export function LearnPanel({
                   >
                     <span className="sr-depth-title">Composable Loop</span>
                     <span className="sr-depth-meta">
-                      {showLoop ? "Click a slot to inspect" : chapter.loopCaption}
+                      {aifOff
+                        ? "Loop OFF · inactive"
+                        : showLoop
+                          ? "Click a slot to inspect"
+                          : chapter.loopCaption}
                     </span>
                     <span className="sr-depth-caret">{showLoop ? "▾" : "▸"}</span>
                   </button>
@@ -1117,7 +1122,7 @@ export function LearnPanel({
                  ============================================================ */}
               <section
                 ref={mathCardRef}
-                className={`sr-depth-section math${showMath ? " open" : ""}`}
+                className={`sr-depth-section math${showMath ? " open" : ""}${aifOff ? " aif-off-section" : ""}`}
               >
                 <div className="sr-depth-head-row">
                   <button

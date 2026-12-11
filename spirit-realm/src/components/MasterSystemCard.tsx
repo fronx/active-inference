@@ -124,6 +124,7 @@ export function MasterSystemCard({
   };
 
   const rowLit = (row: "F" | "dyn" | "gate" | "plan"): boolean => {
+    if (!params.enableAif) return false;
     if (sheetMode || focus === "loop") return true;
     if (focus === "perception") return row === "F" || row === "dyn";
     if (focus === "action") return row === "F" || row === "dyn";

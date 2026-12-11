@@ -1120,12 +1120,13 @@ export default function App() {
       {/* Unified Color & State Key */}
       <VisualKey open={keyOpen} onClose={() => setKeyOpen(false)} />
 
-      {/* Bottom Live Timeline & Event Trail Dock */}
+      {/* Bottom Live Timeline & Event Trail Dock (starts right of full-height left sidebar!) */}
       <TimelineDock
         playing={playing}
         speed={speed}
         simTime={snapshot.t}
         events={eng.events}
+        leftInsetPx={leftPanelInsetPx}
         onTogglePlay={() => setPlaying((p) => !p)}
         onStep={handleStepOnce}
         onReset={handleReset}

@@ -350,6 +350,8 @@ export function LearnPanel({
   const [bowlMode, setBowlMode] = useState<"single" | "competing">("competing");
   const [blanketPlot, setBlanketPlot] = useState<"cliff" | "plane">("cliff");
   const prevStepIdxRef = useRef<number>(safeStepIdx);
+  const loopCardRef = useRef<HTMLElement | null>(null);
+  const mathCardRef = useRef<HTMLElement | null>(null);
 
   const chapter = CHAPTERS[safeStepIdx];
   const isLab = safeStepIdx === 0;
@@ -526,58 +528,101 @@ export function LearnPanel({
   return (
     <>
       <aside className={`sr-sidebar sr-learn-panel${isLab ? "" : " math-wide"}`}>
-        <div className="sr-sidebar-top-row">
-          <h2 className="sr-chapter-title">{isLab ? "Spirit Lab" : "Toolkit Tour"}</h2>
-          {isLab ? (
-            <div className="sr-lab-head-right">
-              <button
-                type="button"
-                className="sr-lesson-tip-btn"
-                onClick={() => setSheetOpen(true)}
-                title="Open spacious Full Math Sheet poster showing the complete Active Inference loop and 4 equations"
-              >
-                ⤢ Math Sheet
-              </button>
-              <span className="sr-regime-badge">{m.regimeLabel}</span>
+        {isLab ? (
+          <>
+            <div className="sr-sidebar-top-row">
+              <h2 className="sr-chapter-title">Spirit Lab</h2>
+              <div className="sr-lab-head-right">
+                <button
+                  type="button"
+                  className="sr-lesson-tip-btn"
+                  onClick={() => setSheetOpen(true)}
+                  title="Open spacious Full Math Sheet poster showing the complete Active Inference loop and 4 equations"
+                >
+                  ⤢ Math Sheet
+                </button>
+                <span className="sr-regime-badge">{m.regimeLabel}</span>
+              </div>
             </div>
-          ) : (
-            <div className="sr-lab-head-right">
-              <button
-                type="button"
-                className="sr-lesson-tip-btn"
-                onClick={() => setSheetOpen(true)}
-                title="Open full-screen poster showing the complete Active Inference loop and all 4 equations at large size"
-              >
-                ⤢ Full Sheet
-              </button>
-              <span className="sr-essay-counter">{chapter.num} / 06</span>
-            </div>
-          )}
-        </div>
 
-        <div
-          className="sr-chapter-pips"
-          role="tablist"
-          aria-label="Spirit Lab & Active Inference Toolkit Tour"
-          style={{ marginTop: 7 }}
-        >
-          {CHAPTERS.map((item, idx) => {
-            const isLabPip = idx === 0;
-            return (
+            <div
+              className="sr-chapter-pips"
+              role="tablist"
+              aria-label="Spirit Lab & Active Inference Toolkit Tour"
+              style={{ marginTop: 7 }}
+            >
+              {CHAPTERS.map((item, idx) => {
+                const isLabPip = idx === 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={idx === safeStepIdx}
+                    className={`sr-pip${isLabPip ? " lab-pip" : ""}${idx === safeStepIdx ? " active" : ""}`}
+                    onClick={() => enterChapter(idx)}
+                    title={`${item.num} · ${item.title}`}
+                  >
+                    {item.shortTab}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <div className="sr-tour-nav-strip">
+            <div
+              className="sr-chapter-pips sr-tour-pips"
+              role="tablist"
+              aria-label="Spirit Lab & Active Inference Toolkit Tour"
+            >
+              {CHAPTERS.map((item, idx) => {
+                const isLabPip = idx === 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={idx === safeStepIdx}
+                    className={`sr-pip${isLabPip ? " lab-pip" : ""}${idx === safeStepIdx ? " active" : ""}`}
+                    onClick={() => enterChapter(idx)}
+                    title={`${item.num} · ${item.title}`}
+                  >
+                    {item.shortTab}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="sr-tour-nav-actions">
               <button
-                key={item.id}
                 type="button"
-                role="tab"
-                aria-selected={idx === safeStepIdx}
-                className={`sr-pip${isLabPip ? " lab-pip" : ""}${idx === safeStepIdx ? " active" : ""}`}
-                onClick={() => enterChapter(idx)}
-                title={`${item.num} · ${item.title}`}
+                className="sr-tour-step-btn"
+                onClick={() => enterChapter(safeStepIdx - 1)}
+                title={safeStepIdx === 1 ? "Back to Spirit Lab" : "Previous chapter"}
+                aria-label="Previous chapter"
               >
-                {item.shortTab}
+                ‹
               </button>
-            );
-          })}
-        </div>
+              <button
+                type="button"
+                className="sr-tour-step-btn"
+                onClick={() => enterChapter(safeStepIdx < CHAPTERS.length - 1 ? safeStepIdx + 1 : 0)}
+                title={safeStepIdx < CHAPTERS.length - 1 ? "Next chapter" : "Open Spirit Lab"}
+                aria-label="Next chapter"
+              >
+                ›
+              </button>
+              <button
+                type="button"
+                className="sr-lesson-tip-btn"
+                onClick={() => setSheetOpen(true)}
+                title="Open full-screen poster showing the complete Active Inference loop and all 4 equations"
+              >
+                ⤢ Sheet
+              </button>
+            </div>
+          </div>
+        )}
 
         {isLab ? (
           <LabSidebar
@@ -1064,37 +1109,40 @@ export function LearnPanel({
               />
 
               {/* ============================================================
-                  LAYER 2 (MIDDLE — EXPANDABLE): COMPOSABLE LOOP & TYPE HOLES
+                  LAYER 2 (FLAT HAIRLINE SECTION): COMPOSABLE LOOP & DRILL-IN
                  ============================================================ */}
-              <section className={`sr-depth-card${showLoop ? " open" : ""}`}>
-                <button
-                  type="button"
-                  className="sr-depth-head"
-                  onClick={() => setShowLoop((o) => !o)}
-                  aria-expanded={showLoop}
-                >
-                  <span className="sr-depth-step">Under the Hood</span>
-                  <span className="sr-depth-title">Composable Loop</span>
-                  <span className="sr-depth-meta">
-                    {showLoop ? "Click any slot to inspect" : chapter.loopCaption}
-                  </span>
-                  <span className="sr-depth-caret">{showLoop ? "▾" : "▸"}</span>
-                </button>
+              <section
+                ref={loopCardRef}
+                className={`sr-depth-section${showLoop ? " open" : ""}`}
+              >
+                {(!showLoop || !selectedSlot) && (
+                  <button
+                    type="button"
+                    className="sr-depth-head"
+                    onClick={() => {
+                      const next = !showLoop;
+                      setShowLoop(next);
+                      if (next) {
+                        window.requestAnimationFrame(() =>
+                          loopCardRef.current?.scrollIntoView({
+                            behavior: "smooth",
+                            block: "nearest",
+                          }),
+                        );
+                      }
+                    }}
+                    aria-expanded={showLoop}
+                  >
+                    <span className="sr-depth-title">Composable Loop</span>
+                    <span className="sr-depth-meta">
+                      {showLoop ? "Click a slot to inspect" : chapter.loopCaption}
+                    </span>
+                    <span className="sr-depth-caret">{showLoop ? "▾" : "▸"}</span>
+                  </button>
+                )}
                 {showLoop && (
                   <div className="sr-depth-body">
-                    <ActiveInferenceLoop
-                      focus={loopFocus}
-                      agent={focalAgent}
-                      params={params}
-                      activeRole={activeRole}
-                      selectedSlot={selectedSlot}
-                      onHoverRole={setActiveRole}
-                      onSelectSlot={(slot) =>
-                        setSelectedSlot((cur) => (cur === slot ? null : slot))
-                      }
-                      compactHeader
-                    />
-                    {selectedSlot && (
+                    {selectedSlot ? (
                       <LoopSlotInspector
                         key={selectedSlot}
                         slot={selectedSlot}
@@ -1103,8 +1151,28 @@ export function LearnPanel({
                         params={params}
                         onChangeParams={(patch) => onChangeParams(patch, false)}
                         onTriggerEvent={onTriggerEvent}
+                        onSelectSlot={setSelectedSlot}
                         onClose={() => setSelectedSlot(null)}
                         onOpenFullSheet={() => setSheetOpen(true)}
+                      />
+                    ) : (
+                      <ActiveInferenceLoop
+                        focus={loopFocus}
+                        agent={focalAgent}
+                        params={params}
+                        activeRole={activeRole}
+                        selectedSlot={null}
+                        onHoverRole={setActiveRole}
+                        onSelectSlot={(slot) => {
+                          setSelectedSlot(slot);
+                          window.requestAnimationFrame(() =>
+                            loopCardRef.current?.scrollIntoView({
+                              behavior: "smooth",
+                              block: "nearest",
+                            }),
+                          );
+                        }}
+                        compactHeader
                       />
                     )}
                   </div>
@@ -1112,18 +1180,32 @@ export function LearnPanel({
               </section>
 
               {/* ============================================================
-                  LAYER 3 (BOTTOM — OPT-IN): THE MATH + FULL SHEET POSTER
+                  LAYER 3 (FLAT HAIRLINE SECTION): THE MATH + FULL SHEET
                  ============================================================ */}
-              <section className={`sr-depth-card math${showMath ? " open" : ""}`}>
+              <section
+                ref={mathCardRef}
+                className={`sr-depth-section math${showMath ? " open" : ""}`}
+              >
                 <div className="sr-depth-head-row">
                   <button
                     type="button"
                     className="sr-depth-head"
-                    onClick={() => setShowMath((o) => !o)}
+                    onClick={() => {
+                      const next = !showMath;
+                      setShowMath(next);
+                      if (next) {
+                        window.requestAnimationFrame(() =>
+                          mathCardRef.current?.scrollIntoView({
+                            behavior: "smooth",
+                            block: "nearest",
+                          }),
+                        );
+                      }
+                    }}
                     aria-expanded={showMath}
                   >
-                    <span className="sr-depth-step math">Go Deeper</span>
-                    <span className="sr-depth-title">The Math (Words → Symbols)</span>
+                    <span className="sr-depth-title">The Math</span>
+                    <span className="sr-depth-meta">Words → Symbols → Numbers</span>
                     <span className="sr-depth-caret">{showMath ? "▾" : "▸"}</span>
                   </button>
                   <button
@@ -1151,34 +1233,6 @@ export function LearnPanel({
                   </div>
                 )}
               </section>
-            </div>
-
-            <div className="sr-essay-nav">
-              <button
-                type="button"
-                className="sr-tl-btn"
-                onClick={() => enterChapter(safeStepIdx - 1)}
-              >
-                {safeStepIdx === 1 ? "← Spirit Lab" : "← Prev"}
-              </button>
-              <span className="sr-essay-counter">Ch. {chapter.num} / 06</span>
-              {safeStepIdx < CHAPTERS.length - 1 ? (
-                <button
-                  type="button"
-                  className="sr-tl-btn primary"
-                  onClick={() => enterChapter(safeStepIdx + 1)}
-                >
-                  Next Lever →
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="sr-tl-btn primary"
-                  onClick={() => enterChapter(0)}
-                >
-                  Open Spirit Lab →
-                </button>
-              )}
             </div>
           </>
         )}

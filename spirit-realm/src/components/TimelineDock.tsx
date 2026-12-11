@@ -5,6 +5,7 @@ interface Props {
   speed: number;
   simTime: number;
   events: FieldTimelineEvent[];
+  leftInsetPx?: number;
   onTogglePlay: () => void;
   onStep: () => void;
   onReset: () => void;
@@ -18,16 +19,17 @@ export function TimelineDock({
   speed,
   simTime,
   events,
+  leftInsetPx = 372,
   onTogglePlay,
   onStep,
   onReset,
   onSpeed,
 }: Props) {
   const latestEvent = events.length > 0 ? events[events.length - 1] : null;
-  const recentEvents = events.slice(-3);
+  const recentEvents = events.slice(-2);
 
   return (
-    <div className="sr-timeline">
+    <div className="sr-timeline" style={{ left: leftInsetPx }}>
       <div className="sr-tl-buttons">
         <button type="button" className="sr-tl-btn primary" onClick={onTogglePlay}>
           {playing ? "Pause" : "Play"}

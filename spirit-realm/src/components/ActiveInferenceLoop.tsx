@@ -369,6 +369,7 @@ export function LoopSlotInspector({
   params,
   onChangeParams,
   onTriggerEvent,
+  onSelectSlot,
   onClose,
   onOpenFullSheet,
 }: {
@@ -378,10 +379,19 @@ export function LoopSlotInspector({
   params: FieldParams;
   onChangeParams: (patch: Partial<FieldParams>) => void;
   onTriggerEvent: (kind: FieldEventKind) => void;
+  onSelectSlot: (slot: LoopSlotId) => void;
   onClose: () => void;
   onOpenFullSheet: () => void;
 }) {
   const [showSlotMath, setShowSlotMath] = useState(false);
+
+  const SLOT_TABS: Array<{ id: LoopSlotId; sym: string; label: string; color: string }> = [
+    { id: "world", sym: "η", label: "World", color: AIF_ROLES.world.color },
+    { id: "sense", sym: "o", label: "Sensation", color: AIF_ROLES.precision.color },
+    { id: "internal", sym: "μ", label: "Model", color: AIF_ROLES.internal.color },
+    { id: "active", sym: "a", label: "Action", color: AIF_ROLES.active.color },
+    { id: "energy", sym: "F", label: "Engine", color: AIF_ROLES.energy.color },
+  ];
 
   const bMag = Math.hypot(agent.bx, agent.by).toFixed(2);
   const sig2 = agent.sigma2.toFixed(2);
@@ -455,22 +465,51 @@ export function LoopSlotInspector({
   }[slot];
 
   return (
-    <div className="sr-slot-detail" style={{ borderColor: `${meta.color}55` }}>
-      <div className="sr-slot-detail-head">
-        <div className="sr-slot-detail-titles">
-          <span className="sr-slot-sig" style={{ color: meta.color }}>
-            {meta.typeHole}
-          </span>
-          <strong>{meta.title}</strong>
-        </div>
+    <div className="sr-slot-detail flat">
+      {/* Hierarchical Breadcrumb + 1-Click Lateral Slot Switcher */}
+      <div className="sr-slot-crumb-bar">
         <button
           type="button"
-          className="sr-slot-close"
+          className="sr-slot-back-btn"
           onClick={onClose}
-          title="Back to minimal loop overview"
+          title="Zoom back out to the 4-slot Composable Loop overview"
         >
-          ← Overview
+          ← Loop
         </button>
+        <div className="sr-slot-lateral" role="tablist" aria-label="Switch active inference slot">
+          {SLOT_TABS.map((t) => {
+            const active = t.id === slot;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`sr-slot-mini-pill${active ? " active" : ""}`}
+                style={
+                  active
+                    ? {
+                        color: t.color,
+                        borderColor: `${t.color}99`,
+                        background: `${t.color}22`,
+                      }
+                    : undefined
+                }
+                onClick={() => onSelectSlot(t.id)}
+                title={`Inspect ${t.label} (${t.sym})`}
+              >
+                {t.sym}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="sr-slot-detail-titles">
+        <span className="sr-slot-sig" style={{ color: meta.color }}>
+          {meta.typeHole}
+        </span>
+        <strong>{meta.title}</strong>
       </div>
 
       <p className="sr-slot-contract">{meta.contract}</p>
@@ -608,13 +647,14 @@ export function LoopSlotInspector({
         )}
       </div>
 
-      {/* Slot-Scoped Live Readouts */}
-      <div className="sr-slot-stats">
-        {meta.stats.map((st) => (
-          <div key={st.k} className="sr-slot-stat">
-            <span>{st.k}</span>
-            <strong>{st.v}</strong>
-          </div>
+      {/* Slot-Scoped Inline Telemetry Strip (no extra nested cards!) */}
+      <div className="sr-slot-stats-inline">
+        {meta.stats.map((st, idx) => (
+          <span key={st.k} className="sr-slot-stat-item">
+            {idx > 0 && <em className="sr-slot-sep">·</em>}
+            <span className="sr-slot-stat-k">{st.k}</span>{" "}
+            <strong className="sr-slot-stat-v">{st.v}</strong>
+          </span>
         ))}
       </div>
 

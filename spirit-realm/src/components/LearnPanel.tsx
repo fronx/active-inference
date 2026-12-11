@@ -92,8 +92,8 @@ const LESSONS: LessonMeta[] = [
     badge: "Ingredient 4 · Model Selection",
     title: "Choosing Who Belongs to Your World",
     summary:
-      "Add ONE social gate: when disagreement ‖Δs‖ gets too large, pairwise trust Wᵢⱼ drops off a sigmoid cliff. Fire the EXACT same shock at low vs high Intolerance.",
-    formula: "ℓᵢⱼ* = C₀ − ½ Π_bms ‖sᵢ − sⱼ‖²   ·   Wᵢⱼ = σ(ℓᵢⱼ)",
+      "Add ONE social gate: each mind scores a peer’s speech sⱼ against its own private model bᵢ. When mismatch grows too sharp, trust Wᵢⱼ drops off a sigmoid cliff.",
+    formula: "ℓᵢⱼ* = C₀ − ½ Π_bms ‖bᵢ − sⱼ‖²   ·   Wᵢⱼ = σ(ℓᵢⱼ)",
   },
   {
     id: "plural",
@@ -112,17 +112,37 @@ const LESSONS: LessonMeta[] = [
     badge: "Ingredient 6 · Certainty Deferral",
     title: "How Pyramids & Coups Self-Assemble",
     summary:
-      "Disagreement ‖Δs‖² is symmetric, so flat cliques stay flat. Add ONE Bayesian ratio — deferring to sharper (lower-σ²) certainty — and a random interior mind crowns itself Apex.",
+      "Disagreement ‖Δb‖² alone stays flat. Add ONE Bayesian ratio — deferring to sharper (lower-σ²) certainty — and a random interior mind crowns itself Apex.",
     formula: "Δℓᵢⱼ = +α ln(σᵢ² / σⱼ²)   (sharp bell wins trust)",
   },
   {
-    id: "compose",
+    id: "gpi",
     num: "08",
+    badgeKind: "pure",
+    badge: "Ingredient 7 · Planning Over Futures",
+    title: "Expected Free Energy G(π)",
+    summary:
+      "Ingredients 1–3 only descend current Free Energy F (myopic reflex). Add multi-step G(π) to evaluate imagined future trajectories π — trading pragmatic Risk (avoid predicted danger/shunning) against epistemic Info Gain (curiosity).",
+    formula: "G(π) = Risk(π) − InfoGain(π)   ·   P(π) = σ(−γ G(π))",
+  },
+  {
+    id: "reciprocal",
+    num: "09",
+    badgeKind: "seam",
+    badge: "Ingredient 8 · Reciprocal Field",
+    title: "Susceptible Predators & Apostates",
+    summary:
+      "No agent stands outside the field. Give the Predator susceptibility χ and the group’s certainty pulls its belief into alignment & converts it. Raise Apostate Drive ρ and a shunned PIMO → POMO turns back as an endogenous counter-predator.",
+    formula: "Predator bₚ ← group pull (χ)   ·   PIMO → POMO → Apostate (ρ)",
+  },
+  {
+    id: "compose",
+    num: "10",
     badgeKind: "lens",
     badge: "Snap All Ingredients Together",
-    title: "Equation Composer, G(π) & The Seams",
+    title: "Equation Composer & The Seams",
     summary:
-      "Toggle each mathematical brick ON or OFF live — including multi-step G(π) lookahead planning and the pure Tree Layout visualization lens.",
+      "Toggle every mathematical brick ON or OFF live — including multi-step G(π), reciprocal Predator/Apostate coupling, and the pure Tree Layout lens.",
   },
 ];
 
@@ -289,6 +309,44 @@ export function LearnPanel({
         },
         duration: 2.4,
       });
+    } else if (next.id === "gpi") {
+      onChangeParams({ enablePlanning: true });
+      onTransitionTo({
+        id: "lesson-gpi",
+        label: "Ingredient 7: Multi-Step G(π)",
+        target: {
+          certaintyFeedback: 0,
+          bmsSelectivity: 0.18,
+          binaryPrior: 0,
+          conformityCost: 0.22,
+          realityExposure: 0.22,
+          predatorSusceptibility: 0,
+          apostateDrive: 0,
+          beaconActive: true,
+          beaconMode: "predator",
+          beaconX: 0.34,
+          beaconY: 0.02,
+          beaconRadius: 0.23,
+        },
+        duration: 2.0,
+      });
+    } else if (next.id === "reciprocal") {
+      onSelectAgent(null);
+      onTransitionTo({
+        id: "lesson-reciprocal",
+        label: "Ingredient 8: Reciprocal Field",
+        target: {
+          certaintyFeedback: 0.90,
+          bmsSelectivity: 0.36,
+          binaryPrior: 0,
+          conformityCost: 0.84,
+          realityExposure: 0.76,
+          predatorSusceptibility: 0.88,
+          apostateDrive: 0.88,
+          beaconActive: false,
+        },
+        duration: 2.3,
+      });
     }
   };
 
@@ -297,6 +355,7 @@ export function LearnPanel({
   const maskOn = params.conformityCost > 0.65;
   const deferralOn = params.certaintyFeedback > 0.45;
   const planOn = params.enablePlanning;
+  const recipOn = params.predatorSusceptibility > 0.35 || params.apostateDrive > 0.35;
   const lensOn = params.treeLayoutLens;
 
   return (
@@ -638,7 +697,119 @@ export function LearnPanel({
           </div>
         )}
 
-        {/* STEP 08: LIVE EQUATION COMPOSER + G(pi) + SEAM LEDGER */}
+        {/* STEP 08: INGREDIENT 7 — EXPECTED FREE ENERGY G(pi) */}
+        {lesson.id === "gpi" && (
+          <div className="sr-essay-actions">
+            {params.enablePlanning ? (
+              <EfePolicyBars agent={focalAgent} />
+            ) : (
+              <div className="sr-essay-tip">
+                <strong>Myopic Mode (−∇F):</strong> minds only react to immediate collision error —
+                zero trajectory lookahead, zero epistemic curiosity.
+              </div>
+            )}
+            <div className="sr-inline-pair">
+              <button
+                type="button"
+                className={`sr-action-btn${!params.enablePlanning ? " primary" : ""}`}
+                onClick={() => onChangeParams({ enablePlanning: false })}
+              >
+                Myopic −∇F (OFF)
+              </button>
+              <button
+                type="button"
+                className={`sr-action-btn${params.enablePlanning ? " primary" : ""}`}
+                onClick={() => onChangeParams({ enablePlanning: true })}
+              >
+                Multi-Step G(π) (ON)
+              </button>
+            </div>
+            <div className="sr-inline-pair">
+              <button
+                type="button"
+                className="sr-action-btn"
+                onClick={() => onTriggerEvent("predator_raid")}
+              >
+                ⚡ Predator Raid
+              </button>
+              <button
+                type="button"
+                className="sr-action-btn"
+                onClick={() => onTriggerEvent("edge_leak")}
+              >
+                ⚡ Reality Curiosity
+              </button>
+            </div>
+            <div className="sr-essay-tip">
+              Watch cyan imagined-future arcs and <strong>PRED t+0.6s</strong> steer birds around
+              where the Predator <em>will</em> be — or click any mind to inspect its Risk vs Info
+              Gain bars.
+            </div>
+          </div>
+        )}
+
+        {/* STEP 09: INGREDIENT 8 — RECIPROCAL PREDATORS & ENDOGENOUS APOSTATES */}
+        {lesson.id === "reciprocal" && (
+          <div className="sr-essay-actions">
+            <LessonSlider
+              label="Predator Susceptibility (χ)"
+              hint="0% immune falcon · 90% group certainty pulls its hue & converts it"
+              value={params.predatorSusceptibility}
+              onChange={(v) => onChangeParams({ predatorSusceptibility: v })}
+            />
+            <LessonSlider
+              label="Apostate Drive (ρ)"
+              hint="Shunned PIMO → POMO radicalizes & swoops back into the canopy"
+              value={params.apostateDrive}
+              onChange={(v) => onChangeParams({ apostateDrive: v })}
+            />
+            <div className="sr-inline-pair">
+              <button
+                type="button"
+                className="sr-action-btn primary"
+                onClick={() => {
+                  onChangeParams({
+                    certaintyFeedback: 0.90,
+                    bmsSelectivity: 0.36,
+                    conformityCost: 0.84,
+                    realityExposure: 0.76,
+                    predatorSusceptibility: 0.90,
+                    apostateDrive: 0,
+                  });
+                  onTriggerEvent("predator_raid");
+                }}
+              >
+                1. Convert Aggressor
+              </button>
+              <button
+                type="button"
+                className="sr-action-btn primary"
+                onClick={() => {
+                  onChangeParams({
+                    certaintyFeedback: 0.90,
+                    bmsSelectivity: 0.82,
+                    conformityCost: 0.56,
+                    realityExposure: 0.76,
+                    predatorSusceptibility: 0,
+                    apostateDrive: 0.92,
+                  });
+                  onTriggerEvent("edge_leak");
+                }}
+              >
+                2. Birth Apostate
+              </button>
+            </div>
+            <div className="sr-essay-tip">
+              {snapshot.beacon.active && snapshot.beacon.mode === "predator" && snapshot.beacon.predConverted
+                ? "Predator converted! Its belief hue shifted into the group’s color and its hostility dropped to 0."
+                : m.apostateCount > 0
+                  ? `${m.apostateCount} endogenous Apostate active — watch its fiery counter-belief aura ripple back through the tree!`
+                  : "Demo 1 pulls an external falcon into the group’s worldview. Demo 2 pushes a leaked leaf from PIMO → POMO → hunting Apostate."}
+            </div>
+          </div>
+        )}
+
+        {/* STEP 10: LIVE EQUATION COMPOSER + SEAM LEDGER */}
         {lesson.id === "compose" && (
           <div className="sr-essay-actions">
             <div className="sr-composer-list">
@@ -669,7 +840,7 @@ export function LearnPanel({
               >
                 <div>
                   <strong>4. Dissent Pruning (BMS)</strong>
-                  <span>−½ Π_bms ‖Δs‖² → Pluralism / Tribes</span>
+                  <span>−½ Π_bms ‖bᵢ − sⱼ‖² → Pluralism / POMO</span>
                 </div>
                 <span className="sr-toggle-pill">{bmsOn ? "ON" : "OFF"}</span>
               </button>
@@ -710,9 +881,26 @@ export function LearnPanel({
               >
                 <div>
                   <strong>7. Multi-Step G(π) Lookahead</strong>
-                  <span>Anticipatory evasion &amp; curiosity</span>
+                  <span>Risk − InfoGain → evasion &amp; curiosity</span>
                 </div>
                 <span className="sr-toggle-pill">{planOn ? "ON" : "OFF"}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sr-composer-row${recipOn ? " on" : ""}`}
+                onClick={() =>
+                  onChangeParams({
+                    predatorSusceptibility: recipOn ? 0 : 0.85,
+                    apostateDrive: recipOn ? 0 : 0.85,
+                  })
+                }
+              >
+                <div>
+                  <strong>8. Reciprocal Field (χ / ρ)</strong>
+                  <span>Convert Predators &amp; birth Apostates</span>
+                </div>
+                <span className="sr-toggle-pill">{recipOn ? "ON" : "OFF"}</span>
               </button>
 
               <button
@@ -727,8 +915,6 @@ export function LearnPanel({
                 <span className="sr-toggle-pill">{lensOn ? "TREE" : "FREE"}</span>
               </button>
             </div>
-
-            {planOn && <EfePolicyBars agent={focalAgent} />}
 
             <button type="button" className="sr-action-btn primary" onClick={onOpenLab}>
               Open Full Lab (All Dials, Events &amp; X-Ray) →

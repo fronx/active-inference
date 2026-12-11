@@ -340,22 +340,33 @@ export function FieldCanvas({
       const isPred = beacon.mode === "predator";
 
       if (isPred) {
-        const grad = ctx.createRadialGradient(bx, by, 4, bx, by, br);
-        grad.addColorStop(0, `rgba(244, 63, 94, ${0.26 * bs})`);
-        grad.addColorStop(0.55, `rgba(249, 115, 22, ${0.08 * bs})`);
-        grad.addColorStop(1, "rgba(249, 115, 22, 0)");
+        const h = clamp(beacon.predHostility, 0, 1);
+        const isTamed = beacon.predConverted;
+        const suscOn = curParams.predatorSusceptibility > 0.02;
+        const [pr, pg, pb] = beliefVecRGB(beacon.predBx, beacon.predBy);
+        const effBr = br * (0.56 + 0.44 * h);
+        const auraR = Math.round(52 * (1 - h) + 244 * h);
+        const auraG = Math.round(211 * (1 - h) + 63 * h);
+        const auraB = Math.round(153 * (1 - h) + 94 * h);
+
+        const grad = ctx.createRadialGradient(bx, by, 4, bx, by, effBr);
+        grad.addColorStop(0, `rgba(${auraR}, ${auraG}, ${auraB}, ${(0.18 + 0.10 * h) * bs})`);
+        grad.addColorStop(0.55, `rgba(${suscOn ? pr : 249}, ${suscOn ? pg : 115}, ${suscOn ? pb : 22}, ${0.09 * bs})`);
+        grad.addColorStop(1, `rgba(${auraR}, ${auraG}, ${auraB}, 0)`);
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.arc(bx, by, effBr, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.save();
         ctx.globalAlpha = bs;
         ctx.setLineDash([4, 5]);
-        ctx.strokeStyle = "rgba(251, 146, 60, 0.45)";
-        ctx.lineWidth = 1.1;
+        ctx.strokeStyle = isTamed
+          ? "rgba(110, 231, 183, 0.55)"
+          : `rgba(251, 146, 60, ${0.22 + 0.30 * h})`;
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.arc(bx, by, effBr, 0, Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
 
@@ -363,34 +374,55 @@ export function FieldCanvas({
         ctx.translate(bx, by);
         ctx.rotate(pAng);
         ctx.beginPath();
-        ctx.moveTo(13, 0);
+        ctx.moveTo(13.5, 0);
         ctx.lineTo(-8.5, -8.5);
         ctx.lineTo(-3, 0);
         ctx.lineTo(-8.5, 8.5);
         ctx.closePath();
-        ctx.fillStyle = "#f43f5e";
+        // When susceptible, show the Predator's OWN live 2D belief color morphing toward the group!
+        ctx.fillStyle = suscOn ? `rgb(${pr}, ${pg}, ${pb})` : "#f43f5e";
         ctx.fill();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = isTamed ? "#6ee7b7" : h < 0.85 ? "#fdba74" : "#ffffff";
+        ctx.lineWidth = isTamed ? 2.1 : 1.7;
         ctx.stroke();
         ctx.restore();
 
         ctx.save();
         ctx.globalAlpha = bs;
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.fillStyle = "#fb923c";
-        ctx.textAlign = "center";
-        const labelY = by - br - 8 > vp.padTop + 12 ? by - br - 8 : by + br + 13;
-        ctx.fillText("PREDATOR · DRAG", bx, labelY);
+        const labelTxt = isTamed
+          ? "CONVERTED · JOINED"
+          : suscOn && h < 0.96
+            ? `PREDATOR · H ${Math.round(h * 100)}%`
+            : "PREDATOR · DRAG";
+        const labelY = by - effBr - 10 > vp.padTop + 14 ? by - effBr - 10 : by + effBr + 14;
+        if (isTamed) {
+          const tw = ctx.measureText(labelTxt).width + 12;
+          ctx.fillStyle = "rgba(7, 11, 20, 0.88)";
+          ctx.beginPath();
+          ctx.roundRect(bx - tw / 2, labelY - 8, tw, 16, 8);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(52, 211, 153, 0.65)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = "#6ee7b7";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(labelTxt, bx, labelY);
+        } else {
+          ctx.fillStyle = h < 0.85 ? "#fdba74" : "#fb923c";
+          ctx.textAlign = "center";
+          ctx.fillText(labelTxt, bx, labelY);
+        }
         ctx.restore();
 
-        // Multi-step G(pi) Predicted Intercept Reticle (PRED t+0.6s) when planning is ON!
-        if (curParams.enablePlanning) {
+        // Multi-step G(pi) Predicted Intercept Reticle (PRED t+0.6s) while Predator is still hostile!
+        if (curParams.enablePlanning && !isTamed) {
           const fx = clamp(beacon.x + beacon.vx * 0.6, -0.78, 0.78);
           const fy = clamp(beacon.y + beacon.vy * 0.6, -0.40, 0.40);
           const [sfx, sfy] = toScreen(fx, fy, vp);
           ctx.save();
-          ctx.globalAlpha = 0.75 * bs;
+          ctx.globalAlpha = 0.75 * bs * h;
           ctx.setLineDash([3, 3]);
           ctx.strokeStyle = "#fb923c";
           ctx.lineWidth = 1.2;
@@ -599,18 +631,49 @@ export function FieldCanvas({
 
       const isSel = selId === a.id;
       const isApex = metrics.apexId === a.id && apexPresence > 0.05;
-      const isIsolated = a.inTrust < 0.14 && a.outTrust < 0.22;
+      const isApostate = a.stage === "apostate";
+      const isPomo = a.stage === "pomo";
+      const isIsolated = a.inTrust < 0.20 && a.outTrust < 0.24;
 
       const authBoost = isApex
         ? 6.5 * apexPresence
-        : a.tierDepth === 0
-          ? 3.2 * treePresence
-          : a.tierDepth === 1
-            ? 1.6 * treePresence
-            : 0;
+        : isApostate
+          ? 2.2
+          : a.tierDepth === 0
+            ? 3.2 * treePresence
+            : a.tierDepth === 1
+              ? 1.6 * treePresence
+              : 0;
       const r = (isSel ? 9.8 : 8.2) + authBoost;
 
       ctx.save();
+
+      // Endogenous Apostate counter-belief radiation field + fiery warning halo!
+      if (isApostate) {
+        const radR = Math.max(r + 18, 0.145 * vp.scale * (0.55 + 0.45 * a.hostility));
+        const aGrad = ctx.createRadialGradient(ax, ay, r * 0.5, ax, ay, radR);
+        aGrad.addColorStop(0, `rgba(249, 115, 22, ${0.24 * a.hostility})`);
+        aGrad.addColorStop(0.65, `rgba(244, 63, 94, ${0.09 * a.hostility})`);
+        aGrad.addColorStop(1, "rgba(249, 115, 22, 0)");
+        ctx.fillStyle = aGrad;
+        ctx.beginPath();
+        ctx.arc(ax, ay, radR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = `rgba(251, 146, 60, ${0.58 * a.hostility})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(ax, ay, radR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.strokeStyle = "#fb923c";
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(ax, ay, r + 4.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
 
       // Layer 1 (Forces): Live kinetic gradient arrows on selected mind (or representative active minds)
       if (curLayer === 1 && (isSel || (selId === null && a.id % 4 === 0))) {
@@ -722,6 +785,36 @@ export function FieldCanvas({
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(txt, ax, ay - r - 17.5);
+      } else if (isApostate) {
+        const txt = `APOSTATE · #${a.id}`;
+        ctx.font = "650 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
+        const tw = ctx.measureText(txt).width + 12;
+        ctx.fillStyle = "rgba(7, 11, 20, 0.90)";
+        ctx.beginPath();
+        ctx.roundRect(ax - tw / 2, ay - r - 25, tw, 16, 8);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(251, 146, 60, 0.82)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = "#fdba74";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, ax, ay - r - 17);
+      } else if (isPomo) {
+        const txt = `POMO · #${a.id}`;
+        ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
+        const tw = ctx.measureText(txt).width + 10;
+        ctx.fillStyle = "rgba(7, 11, 20, 0.86)";
+        ctx.beginPath();
+        ctx.roundRect(ax - tw / 2, ay + r + 7, tw, 15, 7);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(226, 232, 240, 0.45)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, ax, ay + r + 14.5);
       } else if (isIsolated) {
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.fillStyle = "#e2e8f0";

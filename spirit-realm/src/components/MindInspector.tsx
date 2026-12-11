@@ -64,15 +64,17 @@ export function MindInspector({
     ? "Casualty (Struck by Predator)"
     : isApex
       ? "Self-Made Apex (Lowest σ² · Sheltered)"
-      : a.inTrust < 0.14 && a.outTrust < 0.22
-        ? "Spontaneously Shunned · Flying Free"
-        : a.maskGap > 0.18
-          ? "Spontaneous PIMO (Inner b ≠ Outer Mask s)"
-          : a.tierDepth === 1
-            ? "Emergent Middle Tier (Relays Up & Down)"
-            : a.tierDepth >= 2
-              ? "Outer Leaf (Reality-Facing · Defers Up)"
-              : "Egalitarian Peer";
+      : a.stage === "apostate"
+        ? `Endogenous Apostate (PIMO→POMO · H ${Math.round(a.hostility * 100)}%)`
+        : a.stage === "pomo"
+          ? "Shunned POMO (Physically & Mentally Out)"
+          : a.stage === "pimo" || a.maskGap > 0.18
+            ? "Spontaneous PIMO (Inner b ≠ Outer Mask s)"
+            : a.tierDepth === 1
+              ? "Emergent Middle Tier (Relays Up & Down)"
+              : a.tierDepth >= 2
+                ? "Outer Leaf (Reality-Facing · Defers Up)"
+                : "Egalitarian Peer";
 
   const fWorldM = Math.hypot(a.decomp.fWorld.x, a.decomp.fWorld.y);
   const fPeersM = Math.hypot(a.decomp.fPeers.x, a.decomp.fPeers.y);
@@ -154,9 +156,22 @@ export function MindInspector({
               </strong>
             </div>
             <div>
-              <span>Filter Shelter</span>
-              <strong style={{ color: a.exposure < 0.25 ? "#fde68a" : "#94a3b8" }}>
-                {Math.round((1 - a.exposure) * 100)}%
+              <span>{a.hostility > 0.05 ? "Apostate Drive" : "Filter Shelter"}</span>
+              <strong
+                style={{
+                  color:
+                    a.hostility > 0.42
+                      ? "#fb923c"
+                      : a.hostility > 0.05
+                        ? "#fdba74"
+                        : a.exposure < 0.25
+                          ? "#fde68a"
+                          : "#94a3b8",
+                }}
+              >
+                {a.hostility > 0.05
+                  ? `H ${Math.round(a.hostility * 100)}%`
+                  : `${Math.round((1 - a.exposure) * 100)}%`}
               </strong>
             </div>
           </div>

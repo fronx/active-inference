@@ -30,6 +30,8 @@ const SMOOTH_KEYS: Array<keyof FieldParams> = [
   "binaryPrior",
   "conformityCost",
   "realityExposure",
+  "predatorSusceptibility",
+  "apostateDrive",
   "beaconRadius",
 ];
 
@@ -406,13 +408,34 @@ export default function App() {
 
         <div className="sr-hud-metrics">
           {snapshot.beacon.active && snapshot.beacon.mode === "predator" && (
-            <div className="sr-hud-pill" title="Living minds surviving predator strikes">
-              <span>Alive</span>
+            <div
+              className="sr-hud-pill"
+              title={
+                snapshot.beacon.predConverted
+                  ? "Predator converted by group Active Inference pull"
+                  : "Living minds surviving predator strikes"
+              }
+            >
+              <span>{snapshot.beacon.predConverted ? "Predator" : "Alive"}</span>
               <strong
-                className={m.aliveCount === 24 ? "mint" : m.aliveCount > 18 ? "amber" : "coral"}
+                className={
+                  snapshot.beacon.predConverted
+                    ? "mint"
+                    : m.aliveCount === 24
+                      ? "mint"
+                      : m.aliveCount > 18
+                        ? "amber"
+                        : "coral"
+                }
               >
-                {m.aliveCount}/24
+                {snapshot.beacon.predConverted ? "Tamed" : `${m.aliveCount}/24`}
               </strong>
+            </div>
+          )}
+          {m.apostateCount > 0 && (
+            <div className="sr-hud-pill" title="Endogenous Apostates (PIMO → POMO → Counter-Predator)">
+              <span>Apostates</span>
+              <strong className="orange">{m.apostateCount}</strong>
             </div>
           )}
           <div className="sr-hud-pill" title="Local coherence inside trusted neighborhoods">

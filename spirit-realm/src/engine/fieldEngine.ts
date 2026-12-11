@@ -43,6 +43,10 @@ export interface FieldParams {
   realityExposure: number;
   /** Multi-step Expected Free Energy G(pi) lookahead planning (anticipatory evasion + curiosity vs strategic PIMO) */
   enablePlanning: boolean;
+  /** 0 = exogenous immune Predator · 1 = Predator is susceptible to the group's belief pull & can be converted! */
+  predatorSusceptibility: number;
+  /** 0 = shunned POMO minds drift peacefully · 1 = shunned dissenters radicalize into hunting Apostate Predators! */
+  apostateDrive: number;
   /** Visualization lens ONLY: fan nodes vertically by emergent parentId/tierDepth (OFF = Free Space) */
   treeLayoutLens: boolean;
   /** Interactive canvas beacon: Counter-Reality or autonomous Hunting Predator */
@@ -116,6 +120,10 @@ export interface FieldAgent {
   integrity: number;
   alive: boolean;
   hitFlash: number;
+  /** Endogenous Apostate hostility in [0, 1] (rises smoothly on PIMO -> POMO -> Apostate!) */
+  hostility: number;
+  /** Emergent social lifecycle stage */
+  stage: "member" | "pimo" | "pomo" | "apostate";
   /** Continuous visual state (zero binary mode snaps!) */
   treeAnchor: number;
   wingMorph: number;
@@ -169,6 +177,7 @@ export interface FieldMetrics {
   clusterCount: number;
   isolatedCount: number;
   pimoCount: number;
+  apostateCount: number;
   aliveCount: number;
   /** Local coherence inside trusted neighborhoods (high in Flock, Millipus, Tribes & Pyramid!) */
   localCoherence: number;
@@ -194,6 +203,12 @@ export interface FieldSnapshot {
     mode: FieldBeaconMode;
     targetBx: number;
     targetBy: number;
+    /** Predator's own internal belief vector & hostility (when susceptible to group pull!) */
+    predBx: number;
+    predBy: number;
+    predSigma2: number;
+    predHostility: number;
+    predConverted: boolean;
     x: number;
     y: number;
     vx: number;
@@ -287,6 +302,8 @@ export const DEFAULT_FIELD_PARAMS: FieldParams = {
   conformityCost: 0.16,
   realityExposure: 0.18,
   enablePlanning: false,
+  predatorSusceptibility: 0,
+  apostateDrive: 0,
   treeLayoutLens: true,
   beaconActive: true,
   beaconMode: "predator",
@@ -330,12 +347,19 @@ export class UnifiedFieldEngine {
   private predY = 0.04;
   private predVx = -0.22;
   private predVy = 0.09;
+  /** Predator's own first-class Active Inference mental state (susceptible to the group when predatorSusceptibility > 0!) */
+  private predBx = -0.92;
+  private predBy = 0.18;
+  private predSigma2 = 0.36;
+  private predHostility = 1.0;
+  private predConvertedLogged = false;
   private beaconDragged = false;
   private beaconStrength = 0;
   private beaconTargetBx = -1;
   private beaconTargetBy = 0;
   private prophetBoost = new Float64Array(FIELD_N);
   private predCooldown = 0;
+  private apostateLogged = new Uint8Array(FIELD_N);
 
   // Emergent event edge detectors
   private lastApexId = -1;
@@ -375,6 +399,7 @@ export class UnifiedFieldEngine {
       clusterCount: 1,
       isolatedCount: 0,
       pimoCount: 0,
+      apostateCount: 0,
       aliveCount: FIELD_N,
       localCoherence: 0.85,
       globalConsensus: 0.85,
@@ -429,11 +454,17 @@ export class UnifiedFieldEngine {
     this.predY = params.beaconY;
     this.predVx = -0.22;
     this.predVy = 0.08;
+    this.predBx = -0.92;
+    this.predBy = 0.18;
+    this.predSigma2 = 0.36;
+    this.predHostility = 1.0;
+    this.predConvertedLogged = false;
     this.beaconDragged = false;
     this.beaconStrength = params.beaconActive ? 1 : 0;
     this.beaconTargetBx = -1;
     this.beaconTargetBy = 0;
     this.prophetBoost.fill(0);
+    this.apostateLogged.fill(0);
     this.predatorStrikes = 0;
     this.predCooldown = 0;
     this.events = [];
@@ -502,6 +533,8 @@ export class UnifiedFieldEngine {
         integrity: 1,
         alive: true,
         hitFlash: 0,
+        hostility: 0,
+        stage: "member",
         treeAnchor: 0,
         wingMorph: 0.35,
         heading,
@@ -712,13 +745,34 @@ export class UnifiedFieldEngine {
       return { focalId: targetId, beaconPatch };
     }
 
-    // predator_raid
+    // predator_raid: launch an active hunting falcon with antipodal belief vector & fresh hostility = 1.0!
     const enterX = this.predX >= 0 ? -0.64 : 0.64;
     const enterY = (this.noiseRand() - 0.5) * 0.34;
     this.predX = enterX;
     this.predY = enterY;
     this.predVx = -Math.sign(enterX) * 0.38;
     this.predVy = (this.noiseRand() - 0.5) * 0.14;
+    // Initialize aggressor's belief antipodal to the current group mean so conversion hue shift is crystal clear!
+    let gBx = 0;
+    let gBy = 0;
+    let gN = 0;
+    for (const a of this.agents) {
+      if (!a.alive) continue;
+      gBx += a.sx;
+      gBy += a.sy;
+      gN += 1;
+    }
+    const gMag = Math.hypot(gBx, gBy);
+    if (gN > 0 && gMag > 0.15) {
+      this.predBx = (-gBx / gMag) * 0.94;
+      this.predBy = (-gBy / gMag) * 0.94;
+    } else {
+      this.predBx = -0.92;
+      this.predBy = 0.20;
+    }
+    this.predSigma2 = 0.38;
+    this.predHostility = 1.0;
+    this.predConvertedLogged = false;
     const beaconPatch: Partial<FieldParams> = {
       beaconActive: true,
       beaconMode: "predator",
@@ -805,6 +859,8 @@ export class UnifiedFieldEngine {
     const binAmt = clamp(P.binaryPrior, 0, 1);
     const confAmt = clamp(P.conformityCost, 0, 1);
     const expAmt = clamp(P.realityExposure, 0, 1);
+    const predSusc = clamp(P.predatorSusceptibility, 0, 1);
+    const aposDrive = clamp(P.apostateDrive, 0, 1);
 
     const beaconTarget = P.beaconActive ? 1 : 0;
     this.beaconStrength = clamp(
@@ -816,11 +872,18 @@ export class UnifiedFieldEngine {
     const predActive = bStrength > 0.02 && P.beaconMode === "predator";
     if (this.predCooldown > 0) this.predCooldown = Math.max(0, this.predCooldown - dt);
 
-    // 0. Autonomous Hunting Predator with real lethality & confusion-effect evasion!
-    if (predActive && !this.beaconDragged) {
+    // 0. Autonomous Hunting Predator — NOW SUSCEPTIBLE TO GROUP ACTIVE INFERENCE FORCES when predatorSusceptibility > 0!
+    if (predActive) {
       let bestId = -1;
       let bestDist = Infinity;
       let nearFlockCount = 0;
+      let pullW = 0;
+      let pullSx = 0;
+      let pullSy = 0;
+      let pullVx = 0;
+      let pullVy = 0;
+      let pullX = 0;
+      let pullY = 0;
       for (let i = 0; i < N; i++) {
         const a = this.agents[i];
         if (!a.alive) continue;
@@ -830,17 +893,89 @@ export class UnifiedFieldEngine {
           bestDist = d;
           bestId = i;
         }
+        if (predSusc > 0.01 && d < 0.52) {
+          const prox = Math.exp(-(d * d) / (2 * 0.28 * 0.28));
+          const logPrec = Math.log(this.predSigma2 / Math.max(0.012, a.sigma2));
+          const diffSq = (this.predBx - a.sx) ** 2 + (this.predBy - a.sy) ** 2;
+          const bmsDamp = 0.35 * (1 - 0.65 * predSusc) * (0.55 + 12 * selAmt * selAmt);
+          const ellP = clamp(1.1 - bmsDamp * diffSq + 1.45 * certAmt * logPrec, -4, 4);
+          const wp = prox * (1 / (1 + Math.exp(-ellP)));
+          pullW += wp;
+          pullSx += wp * a.sx;
+          pullSy += wp * a.sy;
+          pullVx += wp * a.vx;
+          pullVy += wp * a.vy;
+          pullX += wp * a.x;
+          pullY += wp * a.y;
+        }
       }
-      if (bestId >= 0) {
+
+      // Predator belief & hostility update under group Active Inference pull!
+      if (predSusc > 0.01 && pullW > 0.05) {
+        const grpSx = pullSx / pullW;
+        const grpSy = pullSy / pullW;
+        const rate = 2.6 * predSusc * clamp(pullW / 1.4, 0.25, 1.4);
+        this.predBx = clamp(this.predBx + dt * rate * (grpSx - this.predBx), -1.08, 1.08);
+        this.predBy = clamp(this.predBy + dt * rate * (grpSy - this.predBy), -1.08, 1.08);
+        const mismatch = Math.hypot(this.predBx - grpSx, this.predBy - grpSy);
+        const targetSig = clamp(0.14 + 0.32 * mismatch, 0.06, 0.65);
+        this.predSigma2 += dt * 1.4 * (targetSig - this.predSigma2);
+        const targetH = clamp(
+          1 - predSusc * 1.42 * clamp(1 - mismatch / 1.45, 0, 1) - 0.16 * predSusc,
+          0,
+          1,
+        );
+        this.predHostility = clamp(this.predHostility + dt * 1.65 * (targetH - this.predHostility), 0, 1);
+        if (this.predHostility < 0.26 && !this.predConvertedLogged) {
+          this.predConvertedLogged = true;
+          this.ripples.push({
+            x: this.predX,
+            y: this.predY,
+            age: 0,
+            duration: 1.9,
+            color: "52, 211, 153",
+            label: "PREDATOR CONVERTED",
+          });
+          this.pushEvent("Predator Converted by Group Pull", "calm");
+        } else if (this.predHostility > 0.55) {
+          this.predConvertedLogged = false;
+        }
+      } else {
+        // With susceptibility = 0%, predator stays pure exogenous aggressor (hostility -> 1.0)
+        this.predHostility = clamp(this.predHostility + dt * 1.8 * (1 - this.predHostility), 0, 1);
+        if (this.predHostility > 0.55) this.predConvertedLogged = false;
+      }
+
+      if (!this.beaconDragged && bestId >= 0) {
         const tgt = this.agents[bestId];
         const dx = tgt.x - this.predX;
         const dy = tgt.y - this.predY;
         const d = Math.hypot(dx, dy) + 1e-4;
-        // Biological confusion effect: fast evasive murmuration confuses the falcon's strike speed!
+        const h = this.predHostility;
         const confusion = clamp(1 - nearFlockCount * 0.08, 0.58, 1.0);
-        const maxSp = 0.42 * confusion * (0.45 + 0.55 * bStrength);
-        this.predVx += dt * 2.3 * ((dx / d) * maxSp - this.predVx);
-        this.predVy += dt * 2.3 * ((dy / d) * maxSp - this.predVy);
+        const maxSp = (0.24 + 0.18 * h) * confusion * (0.45 + 0.55 * bStrength);
+
+        // Smooth blend between predatory hunting (h -> 1) and peaceful flock/group companionship (h -> 0)!
+        let desiredVx = (dx / d) * maxSp;
+        let desiredVy = (dy / d) * maxSp;
+        if (h < 0.85 && pullW > 0.05) {
+          const avgVx = pullVx / pullW;
+          const avgVy = pullVy / pullW;
+          const avgX = pullX / pullW;
+          const avgY = pullY / pullW;
+          // Converted predator keeps comfortable personal orbit around the group and aligns heading with them!
+          const toCx = avgX - this.predX;
+          const toCy = avgY - this.predY;
+          const cDist = Math.hypot(toCx, toCy) + 1e-4;
+          const radialPull = cDist > 0.18 ? 0.55 : cDist < 0.11 ? -0.65 : 0;
+          const friendVx = avgVx + (toCx / cDist) * radialPull * 0.30;
+          const friendVy = avgVy + (toCy / cDist) * radialPull * 0.30;
+          desiredVx = h * desiredVx + (1 - h) * friendVx;
+          desiredVy = h * desiredVy + (1 - h) * friendVy;
+        }
+
+        this.predVx += dt * 2.3 * (desiredVx - this.predVx);
+        this.predVy += dt * 2.3 * (desiredVy - this.predVy);
         const sp = Math.hypot(this.predVx, this.predVy) + 1e-4;
         if (sp > maxSp) {
           this.predVx = (this.predVx / sp) * maxSp;
@@ -851,11 +986,11 @@ export class UnifiedFieldEngine {
         this.params.beaconX = this.predX;
         this.params.beaconY = this.predY;
 
-        // Real strike lethality: rigid slow targets suffer real integrity damage; nimble flying birds evade!
-        if (bestDist < 0.068 && this.predCooldown <= 0 && bStrength > 0.6) {
+        // Real strike lethality ONLY while hostile (predHostility > 0.35)! Once converted, zero strikes!
+        if (bestDist < 0.068 && this.predCooldown <= 0 && bStrength > 0.6 && this.predHostility > 0.35) {
           const tgtSp = Math.hypot(tgt.vx, tgt.vy);
           const vulnerability = clamp(1.1 - tgtSp * 3.4, 0.15, 1.0);
-          tgt.integrity = clamp(tgt.integrity - 0.58 * vulnerability, 0, 1);
+          tgt.integrity = clamp(tgt.integrity - 0.58 * vulnerability * this.predHostility, 0, 1);
           tgt.hitFlash = 1.0;
           this.predatorStrikes += 1;
           this.predCooldown = 0.55;
@@ -870,7 +1005,6 @@ export class UnifiedFieldEngine {
               label: `STRUCK · #${tgt.id}`,
             });
           }
-          // Falcon banks off cleanly after a strike
           const bAng = Math.atan2(this.predVy, this.predVx) + 1.4;
           this.predVx = Math.cos(bAng) * 0.30;
           this.predVy = Math.sin(bAng) * 0.30;
@@ -944,19 +1078,32 @@ export class UnifiedFieldEngine {
       for (let i = 0; i < N; i++) this.agents[i].plan = null;
     }
 
-    // Group centroid for 100%-exchangeable Hamilton boundary geometry
+    // Group centroid & mean orthodox speech (used for geometric shelter AND PIMO->POMO->Apostate lifecycle!)
     let flockCx = 0;
     let flockCy = 0;
+    let orthoSx = 0;
+    let orthoSy = 0;
+    let orthoCount = 0;
     let aliveCount = 0;
     for (let i = 0; i < N; i++) {
-      if (!this.agents[i].alive) continue;
-      flockCx += this.agents[i].x;
-      flockCy += this.agents[i].y;
+      const ag = this.agents[i];
+      if (!ag.alive) continue;
+      flockCx += ag.x;
+      flockCy += ag.y;
       aliveCount += 1;
+      if (ag.inTrust >= 0.14 || ag.outTrust >= 0.22) {
+        orthoSx += ag.sx;
+        orthoSy += ag.sy;
+        orthoCount += 1;
+      }
     }
     if (aliveCount > 0) {
       flockCx /= aliveCount;
       flockCy /= aliveCount;
+    }
+    if (orthoCount > 0) {
+      orthoSx /= orthoCount;
+      orthoSy /= orthoCount;
     }
 
     const piSocTotal = 2.4;
@@ -1029,6 +1176,9 @@ export class UnifiedFieldEngine {
       let beaconHit = 0;
       let predAvoidX = 0;
       let predAvoidY = 0;
+      let aposForceBx = 0;
+      let aposForceBy = 0;
+      let aposHit = 0;
 
       if (bStrength > 0.02) {
         const bx = predActive ? this.predX : P.beaconX;
@@ -1039,26 +1189,53 @@ export class UnifiedFieldEngine {
         const r = Math.max(0.08, P.beaconRadius);
         const prox = Math.exp(-distSq / (2 * r * r)) * bStrength;
         if (prox > 0.02) {
-          beaconHit = prox;
+          beaconHit = prox * (predActive ? this.predHostility : 1.0);
           if (predActive) {
+            // Hostility scales evasion & shock: a CONVERTED predator stops scaring the flock!
             const dist = Math.sqrt(distSq) + 1e-4;
             const rx = dxB / dist;
             const ry = dyB / dist;
-            // Rigid high-certainty cults freeze in place; open flocks & G(pi) planners evade sharply!
             const rigidFreeze = 1 - 0.76 * clamp(this.metrics.hierarchyAsymmetry * confAmt, 0, 1);
-            const gain = 5.2 * prox * (P.enablePlanning ? Math.max(0.45, rigidFreeze) : rigidFreeze);
+            const gain =
+              5.2 *
+              prox *
+              this.predHostility *
+              (P.enablePlanning ? Math.max(0.45, rigidFreeze) : rigidFreeze);
             predAvoidX = (0.76 * rx - 0.56 * ry) * gain;
             predAvoidY = (0.76 * ry + 0.56 * rx) * gain;
-            piBeacon += 3.0 * prox;
+            piBeacon += 3.0 * prox * this.predHostility;
           } else {
-            // Epistemic Curiosity boost from G(pi) planner modulates willingness to absorb counter-reality!
             const curiosityScale = a.plan ? a.plan.curiosityGain : 1.0;
             piBeacon += 16.5 * prox * curiosityScale;
           }
         }
       }
 
-      const piExt = piAmbient + piBeacon;
+      // Endogenous Apostate Predators (former PIMO -> POMO minds swooping back into the group!)
+      // They radiate their OWN counter-belief vector into nearby orthodox minds & trigger evasive stress!
+      if (a.hostility < 0.35) {
+        for (let k = 0; k < N; k++) {
+          if (k === i) continue;
+          const ap = this.agents[k];
+          if (!ap.alive || ap.hostility < 0.42) continue;
+          const dxA = a.x - ap.x;
+          const dyA = a.y - ap.y;
+          const d2A = dxA * dxA + dyA * dyA;
+          const proxA = Math.exp(-d2A / (2 * 0.16 * 0.16));
+          if (proxA > 0.05) {
+            const wA = 9.5 * ap.hostility * proxA;
+            aposForceBx += -wA * (a.bx - ap.bx);
+            aposForceBy += -wA * (a.by - ap.by);
+            aposHit += proxA * ap.hostility;
+            const dA = Math.sqrt(d2A) + 1e-4;
+            const rigidFreeze = 1 - 0.72 * clamp(this.metrics.hierarchyAsymmetry * confAmt, 0, 1);
+            predAvoidX += (dxA / dA) * 2.4 * proxA * ap.hostility * rigidFreeze;
+            predAvoidY += (dyA / dA) * 2.4 * proxA * ap.hostility * rigidFreeze;
+          }
+        }
+      }
+
+      const piExt = piAmbient + piBeacon + aposHit * 6.0;
       const targetBx = piBeacon > 0.05 ? this.beaconTargetBx : ambTx;
       const targetBy = piBeacon > 0.05 ? this.beaconTargetBy : ambTy;
       a.piExt = piExt;
@@ -1105,8 +1282,10 @@ export class UnifiedFieldEngine {
       }
 
       const piSelf = basePiSelf * (1 - 0.72 * certAmt * clamp(a.sigma2 / 0.25, 0, 1));
-      const fWorldX = -piAmbient * (a.bx - ambTx) - piBeacon * (a.bx - this.beaconTargetBx);
-      const fWorldY = -piAmbient * (a.by - ambTy) - piBeacon * (a.by - this.beaconTargetBy);
+      const fWorldX =
+        -piAmbient * (a.bx - ambTx) - piBeacon * (a.bx - this.beaconTargetBx) + aposForceBx;
+      const fWorldY =
+        -piAmbient * (a.by - ambTy) - piBeacon * (a.by - this.beaconTargetBy) + aposForceBy;
       const fPriorX = -piSelf * (a.bx - this.priorBx[i]);
       const fPriorY = -piSelf * (a.by - this.priorBy[i]);
 
@@ -1167,7 +1346,7 @@ export class UnifiedFieldEngine {
         piBeacon * ((bxNext - this.beaconTargetBx) ** 2 + (byNext - this.beaconTargetBy) ** 2);
       const envVol =
         1.18 * expAmt * a.exposure +
-        2.5 * beaconHit * (0.55 + 0.45 * Math.min(2.2, extErr * 0.22 + 0.35));
+        (2.5 * beaconHit + 1.8 * aposHit) * (0.55 + 0.45 * Math.min(2.2, extErr * 0.22 + 0.35));
       const socialErr = socSurprise / Math.max(0.5, piSocTotal);
       const endorsement = 0.85 + certAmt * (4.9 * a.inTrust + 0.55 * Math.min(1, wRowSum / 4));
       const varEq = clamp((0.044 + 1.28 * envVol + 0.42 * socialErr) / endorsement, 0.012, 0.92);
@@ -1208,15 +1387,15 @@ export class UnifiedFieldEngine {
       this.nextVy[i] = predAvoidY;
     }
 
-    // 2. Local Pairwise Trust W_ij: Exact 2D BMS + Exact Gaussian Log-Precision Ratio ln(sigma_i^2 / sigma_j^2)
-    const piBms = 0.55 + 36.0 * selAmt * selAmt * selAmt;
+    // 2. Local Pairwise Trust W_ij: Exact 2D BMS (own belief b_i vs peer's observed speech s_j!) + Gaussian Log-Precision Ratio
+    const piBms = 0.45 + 48.0 * selAmt * selAmt * selAmt * selAmt;
     const cPrior = 1.28 - 0.96 * selAmt;
     const asymScale = 2.10 * certAmt;
 
     for (let i = 0; i < N; i++) {
       if (!this.agents[i].alive) continue;
-      const six = this.nextSx[i];
-      const siy = this.nextSy[i];
+      const bix = this.nextBx[i];
+      const biy = this.nextBy[i];
       const vI = this.nextSig2[i];
       const rowOff = i * N;
       for (let j = 0; j < N; j++) {
@@ -1227,9 +1406,11 @@ export class UnifiedFieldEngine {
           this.W[idx] = 1 / (1 + Math.exp(-this.ell[idx]));
           continue;
         }
-        const dsx = six - this.nextSx[j];
-        const dsy = siy - this.nextSy[j];
-        const fIn = 0.5 * piBms * (dsx * dsx + dsy * dsy);
+        // Predictive coding: agent i scores neighbor j's OBSERVABLE speech s_j against i's OWN internal model b_i!
+        // Under high intolerance, a PIMO's internal trust W_ij snaps -> mask drops -> group hears s_i -> W_ji snaps (POMO)!
+        const dbx = bix - this.nextSx[j];
+        const dby = biy - this.nextSy[j];
+        const fIn = 0.5 * piBms * (dbx * dbx + dby * dby);
         const logPrecRatio = Math.log(vI / this.nextSig2[j]);
         const targetEll = clamp(cPrior - fIn + asymScale * logPrecRatio, -5.0, 5.0);
         const nextEll = clamp(this.ell[idx] + dt * 3.0 * (targetEll - this.ell[idx]), -5.0, 5.0);
@@ -1250,7 +1431,8 @@ export class UnifiedFieldEngine {
       const predAy = this.nextVy[i];
       const rowOff = i * N;
 
-      const connectedFrac = clamp((a.inTrust + a.outTrust) * 2.4, 0, 1);
+      const connectedFrac =
+        a.hostility > 0.42 ? 0 : clamp((a.inTrust + a.outTrust) * 2.4, 0, 1);
       const anchor = hierAnchor * connectedFrac;
       const flyFrac = (1 - anchor) * (1 - anchor);
       a.treeAnchor = clamp(a.treeAnchor + dt * 3.8 * (anchor - a.treeAnchor), 0, 1);
@@ -1328,6 +1510,35 @@ export class UnifiedFieldEngine {
         beaconAy += a.plan.steerY * steerScale;
       }
 
+      // Endogenous PIMO -> POMO -> Apostate Predator pursuit!
+      // When a shunned dissenter radicalizes (a.hostility > 0.42), it banks back toward the collective
+      // to confront orthodox minds with its counter-belief vector!
+      if (a.hostility > 0.42) {
+        let tgtX = flockCx;
+        let tgtY = flockCy;
+        let nearD = Infinity;
+        for (let j = 0; j < N; j++) {
+          if (j === i || !this.agents[j].alive) continue;
+          const o = this.agents[j];
+          if (o.hostility > 0.35) continue;
+          const dO = Math.hypot(o.x - a.x, o.y - a.y);
+          if (dO < nearD) {
+            nearD = dO;
+            tgtX = o.x;
+            tgtY = o.y;
+          }
+        }
+        const dxH = tgtX - a.x;
+        const dyH = tgtY - a.y;
+        const dH = Math.hypot(dxH, dyH) + 1e-4;
+        const huntSp = 0.34 * a.hostility;
+        // Orbit/swoop aggressively through the canopy rather than dead-stopping on top of one node
+        const swoopX = (0.72 * (dxH / dH) - 0.52 * (dyH / dH)) * huntSp;
+        const swoopY = (0.72 * (dyH / dH) + 0.52 * (dxH / dH)) * huntSp;
+        beaconAx += 3.2 * (swoopX - a.vx);
+        beaconAy += 3.2 * (swoopY - a.vy);
+      }
+
       let ax = flockAx + treeAx + beaconAx;
       let ay = flockAy + treeAy + beaconAy;
 
@@ -1390,10 +1601,55 @@ export class UnifiedFieldEngine {
         while (diffAng < -Math.PI) diffAng += Math.PI * 2;
         a.heading += diffAng * Math.min(1, dt * 10);
       }
-      const isIso = a.inTrust < 0.14 && a.outTrust < 0.22;
-      const freeFactor = isIso ? 1 : 1 - a.treeAnchor;
+      const isIso = a.inTrust < 0.20 && a.outTrust < 0.24;
+      const freeFactor = isIso || a.hostility > 0.42 ? 1 : 1 - a.treeAnchor;
       const targetWing = clamp(freeFactor * clamp((sp - 0.035) / 0.11, 0, 1), 0, 1);
       a.wingMorph = clamp(a.wingMorph + dt * 4.5 * (targetWing - a.wingMorph), 0, 1);
+
+      // Update endogenous PIMO -> POMO -> Apostate hostility lifecycle!
+      const orthoMismatch = orthoCount > 0 ? Math.hypot(a.bx - orthoSx, a.by - orthoSy) : 0;
+      const isPomo = isIso && orthoMismatch > 0.38;
+      if (isPomo && aposDrive > 0.05) {
+        const targetHostility = clamp(
+          aposDrive * clamp(orthoMismatch / 0.72, 0, 1) * (1 - 0.65 * predSusc),
+          0,
+          1,
+        );
+        a.hostility = clamp(a.hostility + dt * 1.45 * (targetHostility - a.hostility), 0, 1);
+      } else if (a.hostility > 0.01) {
+        // Re-assimilation / pacification when Apostate Drive drops or group pull reconnects the mind!
+        const decayRate = isIso ? 0.45 + 1.4 * predSusc : 2.2;
+        a.hostility = clamp(a.hostility - dt * decayRate * a.hostility, 0, 1);
+      }
+      // If predatorSusceptibility > 0, even an active Apostate feels the group's Active Inference belief pull!
+      if (predSusc > 0.05 && a.hostility > 0.15 && orthoCount > 0) {
+        a.bx = clamp(a.bx + dt * 1.5 * predSusc * (orthoSx - a.bx), -1.08, 1.08);
+        a.by = clamp(a.by + dt * 1.5 * predSusc * (orthoSy - a.by), -1.08, 1.08);
+      }
+
+      a.stage =
+        a.hostility > 0.42
+          ? "apostate"
+          : isPomo
+            ? "pomo"
+            : a.maskGap > 0.16 && !isIso
+              ? "pimo"
+              : "member";
+
+      if (a.stage === "apostate" && this.apostateLogged[i] === 0) {
+        this.apostateLogged[i] = 1;
+        this.ripples.push({
+          x: a.x,
+          y: a.y,
+          age: 0,
+          duration: 1.9,
+          color: "251, 146, 60",
+          label: `APOSTATE BORN · #${a.id}`,
+        });
+        this.pushEvent(`Apostate Emerged: #${a.id} (PIMO→POMO→Pred)`, "excommunication");
+      } else if (a.hostility < 0.20) {
+        this.apostateLogged[i] = 0;
+      }
     }
   }
 
@@ -1539,16 +1795,24 @@ export class UnifiedFieldEngine {
     let maxDepth = 0;
     const byDepth: number[][] = [];
     for (let i = 0; i < N; i++) {
-      if (!this.agents[i].alive) continue;
+      const ag = this.agents[i];
+      if (!ag.alive) continue;
+      // Do not promote shunned outcasts or active Apostates onto the Apex root row (d = 0)!
+      if (ag.parentId < 0 && ((ag.inTrust < 0.20 && ag.outTrust < 0.24) || ag.hostility > 0.42)) {
+        ag.tierDepth = 0;
+        this.layoutTargetX[i] = ag.x;
+        this.layoutTargetY[i] = ag.y;
+        continue;
+      }
       let depth = 0;
-      let cur = this.agents[i].parentId;
+      let cur = ag.parentId;
       let guard = 0;
       while (cur >= 0 && guard < 8) {
         depth += 1;
         cur = this.agents[cur].parentId;
         guard += 1;
       }
-      this.agents[i].tierDepth = depth;
+      ag.tierDepth = depth;
       if (depth > maxDepth) maxDepth = depth;
       while (byDepth.length <= depth) byDepth.push([]);
       byDepth[depth].push(i);
@@ -1590,6 +1854,7 @@ export class UnifiedFieldEngine {
     let multiNodeClusters = 0;
     let isolatedCount = 0;
     let pimoCount = 0;
+    let apostateCount = 0;
     let varB = 0;
     let covXX = 0;
     let covYY = 0;
@@ -1607,6 +1872,7 @@ export class UnifiedFieldEngine {
       covXY += dbx * dby;
       if (a.inTrust < 0.14 && a.outTrust < 0.22) isolatedCount += 1;
       if (a.maskGap > 0.18) pimoCount += 1;
+      if (a.stage === "apostate") apostateCount += 1;
 
       if (visited[i]) continue;
       const queue = [i];
@@ -1772,6 +2038,7 @@ export class UnifiedFieldEngine {
       clusterCount: multiNodeClusters,
       isolatedCount,
       pimoCount,
+      apostateCount,
       aliveCount,
       localCoherence,
       globalConsensus,
@@ -1796,6 +2063,11 @@ export class UnifiedFieldEngine {
         mode: this.params.beaconMode,
         targetBx: this.beaconTargetBx,
         targetBy: this.beaconTargetBy,
+        predBx: this.predBx,
+        predBy: this.predBy,
+        predSigma2: this.predSigma2,
+        predHostility: this.predHostility,
+        predConverted: this.predHostility < 0.28 && this.params.predatorSusceptibility > 0.2,
         x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
         y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
         vx: this.predVx,
@@ -1836,6 +2108,11 @@ export class UnifiedFieldEngine {
         mode: this.params.beaconMode,
         targetBx: this.beaconTargetBx,
         targetBy: this.beaconTargetBy,
+        predBx: this.predBx,
+        predBy: this.predBy,
+        predSigma2: this.predSigma2,
+        predHostility: this.predHostility,
+        predConverted: this.predHostility < 0.28 && this.params.predatorSusceptibility > 0.2,
         x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
         y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
         vx: this.predVx,

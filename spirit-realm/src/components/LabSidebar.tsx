@@ -312,6 +312,48 @@ export function LabSidebar({
               Free Space
             </button>
           </div>
+          <div className="sr-micro-slider-pair">
+            <label
+              className="sr-micro-slider"
+              title="How strongly the group's Active Inference pull converts an external Predator's belief and pacifies it"
+            >
+              <span className="sr-micro-slider-head">
+                <span>Pred. Suscept.</span>
+                <strong>{Math.round(params.predatorSusceptibility * 100)}%</strong>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={params.predatorSusceptibility}
+                onChange={(e) => {
+                  onSelectPreset(null);
+                  onChangeParams({ predatorSusceptibility: parseFloat(e.target.value) });
+                }}
+              />
+            </label>
+            <label
+              className="sr-micro-slider"
+              title="How strongly a shunned POMO dissenter radicalizes into an endogenous Apostate counter-predator"
+            >
+              <span className="sr-micro-slider-head">
+                <span>Apostate Drive</span>
+                <strong>{Math.round(params.apostateDrive * 100)}%</strong>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={params.apostateDrive}
+                onChange={(e) => {
+                  onSelectPreset(null);
+                  onChangeParams({ apostateDrive: parseFloat(e.target.value) });
+                }}
+              />
+            </label>
+          </div>
         </div>
       </div>
 

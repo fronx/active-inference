@@ -299,4 +299,69 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     const cultIntegrity = cult.agents.reduce((s, a) => s + a.integrity, 0);
     expect(flockIntegrity).toBeGreaterThan(cultIntegrity);
   });
+
+  it("Predator Susceptibility (Tamed / Converted Aggressor): high susceptibility lets a confident group pull the Predator's belief into alignment and pacify it", () => {
+    const basePyramid: FieldParams = {
+      ...DEFAULT_FIELD_PARAMS,
+      certaintyFeedback: 0.92,
+      bmsSelectivity: 0.34,
+      binaryPrior: 0,
+      conformityCost: 0.80,
+      realityExposure: 0.78,
+      beaconActive: false,
+    };
+
+    // 1. Immune Predator (susceptibility = 0%): stays hostile = 1.0
+    const immune = new UnifiedFieldEngine({ ...basePyramid, predatorSusceptibility: 0 }, 42);
+    runSec(immune, 5.0);
+    immune.triggerEvent("predator_raid");
+    runSec(immune, 5.5);
+    expect(immune.liveView().beacon.predHostility).toBeGreaterThan(0.95);
+    expect(immune.liveView().beacon.predConverted).toBe(false);
+
+    // 2. Susceptible Predator (susceptibility = 90%): group pulls predBx/predBy into alignment & converts it!
+    const susceptible = new UnifiedFieldEngine({ ...basePyramid, predatorSusceptibility: 0.90 }, 42);
+    runSec(susceptible, 5.0);
+    susceptible.triggerEvent("predator_raid");
+    runSec(susceptible, 7.0);
+    const b = susceptible.liveView().beacon;
+    const apex = susceptible.agents[susceptible.metrics.apexId];
+    const dot =
+      (b.predBx * apex.bx + b.predBy * apex.by) /
+      (Math.hypot(b.predBx, b.predBy) * Math.hypot(apex.bx, apex.by) + 1e-4);
+    expect(dot).toBeGreaterThan(0.55);
+    expect(b.predHostility).toBeLessThan(0.28);
+    expect(b.predConverted).toBe(true);
+  });
+
+  it("Endogenous Predator (PIMO -> POMO -> Apostate): high intolerance + Apostate Drive radicalizes a shunned dissenter into a hunting Apostate", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.90,
+        bmsSelectivity: 0.36,
+        binaryPrior: 0,
+        conformityCost: 0.84,
+        realityExposure: 0.76,
+        apostateDrive: 0.92,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 5.5);
+
+    // 1. Reality Leak creates PIMO on an outer leaf
+    const { focalId } = eng.triggerEvent("edge_leak");
+    expect(focalId).not.toBeNull();
+    runSec(eng, 2.5);
+    expect(eng.agents[focalId!].maskGap).toBeGreaterThan(0.14);
+
+    // 2. Tighten intolerance (shunning threshold) -> PIMO gets severed into POMO -> radicalizes into an Apostate Predator!
+    eng.setParams({ bmsSelectivity: 0.82, conformityCost: 0.52 });
+    runSec(eng, 6.5);
+    expect(eng.metrics.apostateCount).toBeGreaterThanOrEqual(1);
+    const apostate = eng.agents.find((a) => a.stage === "apostate");
+    expect(apostate).toBeDefined();
+    expect(apostate!.hostility).toBeGreaterThan(0.42);
+  });
 });

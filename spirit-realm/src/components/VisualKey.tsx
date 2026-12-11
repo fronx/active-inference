@@ -61,8 +61,10 @@ export function VisualKey({ open, onClose }: Props) {
         <li>
           <span className="dot rose" />
           <span>
-            <strong>Red-Orange falcon</strong> = Autonomous Hunting Predator (real casualties vs
-            evasion stakes).
+            <strong>Predator / Apostate</strong> = Fiery red-orange falcon or node aura. With{" "}
+            <em>Susceptibility</em> &gt; 0, the group pulls a Predator’s hue into alignment and
+            converts it (mint border). With <em>Apostate Drive</em> &gt; 0, a shunned{" "}
+            <strong>PIMO → POMO</strong> turns back into an endogenous counter-predator.
           </span>
         </li>
         <li>

@@ -22,7 +22,7 @@ interface Props {
   showErrors: boolean;
   projection: ViewProjection;
   hasRightPanel: boolean;
-  hasWideLeftPanel?: boolean;
+  leftPanelInsetPx?: number;
   onSelect: (id: number | null, toggle?: boolean) => void;
   onSelectMany?: (ids: number[], additive?: boolean) => void;
   onSelectEntity?: (entity: FieldEntitySelection | null) => void;
@@ -66,10 +66,10 @@ function getViewport(
   w: number,
   h: number,
   hasRightPanel: boolean,
-  hasWideLeftPanel: boolean,
+  leftPanelInsetPx: number,
   cam: CameraState,
 ): Viewport {
-  const padLeft = w > 960 ? (hasWideLeftPanel ? 372 : 344) : 24;
+  const padLeft = w > 960 ? leftPanelInsetPx : 24;
   const padRight = hasRightPanel && w > 1060 ? 316 : 36;
   const padTop = 94;
   const padBottom = 94;
@@ -345,7 +345,7 @@ export function FieldCanvas({
   showErrors,
   projection,
   hasRightPanel,
-  hasWideLeftPanel = false,
+  leftPanelInsetPx = 372,
   onSelect,
   onSelectMany,
   onSelectEntity,
@@ -409,7 +409,7 @@ export function FieldCanvas({
     showErrors,
     projection,
     hasRightPanel,
-    hasWideLeftPanel,
+    leftPanelInsetPx,
   });
   const bgCacheRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
   const membranesRef = useRef<{
@@ -452,7 +452,7 @@ export function FieldCanvas({
     showErrors,
     projection,
     hasRightPanel,
-    hasWideLeftPanel,
+    leftPanelInsetPx,
   };
 
   useEffect(() => {
@@ -484,7 +484,7 @@ export function FieldCanvas({
       showErrors: errorsOn,
       projection: curProj,
       hasRightPanel: hasRight,
-      hasWideLeftPanel: wideLeft,
+      leftPanelInsetPx: leftInset,
     } = uiRef.current;
     const selSet = new Set(selIds);
     const hasSel = selSet.size > 0;
@@ -499,11 +499,11 @@ export function FieldCanvas({
       canvas.height = targetH;
     }
 
-    const vp = getViewport(cw, ch, hasRight, wideLeft, camRef.current);
+    const vp = getViewport(cw, ch, hasRight, leftInset, camRef.current);
     vpRef.current = vp;
 
     // 1. Cached Deep-Indigo Bioluminescent Soup Backdrop + Delicate Dark-Field Grid (zero per-frame recompute!)
-    const bgKey = `${cw}x${ch}@${dpr}:${hasRight ? 1 : 0}:${wideLeft ? 1 : 0}:soup1`;
+    const bgKey = `${cw}x${ch}@${dpr}:${hasRight ? 1 : 0}:${leftInset}:soup1`;
     if (!bgCacheRef.current || bgCacheRef.current.key !== bgKey) {
       const off = bgCacheRef.current?.canvas ?? document.createElement("canvas");
       off.width = targetW;
@@ -2272,7 +2272,7 @@ export function FieldCanvas({
     showErrors,
     projection,
     hasRightPanel,
-    hasWideLeftPanel,
+    leftPanelInsetPx,
   ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -2577,7 +2577,7 @@ export function FieldCanvas({
     }
   };
 
-  const leftPadPx = hasWideLeftPanel ? 372 : 344;
+  const leftPadPx = leftPanelInsetPx;
 
   return (
     <>

@@ -824,9 +824,11 @@ export default function App() {
     selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : null;
   const handleSelectStepIdx = useCallback((idx: number) => {
     setStepIdx(idx);
-    if (idx > 0) lastMathStepRef.current = idx;
+    if (idx > 0) lastMathStepRef.current = Math.min(6, idx);
   }, []);
-  const canvasCenterOffsetPx = Math.round((372 - 314) / 2);
+  const isMathTour = stepIdx > 0;
+  const leftPanelInsetPx = isMathTour ? 528 : 372;
+  const canvasCenterOffsetPx = Math.round((leftPanelInsetPx - 314) / 2);
 
   return (
     <div className="sr-app">
@@ -840,7 +842,7 @@ export default function App() {
         showErrors={rightDock.errors}
         projection={projection}
         hasRightPanel={true}
-        hasWideLeftPanel={true}
+        leftPanelInsetPx={leftPanelInsetPx}
         onSelect={handleSelectAgent}
         onSelectMany={handleSelectMany}
         onSelectEntity={handleSelectEntity}
@@ -906,9 +908,9 @@ export default function App() {
               type="button"
               className={stepIdx > 0 ? "active" : ""}
               onClick={() => handleSelectStepIdx(lastMathStepRef.current)}
-              title="Build the Active Inference equations one ingredient at a time (Steps 02–10)"
+              title="6-chapter Active Inference Toolkit Tour: dials first, loop under the hood, math on demand"
             >
-              Math Tour
+              Toolkit Tour
             </button>
           </nav>
 
@@ -1081,7 +1083,7 @@ export default function App() {
         snapshot={snapshot}
         params={params}
         centerOffsetPx={canvasCenterOffsetPx}
-        hasWideLeftPanel={true}
+        leftPanelInsetPx={leftPanelInsetPx}
         onClearSelection={() => {
           setSelectedIds([]);
           setSelectedEntity(null);

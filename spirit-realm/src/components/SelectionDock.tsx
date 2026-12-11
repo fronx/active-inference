@@ -20,7 +20,7 @@ interface Props {
   snapshot: FieldSnapshot;
   params: FieldParams;
   centerOffsetPx: number;
-  hasWideLeftPanel: boolean;
+  leftPanelInsetPx?: number;
   onClearSelection: () => void;
   onSelectIds: (ids: number[]) => void;
   onSetOverrides: (ids: number[], patch: AgentOverridePatch) => void;
@@ -186,7 +186,7 @@ export function SelectionDock({
   snapshot,
   params,
   centerOffsetPx,
-  hasWideLeftPanel,
+  leftPanelInsetPx = 372,
   onClearSelection,
   onSelectIds,
   onSetOverrides,
@@ -200,7 +200,7 @@ export function SelectionDock({
   onRemoveInfluence,
   onClearInfluences,
 }: Props) {
-  const sideTotal = (hasWideLeftPanel ? 372 : 344) + 314 + 24;
+  const sideTotal = leftPanelInsetPx + 314 + 24;
   const dockStyle = {
     left: `calc(50% + ${centerOffsetPx}px)`,
     width: `min(716px, max(440px, calc(100vw - ${sideTotal}px)))`,

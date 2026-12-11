@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import {
   beliefVecColor,
   clamp,
@@ -31,6 +32,16 @@ function peerMeanVec(
   };
 }
 
+function clientToSvgX(e: React.PointerEvent<SVGSVGElement>, viewW: number): number {
+  const rect = e.currentTarget.getBoundingClientRect();
+  return ((e.clientX - rect.left) / Math.max(1, rect.width)) * viewW;
+}
+
+function clientToSvgY(e: React.PointerEvent<SVGSVGElement>, viewH: number): number {
+  const rect = e.currentTarget.getBoundingClientRect();
+  return ((e.clientY - rect.top) / Math.max(1, rect.height)) * viewH;
+}
+
 /**
  * Live 2D Belief Space Compass: plots all 24 minds at their actual (bx, by) coordinates in R^2!
  * Shows visually how 360° Millipus pluralism collapses onto a 1D binary axis when Binary Worldview rises!
@@ -61,7 +72,6 @@ export function BeliefCompass2DSvg({
         </span>
       </div>
       <svg viewBox={`0 0 292 ${size}`} className="sr-svg-plot">
-        {/* Unit circle + crosshairs */}
         <circle
           cx={cx}
           cy={cy}
@@ -73,7 +83,6 @@ export function BeliefCompass2DSvg({
         <line x1={cx - rad - 6} y1={cy} x2={cx + rad + 6} y2={cy} stroke="rgba(148,163,184,0.16)" />
         <line x1={cx} y1={cy - rad - 4} x2={cx} y2={cy + rad + 4} stroke="rgba(148,163,184,0.16)" />
 
-        {/* Explicit Binary Worldview axis highlight when binaryPrior > 0 */}
         {bin > 0.05 && (
           <line
             x1={cx - rad * 1.05}
@@ -85,7 +94,6 @@ export function BeliefCompass2DSvg({
           />
         )}
 
-        {/* All 24 live minds plotted in 2D semantic belief space */}
         {snapshot.agents.map((a) => {
           if (!a.alive) return null;
           const x = toX(a.bx);
@@ -131,21 +139,27 @@ export function BeliefCompass2DSvg({
 }
 
 /**
- * Live 1D Slice of Free-Energy Bowl F(b) along the active tension axis between World Evidence and Local Peers.
+ * Live 1D Slice of Free-Energy Bowl F(b).
+ * When interactive=true: drag the ball up either wall to see the live gradient arrow −∂F/∂b,
+ * then release to watch it physically roll downhill back into the minimum b*!
  */
 export function FreeEnergyBowlSvg({
   agent,
   snapshot,
   W,
   mode,
+  interactive = false,
+  onProbe,
 }: {
   agent: FieldAgent;
   snapshot: FieldSnapshot;
   W: Float64Array;
   mode: "single" | "competing";
+  interactive?: boolean;
+  onProbe?: () => void;
 }) {
   const w = 292;
-  const h = 88;
+  const h = 92;
   const padX = 16;
   const baseY = h - 14;
   const topY = 14;
@@ -153,7 +167,6 @@ export function FreeEnergyBowlSvg({
   const plotH = baseY - topY;
 
   const { mx, my, totalW } = peerMeanVec(agent, snapshot, W);
-  // Project 2D beliefs onto the unit axis from World Target -> Peer Mean (or x-axis if aligned)
   let ax = mx - agent.targetBx;
   let ay = my - agent.targetBy;
   const aLen = Math.hypot(ax, ay);
@@ -176,6 +189,40 @@ export function FreeEnergyBowlSvg({
   const evalWorld = (b: number) => 0.5 * piWorld * (b - yWorld) * (b - yWorld);
   const evalPeers = (b: number) => 0.5 * piPeers * (b - yPeers) * (b - yPeers);
   const evalTotal = (b: number) => evalWorld(b) + evalPeers(b);
+  const gradTotal = (b: number) => piWorld * (b - yWorld) + piPeers * (b - yPeers);
+
+  const bStar =
+    piWorld + piPeers > 1e-4 ? (piWorld * yWorld + piPeers * yPeers) / (piWorld + piPeers) : 0;
+  const fMin = evalTotal(bStar);
+
+  // Interactive probe state: drag up wall -> release -> rolls down along -dF/db!
+  const [probeB, setProbeB] = useState<number | null>(null);
+  const draggingRef = useRef(false);
+  const paramsRef = useRef({ piWorld, piPeers, yWorld, yPeers, bStar });
+  paramsRef.current = { piWorld, piPeers, yWorld, yPeers, bStar };
+
+  useEffect(() => {
+    if (probeB === null || draggingRef.current) return;
+    let raf = 0;
+    let cur = probeB;
+    let last = performance.now();
+    const tick = (now: number) => {
+      if (draggingRef.current) return;
+      const dt = Math.min(0.04, (now - last) / 1000);
+      last = now;
+      const { piWorld: pw, piPeers: pp, yWorld: yw, yPeers: yp, bStar: bs } = paramsRef.current;
+      const dF = pw * (cur - yw) + pp * (cur - yp);
+      cur = clamp(cur - dt * 1.45 * dF, -1.08, 1.08);
+      if (Math.abs(cur - bs) < 0.015) {
+        setProbeB(null);
+        return;
+      }
+      setProbeB(cur);
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [probeB]);
 
   const samples = 44;
   const valsTotal: number[] = [];
@@ -194,6 +241,7 @@ export function FreeEnergyBowlSvg({
   }
   const yCap = Math.min(maxVal, 7.5);
   const toX = (b: number) => padX + ((clamp(b, -1.1, 1.1) + 1.1) / 2.2) * plotW;
+  const fromX = (sx: number) => clamp(((sx - padX) / plotW) * 2.2 - 1.1, -1.08, 1.08);
   const toY = (v: number) => baseY - (Math.min(v, yCap) / yCap) * plotH;
 
   const poly = (arr: number[]) =>
@@ -204,23 +252,53 @@ export function FreeEnergyBowlSvg({
       })
       .join(" ");
 
-  const bStar =
-    piWorld + piPeers > 1e-4 ? (piWorld * yWorld + piPeers * yPeers) / (piWorld + piPeers) : 0;
-  const fMin = evalTotal(bStar);
+  const activeB = probeB !== null ? probeB : bProj;
+  const activeF = evalTotal(activeB);
+  const forceVal = -gradTotal(activeB);
+  const ballX = toX(activeB);
+  const ballY = toY(activeF);
+  const arrowDx = clamp(forceVal * 15, -62, 62);
+
+  const handleDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive) return;
+    draggingRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setProbeB(fromX(clientToSvgX(e, w)));
+    onProbe?.();
+  };
+
+  const handleMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive || !draggingRef.current) return;
+    setProbeB(fromX(clientToSvgX(e, w)));
+  };
+
+  const handleUp = () => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    // Trigger downhill roll effect by re-setting current probeB
+    setProbeB((cur) => (cur !== null ? cur + 1e-6 : null));
+  };
 
   return (
-    <div className="sr-diagram-card">
+    <div className={`sr-diagram-card${interactive ? " interactive" : ""}`}>
       <div className="sr-diagram-head">
         <span>
           {mode === "single"
-            ? `Free-Energy Bowl F(b) · Mind #${agent.id}`
-            : `Competing Bowls · Mind #${agent.id}`}
+            ? `Free-Energy Bowl F(b) · #${agent.id}`
+            : `Competing Bowls · #${agent.id}`}
         </span>
-        <span className="sr-mono" style={{ color: "#7dd3fc" }}>
-          F = {evalTotal(bProj).toFixed(2)}
+        <span className="sr-mono" style={{ color: probeB !== null ? "#fde68a" : "#7dd3fc" }}>
+          {probeB !== null ? `−∂F/∂b ${forceVal >= 0 ? "+" : ""}${forceVal.toFixed(1)}` : `F = ${activeF.toFixed(2)}`}
         </span>
       </div>
-      <svg viewBox={`0 0 ${w} ${h}`} className="sr-svg-plot">
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className={`sr-svg-plot${interactive ? " draggable" : ""}`}
+        onPointerDown={handleDown}
+        onPointerMove={handleMove}
+        onPointerUp={handleUp}
+        onPointerCancel={handleUp}
+      >
         <line x1={padX} y1={baseY} x2={w - padX} y2={baseY} stroke="rgba(148,163,184,0.22)" />
         {mode === "competing" && (
           <>
@@ -237,7 +315,7 @@ export function FreeEnergyBowlSvg({
                   strokeDasharray="2 2"
                 />
                 <text x={w - padX - 2} y={toY(fMin) - 3} textAnchor="end" fontSize="8.5" fill="#d8b4fe">
-                  strain floor F_min = {fMin.toFixed(2)}
+                  floor F_min = {fMin.toFixed(2)}
                 </text>
               </>
             )}
@@ -254,20 +332,43 @@ export function FreeEnergyBowlSvg({
         <circle cx={toX(yWorld)} cy={baseY} r="3" fill="#f8fafc" />
         {mode === "competing" && <circle cx={toX(yPeers)} cy={baseY} r="3" fill="#fb7185" />}
 
+        {/* Live downhill gradient force arrow −∂F/∂b */}
+        {Math.abs(arrowDx) > 4 && (
+          <>
+            <line
+              x1={ballX}
+              y1={ballY}
+              x2={ballX + arrowDx}
+              y2={ballY}
+              stroke="#fbbf24"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+            />
+            <polygon
+              points={
+                arrowDx > 0
+                  ? `${ballX + arrowDx + 3},${ballY} ${ballX + arrowDx - 3},${ballY - 3} ${ballX + arrowDx - 3},${ballY + 3}`
+                  : `${ballX + arrowDx - 3},${ballY} ${ballX + arrowDx + 3},${ballY - 3} ${ballX + arrowDx + 3},${ballY + 3}`
+              }
+              fill="#fbbf24"
+            />
+          </>
+        )}
+
         <circle
-          cx={toX(bProj)}
-          cy={toY(evalTotal(bProj))}
-          r="5"
-          fill={beliefVecColor(agent.bx, agent.by, 1)}
+          cx={ballX}
+          cy={ballY}
+          r={probeB !== null ? "5.8" : "5"}
+          fill={probeB !== null ? "#fbbf24" : beliefVecColor(agent.bx, agent.by, 1)}
           stroke="#ffffff"
           strokeWidth="1.6"
         />
 
         <text x={padX} y={h - 2} fontSize="8.5" fill="#cbd5e1">
-          world evidence
+          {interactive ? "↔ drag ball up wall & release" : "world evidence"}
         </text>
         <text x={w - padX} y={h - 2} textAnchor="end" fontSize="8.5" fill="#fda4af">
-          peer consensus
+          {mode === "competing" ? "peer consensus" : `b* = ${bStar.toFixed(2)}`}
         </text>
       </svg>
     </div>
@@ -276,18 +377,23 @@ export function FreeEnergyBowlSvg({
 
 /**
  * Live Perception (b_i) vs Active Public Speech / Mask (s_i) split gauge.
+ * When interactive=true: drag either b (top track) or s (bottom track) directly to feel PIMO tension!
  */
 export function PerceptionVsActionSvg({
   agent,
   snapshot,
   W,
+  interactive = false,
+  onProbe,
 }: {
   agent: FieldAgent;
   snapshot: FieldSnapshot;
   W: Float64Array;
+  interactive?: boolean;
+  onProbe?: () => void;
 }) {
   const w = 292;
-  const h = 76;
+  const h = 80;
   const padX = 20;
   const plotW = w - padX * 2;
   const { mx, my } = peerMeanVec(agent, snapshot, W);
@@ -301,67 +407,112 @@ export function PerceptionVsActionSvg({
     ax = 1;
     ay = 0;
   }
-  const toX = (vx: number, vy: number) =>
-    padX + ((clamp(vx * ax + vy * ay, -1, 1) + 1) / 2) * plotW;
+  const toNorm = (vx: number, vy: number) => clamp(vx * ax + vy * ay, -1, 1);
+  const normToX = (u: number) => padX + ((clamp(u, -1, 1) + 1) / 2) * plotW;
+  const xToNorm = (sx: number) => clamp(((sx - padX) / plotW) * 2 - 1, -1, 1);
 
-  const bx = toX(agent.bx, agent.by);
-  const sx = toX(agent.sx, agent.sy);
-  const rx = toX(agent.targetBx, agent.targetBy);
-  const px = toX(mx, my);
-  const isPimo = agent.maskGap > 0.18;
+  const liveB = toNorm(agent.bx, agent.by);
+  const liveS = toNorm(agent.sx, agent.sy);
+  const rNorm = toNorm(agent.targetBx, agent.targetBy);
+  const pNorm = toNorm(mx, my);
+
+  const [probe, setProbe] = useState<{ track: "b" | "s"; val: number } | null>(null);
+  const draggingRef = useRef(false);
+
+  const activeB = probe?.track === "b" ? probe.val : liveB;
+  const activeS = probe?.track === "s" ? probe.val : liveS;
+  const bx = normToX(activeB);
+  const sx = normToX(activeS);
+  const rx = normToX(rNorm);
+  const px = normToX(pNorm);
+  const splitGap = Math.abs(activeS - activeB) * 0.5;
+  const isPimo = splitGap > 0.18;
+
+  const handleDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive) return;
+    draggingRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const sy = clientToSvgY(e, h);
+    const track: "b" | "s" = sy < h * 0.5 ? "b" : "s";
+    setProbe({ track, val: xToNorm(clientToSvgX(e, w)) });
+    onProbe?.();
+  };
+
+  const handleMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive || !draggingRef.current) return;
+    setProbe((cur) => (cur ? { ...cur, val: xToNorm(clientToSvgX(e, w)) } : null));
+  };
+
+  const handleUp = () => {
+    draggingRef.current = false;
+    setProbe(null);
+  };
+
+  const authCost = 0.5 * 1.55 * (activeS - activeB) ** 2;
+  const socCost = 0.5 * 5.2 * (activeS - pNorm) ** 2;
 
   return (
-    <div className="sr-diagram-card">
+    <div className={`sr-diagram-card${interactive ? " interactive" : ""}`}>
       <div className="sr-diagram-head">
-        <span>Perception (b) vs Action / Mask (s) · #{agent.id}</span>
+        <span>Perception (b) vs Mask (s) · #{agent.id}</span>
         <span className="sr-mono" style={{ color: isPimo ? "#d8b4fe" : "#94a3b8" }}>
-          split {Math.round(agent.maskGap * 100)}%
+          {probe
+            ? `auth ${authCost.toFixed(2)} · soc ${socCost.toFixed(2)}`
+            : `split ${Math.round(splitGap * 100)}%`}
         </span>
       </div>
-      <svg viewBox={`0 0 ${w} ${h}`} className="sr-svg-plot">
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className={`sr-svg-plot${interactive ? " draggable" : ""}`}
+        onPointerDown={handleDown}
+        onPointerMove={handleMove}
+        onPointerUp={handleUp}
+        onPointerCancel={handleUp}
+      >
         <text x={padX} y={13} fontSize="8.5" fill="#94a3b8">
-          INNER BELIEF b
+          INNER BELIEF b {interactive ? "(↔ drag)" : ""}
         </text>
-        <line x1={padX} y1={24} x2={w - padX} y2={24} stroke="rgba(148,163,184,0.22)" strokeWidth="2" />
-        <circle cx={rx} cy={24} r="3" fill="#f8fafc" opacity="0.85" />
+        <line x1={padX} y1={25} x2={w - padX} y2={25} stroke="rgba(148,163,184,0.22)" strokeWidth="2" />
+        <circle cx={rx} cy={25} r="3" fill="#f8fafc" opacity="0.85" />
 
-        <text x={padX} y={69} fontSize="8.5" fill="#94a3b8">
-          PUBLIC SPEECH s
+        <text x={padX} y={73} fontSize="8.5" fill="#94a3b8">
+          PUBLIC MASK s {interactive ? "(↔ drag)" : ""}
         </text>
-        <line x1={padX} y1={52} x2={w - padX} y2={52} stroke="rgba(148,163,184,0.22)" strokeWidth="2" />
-        <circle cx={px} cy={52} r="3" fill="#fb7185" opacity="0.85" />
+        <line x1={padX} y1={54} x2={w - padX} y2={54} stroke="rgba(148,163,184,0.22)" strokeWidth="2" />
+        <circle cx={px} cy={54} r="3" fill="#fb7185" opacity="0.85" />
 
         <line
           x1={bx}
-          y1={24}
+          y1={25}
           x2={sx}
-          y2={52}
+          y2={54}
           stroke={isPimo ? "#c084fc" : "rgba(148,163,184,0.45)"}
-          strokeWidth={isPimo ? "2.4" : "1.2"}
+          strokeWidth={isPimo ? "2.6" : "1.2"}
+          strokeDasharray={isPimo ? "3 2" : undefined}
         />
 
         <circle
           cx={bx}
-          cy={24}
-          r="5.5"
+          cy={25}
+          r={probe?.track === "b" ? "6.2" : "5.5"}
           fill={beliefVecColor(agent.bx, agent.by, 1)}
           stroke="#ffffff"
           strokeWidth="1.5"
         />
         <circle
           cx={sx}
-          cy={52}
-          r="5.5"
+          cy={54}
+          r={probe?.track === "s" ? "6.2" : "5.5"}
           fill="#0f172a"
-          stroke={beliefVecColor(agent.sx, agent.sy, 1)}
+          stroke={probe?.track === "s" ? "#d8b4fe" : beliefVecColor(agent.sx, agent.sy, 1)}
           strokeWidth="3.2"
         />
 
         <text x={w - padX} y={13} textAnchor="end" fontSize="8.5" fill="#e2e8f0">
-          ● world
+          ● world y
         </text>
-        <text x={w - padX} y={69} textAnchor="end" fontSize="8.5" fill="#fda4af">
-          ● mentors
+        <text x={w - padX} y={73} textAnchor="end" fontSize="8.5" fill="#fda4af">
+          ● mentors s̄
         </text>
       </svg>
     </div>
@@ -369,21 +520,26 @@ export function PerceptionVsActionSvg({
 }
 
 /**
- * Live BMS Sigmoid Cliff W_ij(||s_i - s_j||) with focal agent's real peers plotted on the curve!
+ * Live BMS Sigmoid Cliff W_ij(||b_i - s_j||) matching exact predictive-coding engine math.
+ * When interactive=true: drag a test peer horizontally along ||b_i - s_j|| to feel the trust cliff drop!
  */
 export function BmsSigmoidCliffSvg({
   agent,
   snapshot,
   params,
   W,
+  interactive = false,
+  onProbe,
 }: {
   agent: FieldAgent;
   snapshot: FieldSnapshot;
   params: FieldParams;
   W: Float64Array;
+  interactive?: boolean;
+  onProbe?: (wVal: number) => void;
 }) {
   const w = 292;
-  const h = 86;
+  const h = 90;
   const padL = 26;
   const padR = 14;
   const topY = 14;
@@ -392,17 +548,20 @@ export function BmsSigmoidCliffSvg({
   const plotH = baseY - topY;
 
   const sel = clamp(params.bmsSelectivity, 0, 1);
-  const piBms = 0.55 + 36.0 * sel * sel * sel;
+  const piBms = 0.45 + 48.0 * sel * sel * sel * sel;
   const cPrior = 1.28 - 0.96 * sel;
   const toX = (diff: number) => padL + (clamp(diff, 0, 2.0) / 2.0) * plotW;
+  const fromX = (sx: number) => clamp(((sx - padL) / plotW) * 2.0, 0, 2.0);
   const toY = (weight: number) => baseY - clamp(weight, 0, 1) * plotH;
+  const evalW = (d: number) => 1 / (1 + Math.exp(-clamp(cPrior - 0.5 * piBms * d * d, -5, 5)));
+
+  const [probeD, setProbeD] = useState<number | null>(null);
+  const draggingRef = useRef(false);
 
   const pts: string[] = [];
   for (let k = 0; k <= 40; k++) {
     const d = (2.0 * k) / 40;
-    const ell = clamp(cPrior - 0.5 * piBms * d * d, -5, 5);
-    const sig = 1 / (1 + Math.exp(-ell));
-    pts.push(`${k === 0 ? "M" : "L"}${toX(d).toFixed(1)},${toY(sig).toFixed(1)}`);
+    pts.push(`${k === 0 ? "M" : "L"}${toX(d).toFixed(1)},${toY(evalW(d)).toFixed(1)}`);
   }
 
   const N = snapshot.agents.length;
@@ -411,21 +570,57 @@ export function BmsSigmoidCliffSvg({
     if (j === agent.id || !snapshot.agents[j].alive) continue;
     const other = snapshot.agents[j];
     const wij = W[agent.id * N + j];
-    const diff = Math.hypot(agent.sx - other.sx, agent.sy - other.sy);
+    const diff = Math.hypot(agent.bx - other.sx, agent.by - other.sy);
     if (wij > 0.05 || diff > 0.7) {
       peers.push({ id: j, diff, wij, bx: other.bx, by: other.by });
     }
   }
 
+  const handleDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive) return;
+    draggingRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const d = fromX(clientToSvgX(e, w));
+    setProbeD(d);
+    onProbe?.(evalW(d));
+  };
+
+  const handleMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive || !draggingRef.current) return;
+    const d = fromX(clientToSvgX(e, w));
+    setProbeD(d);
+    onProbe?.(evalW(d));
+  };
+
+  const handleUp = () => {
+    draggingRef.current = false;
+  };
+
+  const probeW = probeD !== null ? evalW(probeD) : null;
+
   return (
-    <div className="sr-diagram-card">
+    <div className={`sr-diagram-card${interactive ? " interactive" : ""}`}>
       <div className="sr-diagram-head">
-        <span>Live Trust Cliff Wᵢⱼ(‖Δs‖) · Mind #{agent.id}</span>
-        <span className="sr-mono" style={{ color: "#fbbf24" }}>
-          Π_bms = {piBms.toFixed(1)}
+        <span>Trust Cliff Wᵢⱼ(‖bᵢ−sⱼ‖) · #{agent.id}</span>
+        <span
+          className="sr-mono"
+          style={{
+            color: probeW !== null ? (probeW < 0.25 ? "#fda4af" : "#6ee7b7") : "#fbbf24",
+          }}
+        >
+          {probeD !== null && probeW !== null
+            ? `Δ=${probeD.toFixed(2)} → W=${probeW.toFixed(2)}`
+            : `Π_bms = ${piBms.toFixed(1)}`}
         </span>
       </div>
-      <svg viewBox={`0 0 ${w} ${h}`} className="sr-svg-plot">
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className={`sr-svg-plot${interactive ? " draggable" : ""}`}
+        onPointerDown={handleDown}
+        onPointerMove={handleMove}
+        onPointerUp={handleUp}
+        onPointerCancel={handleUp}
+      >
         <line x1={padL} y1={baseY} x2={w - padR} y2={baseY} stroke="rgba(148,163,184,0.22)" />
         <line x1={padL} y1={topY} x2={padL} y2={baseY} stroke="rgba(148,163,184,0.22)" />
         <line
@@ -442,12 +637,32 @@ export function BmsSigmoidCliffSvg({
             key={p.id}
             cx={toX(p.diff)}
             cy={toY(p.wij)}
-            r="3.2"
-            fill={beliefVecColor(p.bx, p.by, 0.95)}
+            r="3.0"
+            fill={beliefVecColor(p.bx, p.by, 0.92)}
             stroke="#0b1120"
             strokeWidth="0.9"
           />
         ))}
+        {probeD !== null && probeW !== null && (
+          <>
+            <line
+              x1={toX(probeD)}
+              y1={topY}
+              x2={toX(probeD)}
+              y2={baseY}
+              stroke="rgba(251,191,36,0.45)"
+              strokeDasharray="2 2"
+            />
+            <circle
+              cx={toX(probeD)}
+              cy={toY(probeW)}
+              r="5.2"
+              fill={probeW < 0.25 ? "#fb7185" : "#34d399"}
+              stroke="#ffffff"
+              strokeWidth="1.6"
+            />
+          </>
+        )}
         <text x={padL - 4} y={topY + 3} textAnchor="end" fontSize="8" fill="#94a3b8">
           1.0
         </text>
@@ -455,10 +670,10 @@ export function BmsSigmoidCliffSvg({
           0.0
         </text>
         <text x={padL} y={h - 3} fontSize="8.5" fill="#6ee7b7">
-          agree (‖Δs‖=0)
+          {interactive ? "↔ drag along curve" : "agree (0)"}
         </text>
         <text x={w - padR} y={h - 3} textAnchor="end" fontSize="8.5" fill="#fda4af">
-          disagree (‖Δs‖=2)
+          disagree (‖Δ‖=2)
         </text>
       </svg>
     </div>
@@ -467,16 +682,21 @@ export function BmsSigmoidCliffSvg({
 
 /**
  * Live Gaussian Precision Bell Curves (Sharp Sheltered Apex vs Wide Exposed Leaf).
+ * When interactive=true: drag horizontally to sharpen/widen a test bell σ²_test and watch α·ln(σ²/σ²) flip sign!
  */
 export function PrecisionBellsSvg({
   snapshot,
   params,
+  interactive = false,
+  onProbe,
 }: {
   snapshot: FieldSnapshot;
   params: FieldParams;
+  interactive?: boolean;
+  onProbe?: () => void;
 }) {
   const w = 292;
-  const h = 86;
+  const h = 90;
   const padX = 16;
   const baseY = h - 16;
   const topY = 14;
@@ -491,9 +711,13 @@ export function PrecisionBellsSvg({
       : sorted[0] ?? snapshot.agents[0];
   const leafMind = sorted[sorted.length - 1] ?? snapshot.agents[0];
 
+  const [probeSig2, setProbeSig2] = useState<number | null>(null);
+  const draggingRef = useRef(false);
+
+  const effLeafSig2 = probeSig2 ?? leafMind.sigma2;
   const sigA = Math.sqrt(Math.max(0.012, topMind.sigma2));
-  const sigB = Math.sqrt(Math.max(0.012, leafMind.sigma2));
-  const logRatio = Math.log(leafMind.sigma2 / topMind.sigma2);
+  const sigB = Math.sqrt(Math.max(0.012, effLeafSig2));
+  const logRatio = Math.log(effLeafSig2 / topMind.sigma2);
   const bonus = params.certaintyFeedback * 2.1 * logRatio;
 
   const toX = (b: number) => padX + ((clamp(b, -1.35, 1.35) + 1.35) / 2.7) * plotW;
@@ -511,36 +735,69 @@ export function PrecisionBellsSvg({
     return pts.join(" ");
   };
 
+  const xToSig2 = (sx: number) => {
+    const frac = clamp((sx - padX) / plotW, 0, 1);
+    return clamp(0.015 + frac * frac * 0.86, 0.015, 0.88);
+  };
+
+  const handleDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive) return;
+    draggingRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setProbeSig2(xToSig2(clientToSvgX(e, w)));
+    onProbe?.();
+  };
+
+  const handleMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive || !draggingRef.current) return;
+    setProbeSig2(xToSig2(clientToSvgX(e, w)));
+  };
+
+  const handleUp = () => {
+    draggingRef.current = false;
+  };
+
   return (
-    <div className="sr-diagram-card">
+    <div className={`sr-diagram-card${interactive ? " interactive" : ""}`}>
       <div className="sr-diagram-head">
         <span>
-          Precision Bells: #{topMind.id} vs #{leafMind.id}
+          Precision Bells: #{topMind.id} vs {probeSig2 !== null ? "Probe" : `#${leafMind.id}`}
         </span>
-        <span className="sr-mono" style={{ color: "#fcd34d" }}>
-          α·ln(σ²/σ²) = {bonus >= 0 ? "+" : ""}
-          {bonus.toFixed(1)}
+        <span
+          className="sr-mono"
+          style={{ color: bonus >= 0 ? "#fcd34d" : "#67e8f9" }}
+        >
+          Δℓ = {bonus >= 0 ? "+" : ""}
+          {bonus.toFixed(1)} {bonus >= 0.4 ? "(defer ↑)" : bonus <= -0.4 ? "(lead ↓)" : "(flat)"}
         </span>
       </div>
-      <svg viewBox={`0 0 ${w} ${h}`} className="sr-svg-plot">
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className={`sr-svg-plot${interactive ? " draggable" : ""}`}
+        onPointerDown={handleDown}
+        onPointerMove={handleMove}
+        onPointerUp={handleUp}
+        onPointerCancel={handleUp}
+        onDoubleClick={() => setProbeSig2(null)}
+      >
         <line x1={padX} y1={baseY} x2={w - padX} y2={baseY} stroke="rgba(148,163,184,0.22)" />
         <path
-          d={bellPath(leafMind.bx, sigB)}
-          fill="rgba(56,189,248,0.14)"
+          d={bellPath(probeSig2 !== null ? 0.35 : leafMind.bx, sigB)}
+          fill="rgba(56,189,248,0.16)"
           stroke="#38bdf8"
-          strokeWidth="1.6"
+          strokeWidth="1.7"
         />
         <path
-          d={bellPath(topMind.bx, sigA)}
+          d={bellPath(probeSig2 !== null ? -0.35 : topMind.bx, sigA)}
           fill="rgba(251,191,36,0.20)"
           stroke="#fbbf24"
           strokeWidth="2.0"
         />
         <text x={padX} y={h - 3} fontSize="8.5" fill="#fde68a">
-          Sharp #{topMind.id}: σ²={topMind.sigma2.toFixed(2)}
+          Apex σ²={topMind.sigma2.toFixed(2)}
         </text>
         <text x={w - padX} y={h - 3} textAnchor="end" fontSize="8.5" fill="#7dd3fc">
-          Wide #{leafMind.id}: σ²={leafMind.sigma2.toFixed(2)}
+          {interactive ? `↔ drag width σ²=${effLeafSig2.toFixed(2)}` : `Leaf σ²=${effLeafSig2.toFixed(2)}`}
         </text>
       </svg>
     </div>

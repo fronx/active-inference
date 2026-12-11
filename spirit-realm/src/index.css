@@ -1163,7 +1163,18 @@ body,
 }
 
 .sr-essay-body {
-  gap: 10px;
+  gap: 7px;
+}
+
+.sr-essay-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5.5px;
+  padding-top: 1px;
+}
+
+.sr-learn-panel .sr-action-btn {
+  padding: 6.5px 9px;
 }
 
 .sr-essay-head {
@@ -1242,8 +1253,8 @@ body,
 }
 
 .sr-essay-prose {
-  font-size: 11.8px;
-  line-height: 1.5;
+  font-size: 11.4px;
+  line-height: 1.40;
   color: #94a3b8;
 }
 
@@ -1256,6 +1267,166 @@ body,
   font-size: 11px;
   color: #7dd3fc;
   letter-spacing: 0.01em;
+}
+
+/* Interactive Color-Coded Equation Card (Symbols <-> Live Numbers) */
+.sr-live-eq {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(7, 11, 20, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+
+.sr-live-eq-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.sr-live-eq-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64748b;
+}
+
+.sr-live-eq-toggle {
+  display: inline-flex;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.8);
+  padding: 1px;
+}
+
+.sr-live-eq-toggle button {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.sr-live-eq-toggle button.active {
+  background: rgba(56, 189, 248, 0.24);
+  color: #e0f2fe;
+}
+
+.sr-live-eq-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-eq-op {
+  color: #94a3b8;
+  white-space: pre;
+}
+
+.sr-eq-tok {
+  border: none;
+  border-bottom: 1.5px dashed transparent;
+  background: transparent;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 650;
+  padding: 0 2px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.sr-eq-tok:hover,
+.sr-eq-tok.lit {
+  background: rgba(248, 250, 252, 0.10);
+}
+
+.sr-live-eq-note {
+  font-size: 10.5px;
+  line-height: 1.38;
+  color: #cbd5e1;
+  min-height: 15px;
+}
+
+.sr-eq-note-name {
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.sr-eq-note-muted {
+  color: #64748b;
+  font-style: italic;
+}
+
+/* Interactive Draggable Math Diagrams */
+.sr-diagram-card.interactive {
+  border-color: rgba(56, 189, 248, 0.24);
+}
+
+.sr-svg-plot.draggable {
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+/* Live Auto-Checking "Try It" Micro-Challenges */
+.sr-try-goals {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5.5px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.sr-try-goals-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 9.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #94a3b8;
+}
+
+.sr-goal-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 10.5px;
+  line-height: 1.32;
+  color: #cbd5e1;
+  transition: color 0.15s ease;
+}
+
+.sr-goal-row.done {
+  color: #6ee7b7;
+}
+
+.sr-goal-check {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  flex-shrink: 0;
+  line-height: 1.3;
+}
+
+.sr-goal-row.done .sr-goal-check {
+  color: #34d399;
 }
 
 .sr-essay-actions {

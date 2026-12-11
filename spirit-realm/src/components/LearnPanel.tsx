@@ -1,10 +1,13 @@
-import { useState } from "react";
-import type {
-  FieldEventKind,
-  FieldParams,
-  FieldSnapshot,
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  clamp,
+  type FieldAgent,
+  type FieldEventKind,
+  type FieldParams,
+  type FieldSnapshot,
 } from "../engine/fieldEngine";
 import type { ViewProjection } from "./FieldCanvas";
+import { LiveEquationCard, type EqToken } from "./LiveEquation";
 import {
   BeliefCompass2DSvg,
   BmsSigmoidCliffSvg,
@@ -314,6 +317,350 @@ const LESSONS: LessonMeta[] = [
   },
 ];
 
+function computeLiveTokens(
+  lessonId: string,
+  a: FieldAgent,
+  snapshot: FieldSnapshot,
+  params: FieldParams,
+  W: Float64Array,
+): EqToken[] | null {
+  const m = snapshot.metrics;
+  const N = snapshot.agents.length;
+  const piWorld = clamp(a.piExt, 0.25, 6.0);
+  const worldErr = Math.hypot(a.bx - a.targetBx, a.by - a.targetBy);
+
+  if (lessonId === "error") {
+    const fW = 0.5 * piWorld * worldErr * worldErr;
+    return [
+      {
+        sym: "F(b)",
+        val: fW.toFixed(2),
+        color: "#38bdf8",
+        name: "Variational Free Energy",
+        meaning: "Current surprise — perception rolls downhill to shrink F toward 0.",
+      },
+      { sym: " = ½ · " },
+      {
+        sym: "Π",
+        val: piWorld.toFixed(1),
+        color: "#67e8f9",
+        name: "World Precision (1/σ²)",
+        meaning: "Trust weight on external evidence — steepens the bowl so Reality pulls harder.",
+      },
+      { sym: " · " },
+      {
+        sym: "‖b − y‖²",
+        val: `${worldErr.toFixed(2)}²`,
+        color: "#f8fafc",
+        name: "Squared Prediction Error",
+        meaning: "Gap between private belief b and empirical world signal y.",
+      },
+    ];
+  }
+
+  if (lessonId === "tension") {
+    let socSq = 0;
+    let wSum = 0;
+    for (let j = 0; j < N; j++) {
+      if (j === a.id || !snapshot.agents[j].alive) continue;
+      const wij = W[a.id * N + j];
+      if (wij > 0.08) {
+        socSq += wij * ((a.bx - snapshot.agents[j].sx) ** 2 + (a.by - snapshot.agents[j].sy) ** 2);
+        wSum += wij;
+      }
+    }
+    const peerTerm = wSum > 0.05 ? 0.5 * (2.4 / (wSum + 0.9)) * socSq : 0;
+    const worldTerm = 0.5 * piWorld * worldErr * worldErr;
+    return [
+      {
+        sym: "Fᵢ",
+        val: (worldTerm + peerTerm).toFixed(2),
+        color: "#f8fafc",
+        name: "Combined Free Energy",
+        meaning: "Sum of both bowls — stays lifted above 0 (F_min > 0) when World and Peers disagree.",
+      },
+      { sym: " = " },
+      {
+        sym: "½ Π_w‖b−y‖²",
+        val: worldTerm.toFixed(2),
+        color: "#e2e8f0",
+        name: "World Bowl",
+        meaning: "Pull from empirical Reality signal y.",
+      },
+      { sym: " + " },
+      {
+        sym: "½ Σ Wᵢⱼ‖b−sⱼ‖²",
+        val: peerTerm.toFixed(2),
+        color: "#fb7185",
+        name: "Trusted Peers Bowl",
+        meaning: "Pull from what your trusted local neighbors say publicly (sⱼ).",
+      },
+    ];
+  }
+
+  if (lessonId === "action") {
+    return [
+      {
+        sym: "dsᵢ/dt",
+        val: `split ${Math.round(a.maskGap * 100)}%`,
+        color: "#d8b4fe",
+        name: "Active Mask Update",
+        meaning: "Instead of changing inner belief bᵢ, a mind adjusts its public speech sᵢ directly.",
+      },
+      { sym: " = −" },
+      {
+        sym: "Π_a(s−b)",
+        val: (1.55 * a.maskGap * 2).toFixed(2),
+        color: "#38bdf8",
+        name: "Authenticity Pull",
+        meaning: "Internal strain pulling your mask back toward what you privately believe.",
+      },
+      { sym: " − " },
+      {
+        sym: "Π_c(s−s̄)",
+        val: `${Math.round(params.conformityCost * 100)}%`,
+        color: "#fb7185",
+        name: "Conformity Cost",
+        meaning: "Social penalty for expressing heresy against trusted peers.",
+      },
+    ];
+  }
+
+  if (lessonId === "bms") {
+    const sel = clamp(params.bmsSelectivity, 0, 1);
+    const piBms = 0.45 + 48.0 * sel * sel * sel * sel;
+    const cPrior = 1.28 - 0.96 * sel;
+    let diffSum = 0;
+    let cnt = 0;
+    for (let j = 0; j < N; j++) {
+      if (j === a.id || !snapshot.agents[j].alive) continue;
+      diffSum += Math.hypot(a.bx - snapshot.agents[j].sx, a.by - snapshot.agents[j].sy);
+      cnt += 1;
+    }
+    const meanD = cnt > 0 ? diffSum / cnt : 0;
+    return [
+      {
+        sym: "Wᵢⱼ",
+        val: a.outTrust.toFixed(2),
+        color: "#38bdf8",
+        name: "Pairwise Trust",
+        meaning: "Probability [0..1] that peer j belongs to your generative model.",
+      },
+      { sym: " = σ(" },
+      {
+        sym: "C₀",
+        val: cPrior.toFixed(2),
+        color: "#94a3b8",
+        name: "Baseline Openness",
+        meaning: "Prior log-odds of trusting a neighbor before disagreement is measured.",
+      },
+      { sym: " − ½ " },
+      {
+        sym: "Π_bms",
+        val: piBms.toFixed(1),
+        color: "#fbbf24",
+        name: "Intolerance Steepness",
+        meaning: "Controls how sharply disagreement pushes trust off the sigmoid cliff.",
+      },
+      { sym: " " },
+      {
+        sym: "‖bᵢ−sⱼ‖²",
+        val: `${meanD.toFixed(2)}²`,
+        color: "#fda4af",
+        name: "Private-vs-Spoken Mismatch",
+        meaning: "Your own internal model bᵢ compared against neighbor j’s spoken signal sⱼ.",
+      },
+      { sym: ")" },
+    ];
+  }
+
+  if (lessonId === "plural") {
+    return [
+      {
+        sym: "bᵢ ∈ ℝ²",
+        val: `Spread ${Math.round(m.dimensionality * 100)}%`,
+        color: "#67e8f9",
+        name: "2D Semantic Plane",
+        meaning: "360° open belief compass supporting 3+ complementary Millipus bundles.",
+      },
+      { sym: "  ·  " },
+      {
+        sym: "Binary Prior",
+        val: `${Math.round(params.binaryPrior * 100)}%`,
+        color: "#fda4af",
+        name: "Either-Or Axis Collapse",
+        meaning: "Explicit prior that flattens 360° diversity onto the 1D ±e₁ Us-vs-Them axis.",
+      },
+    ];
+  }
+
+  if (lessonId === "deferral") {
+    const alive = snapshot.agents.filter((x) => x.alive);
+    const sorted = [...alive].sort((x, y) => x.sigma2 - y.sigma2);
+    const topSig2 = sorted[0]?.sigma2 ?? 0.04;
+    const leafSig2 = sorted[sorted.length - 1]?.sigma2 ?? 0.65;
+    const bonus = params.certaintyFeedback * 2.1 * Math.log(leafSig2 / Math.max(0.012, topSig2));
+    return [
+      {
+        sym: "Δℓᵢⱼ",
+        val: `${bonus >= 0 ? "+" : ""}${bonus.toFixed(1)}`,
+        color: "#fcd34d",
+        name: "Asymmetric Trust Shift",
+        meaning: "Positive = uncertain leaf defers upward; negative = certain Apex ignores upward.",
+      },
+      { sym: " = +" },
+      {
+        sym: "α",
+        val: params.certaintyFeedback.toFixed(2),
+        color: "#fbbf24",
+        name: "Certainty Deferral",
+        meaning: "How strongly minds defer to peers with sharper (lower-σ²) confidence.",
+      },
+      { sym: " · ln(" },
+      {
+        sym: "σᵢ²",
+        val: leafSig2.toFixed(2),
+        color: "#38bdf8",
+        name: "Exposed Variance",
+        meaning: "Wide uncertainty bell of an outer, reality-facing mind.",
+      },
+      { sym: " / " },
+      {
+        sym: "σⱼ²",
+        val: topSig2.toFixed(2),
+        color: "#fde68a",
+        name: "Sheltered Variance",
+        meaning: "Narrow, high-certainty bell of an insulated interior mind.",
+      },
+      { sym: ")" },
+    ];
+  }
+
+  if (lessonId === "gpi") {
+    const win = a.plan?.socialPolicies.find((p) => p.id === a.plan?.winningSocial);
+    return [
+      {
+        sym: "G(π)",
+        val: win ? (win.risk - win.infoGain).toFixed(1) : "OFF",
+        color: "#67e8f9",
+        name: "Expected Free Energy",
+        meaning: "Score for an imagined future policy π — lower G(π) wins softmax selection.",
+      },
+      { sym: " = " },
+      {
+        sym: "Risk(π)",
+        val: win ? win.risk.toFixed(1) : "—",
+        color: "#fda4af",
+        name: "Pragmatic Risk",
+        meaning: "Predicted future predator collision or social shunning cost.",
+      },
+      { sym: " − " },
+      {
+        sym: "InfoGain(π)",
+        val: win ? win.infoGain.toFixed(1) : "—",
+        color: "#6ee7b7",
+        name: "Epistemic Curiosity",
+        meaning: "Expected uncertainty reduction ½ ln(1 + σ² Π) from probing Counter-Reality.",
+      },
+    ];
+  }
+
+  if (lessonId === "reciprocal") {
+    return [
+      {
+        sym: "χ",
+        val: `${Math.round(params.predatorSusceptibility * 100)}%`,
+        color: "#6ee7b7",
+        name: "Predator Susceptibility",
+        meaning: "Lets the group’s Active Inference pull convert an external Predator’s belief & pacify it.",
+      },
+      { sym: ": bₚ→b̄  ·  " },
+      {
+        sym: "ρ",
+        val: `${Math.round(params.apostateDrive * 100)}%`,
+        color: "#fb923c",
+        name: "Apostate Drive",
+        meaning: "Drives a shunned PIMO → POMO outcast back into the canopy as a counter-predator.",
+      },
+      { sym: ": POMO→Pred" },
+    ];
+  }
+
+  return null;
+}
+
+interface GoalItem {
+  id: string;
+  label: string;
+}
+
+function TryItGoals({
+  goals,
+  doneMap,
+}: {
+  goals: GoalItem[];
+  doneMap: Record<string, boolean>;
+}) {
+  return (
+    <div className="sr-try-goals" aria-label="Hands-on goals for this step">
+      <div className="sr-try-goals-head">
+        <span>Try It</span>
+        <span>
+          {goals.filter((g) => doneMap[g.id]).length}/{goals.length}
+        </span>
+      </div>
+      {goals.map((g) => {
+        const done = Boolean(doneMap[g.id]);
+        return (
+          <div key={g.id} className={`sr-goal-row${done ? " done" : ""}`}>
+            <span className="sr-goal-check">{done ? "✓" : "○"}</span>
+            <span>{g.label}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const STEP_GOALS: Record<string, GoalItem[]> = {
+  apps: [
+    { id: "apps_forms", label: "Try at least 2 collective forms above (e.g. Millipus + Tree)" },
+  ],
+  error: [
+    { id: "error_probe", label: "Drag the ball up the bowl wall & release to watch −∂F/∂b" },
+    { id: "error_leak", label: "Drop Counter-Reality (⚡) and slide World Precision" },
+  ],
+  tension: [
+    { id: "tension_floor", label: "Pull an outer leaf against its mentor so floor F_min > 0.15" },
+  ],
+  action: [
+    { id: "action_probe", label: "Drag b or s inside the diagram to stretch the violet cord" },
+    { id: "action_pimo", label: "Spawn a live PIMO mask on the canvas (PIMO ≥ 1)" },
+  ],
+  bms: [
+    { id: "bms_probe", label: "Drag the probe across the trust cliff until W < 0.25" },
+    { id: "bms_split", label: "Fire ⚡ Divergence Shock at 86% to split into 2+ clusters" },
+  ],
+  plural: [
+    { id: "plural_2d", label: "Open 2D Millipus pluralism (2+ bundles, 2D spread > 30%)" },
+    { id: "plural_1d", label: "Collapse onto the ±e₁ Binary axis (Binary Prior ≥ 80%)" },
+  ],
+  deferral: [
+    { id: "def_bells", label: "Drag width inside the Gaussian bells to flip Δℓ sign" },
+    { id: "def_coup", label: "Trigger ⚡ Expose Apex to watch a new Apex take the crown" },
+  ],
+  gpi: [
+    { id: "gpi_raid", label: "Run ⚡ Predator Raid with G(π) ON (watch PRED t+0.6s arcs)" },
+  ],
+  reciprocal: [
+    { id: "rec_convert", label: "Convert an external Predator into a companion (Tamed)" },
+    { id: "rec_apostate", label: "Birth an endogenous Apostate (PIMO → POMO → Apostate)" },
+  ],
+  compose: [
+    { id: "comp_toggle", label: "Toggle at least 2 equation bricks ON/OFF to sculpt a regime" },
+  ],
+};
+
 function LessonSlider({
   label,
   hint,
@@ -361,8 +708,57 @@ export function LearnPanel({
   onResetFreshSeed,
 }: Props) {
   const [stepIdx, setStepIdx] = useState(0);
+  const [doneGoals, setDoneGoals] = useState<Record<string, boolean>>({});
+  const triedFormsRef = useRef<Set<string>>(new Set());
+  const toggledBricksRef = useRef<Set<string>>(new Set());
+  const apexBeforeCoupRef = useRef<number>(-1);
+
+  const markGoal = useCallback((id: string) => {
+    setDoneGoals((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
+
   const lesson = LESSONS[stepIdx];
   const m = snapshot.metrics;
+
+  // Auto-check live simulation goals for the currently active lesson!
+  useEffect(() => {
+    const id = lesson.id;
+    if (id === "tension") {
+      // Check if any alive mind has strong competing strain (freeEnergy > 0.24 while under beacon)
+      const strained = snapshot.agents.some(
+        (ag) => ag.alive && ag.piExt > 1.0 && ag.freeEnergy > 0.22,
+      );
+      if (strained) markGoal("tension_floor");
+    } else if (id === "action") {
+      if (m.pimoCount >= 1) markGoal("action_pimo");
+    } else if (id === "bms") {
+      if (params.bmsSelectivity >= 0.72 && m.clusterCount >= 2) markGoal("bms_split");
+    } else if (id === "plural") {
+      if (params.binaryPrior <= 0.2 && m.clusterCount >= 2 && m.dimensionality > 0.28) {
+        markGoal("plural_2d");
+      }
+      if (params.binaryPrior >= 0.8 && m.dimensionality < 0.26) {
+        markGoal("plural_1d");
+      }
+    } else if (id === "deferral") {
+      if (
+        apexBeforeCoupRef.current >= 0 &&
+        m.apexId >= 0 &&
+        m.apexId !== apexBeforeCoupRef.current
+      ) {
+        markGoal("def_coup");
+      }
+    } else if (id === "gpi") {
+      if (params.enablePlanning && snapshot.beacon.active && snapshot.beacon.mode === "predator") {
+        markGoal("gpi_raid");
+      }
+    } else if (id === "reciprocal") {
+      if (snapshot.beacon.active && snapshot.beacon.mode === "predator" && snapshot.beacon.predConverted) {
+        markGoal("rec_convert");
+      }
+      if (m.apostateCount >= 1) markGoal("rec_apostate");
+    }
+  }, [lesson.id, snapshot, params, m, markGoal]);
 
   const focalAgent = (() => {
     if (selectedId !== null && snapshot.agents[selectedId]?.alive) {
@@ -549,6 +945,24 @@ export function LearnPanel({
   const nextProj: ViewProjection =
     projection === "space" ? "belief" : projection === "belief" ? "tree" : "space";
 
+  const liveEqTokens = computeLiveTokens(lesson.id, focalAgent, snapshot, params, W);
+  const stepGoals = STEP_GOALS[lesson.id] ?? [];
+
+  const noteForm = (formId: string) => {
+    triedFormsRef.current.add(formId);
+    if (triedFormsRef.current.size >= 2) markGoal("apps_forms");
+  };
+
+  const noteBrick = (brickId: string) => {
+    toggledBricksRef.current.add(brickId);
+    if (toggledBricksRef.current.size >= 2) markGoal("comp_toggle");
+  };
+
+  const isStepComplete = (lessonId: string) => {
+    const list = STEP_GOALS[lessonId];
+    return Boolean(list && list.length > 0 && list.every((g) => doneGoals[g.id]));
+  };
+
   return (
     <aside className="sr-sidebar sr-learn-panel">
       <div className="sr-kicker">Applications → One Ingredient at a Time</div>
@@ -560,19 +974,22 @@ export function LearnPanel({
         aria-label="Active Inference lessons"
         style={{ marginTop: 8 }}
       >
-        {LESSONS.map((item, idx) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={idx === stepIdx}
-            className={`sr-pip${idx === stepIdx ? " active" : idx < stepIdx ? " done" : ""}`}
-            onClick={() => enterLesson(idx)}
-            title={`${item.num}. ${item.title}`}
-          >
-            {item.num}
-          </button>
-        ))}
+        {LESSONS.map((item, idx) => {
+          const completed = isStepComplete(item.id);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={idx === stepIdx}
+              className={`sr-pip${idx === stepIdx ? " active" : completed ? " done" : ""}`}
+              onClick={() => enterLesson(idx)}
+              title={`${item.num}. ${item.title}${completed ? " ✓" : ""}`}
+            >
+              {completed && idx !== stepIdx ? "✓" : item.num}
+            </button>
+          );
+        })}
       </div>
 
       <div className="sr-controls-scroll sr-essay-body">
@@ -592,7 +1009,7 @@ export function LearnPanel({
           <p className="sr-essay-prose">{lesson.summary}</p>
         </div>
 
-        {lesson.formula && <div className="sr-essay-formula">{lesson.formula}</div>}
+        {liveEqTokens && <LiveEquationCard key={lesson.id} tokens={liveEqTokens} />}
 
         {/* STEP 01: APPLICATIONS FIRST */}
         {lesson.id === "apps" && (
@@ -602,7 +1019,8 @@ export function LearnPanel({
               <button
                 type="button"
                 className="sr-action-btn"
-                onClick={() =>
+                onClick={() => {
+                  noteForm("flock");
                   onTransitionTo({
                     id: "flock",
                     label: "Living Flock",
@@ -619,8 +1037,8 @@ export function LearnPanel({
                       beaconRadius: 0.23,
                     },
                     duration: 2.3,
-                  })
-                }
+                  });
+                }}
               >
                 <strong>Living Flock</strong>
                 <span>Evasive murmuration</span>
@@ -628,7 +1046,8 @@ export function LearnPanel({
               <button
                 type="button"
                 className="sr-action-btn"
-                onClick={() =>
+                onClick={() => {
+                  noteForm("millipus");
                   onTransitionTo({
                     id: "millipus",
                     label: "Millipus Pluralism",
@@ -641,8 +1060,8 @@ export function LearnPanel({
                       beaconActive: false,
                     },
                     duration: 2.3,
-                  })
-                }
+                  });
+                }}
               >
                 <strong>2D Millipus</strong>
                 <span>Coherence ≠ consensus</span>
@@ -650,7 +1069,8 @@ export function LearnPanel({
               <button
                 type="button"
                 className="sr-action-btn"
-                onClick={() =>
+                onClick={() => {
+                  noteForm("tribes");
                   onTransitionTo({
                     id: "tribes",
                     label: "Binary Tribes",
@@ -663,8 +1083,8 @@ export function LearnPanel({
                       beaconActive: false,
                     },
                     duration: 2.3,
-                  })
-                }
+                  });
+                }}
               >
                 <strong>Binary Tribes</strong>
                 <span>Us-vs-Them collapse</span>
@@ -672,7 +1092,8 @@ export function LearnPanel({
               <button
                 type="button"
                 className="sr-action-btn"
-                onClick={() =>
+                onClick={() => {
+                  noteForm("pyramid");
                   onTransitionTo({
                     id: "pyramid",
                     label: "Self-Made Pyramid",
@@ -685,8 +1106,8 @@ export function LearnPanel({
                       beaconActive: false,
                     },
                     duration: 2.5,
-                  })
-                }
+                  });
+                }}
               >
                 <strong>Self-Made Tree</strong>
                 <span>Multi-tier hierarchy</span>
@@ -708,17 +1129,20 @@ export function LearnPanel({
                 ⚡ Prophet Shock
               </button>
             </div>
-            <div className="sr-essay-tip">
-              Zero hardcoded roles or slots — click <strong>Next Ingredient →</strong> below to
-              construct the exact equations piece by piece.
-            </div>
           </div>
         )}
 
         {/* STEP 02: INGREDIENT 1 — PREDICTION ERROR & PRECISION */}
         {lesson.id === "error" && (
           <div className="sr-essay-actions">
-            <FreeEnergyBowlSvg agent={focalAgent} snapshot={snapshot} W={W} mode="single" />
+            <FreeEnergyBowlSvg
+              agent={focalAgent}
+              snapshot={snapshot}
+              W={W}
+              mode="single"
+              interactive
+              onProbe={() => markGoal("error_probe")}
+            />
             <LessonSlider
               label="World Precision (Reality Exposure)"
               hint="Steepens the bowl F(b) so external evidence pulls harder"
@@ -728,9 +1152,12 @@ export function LearnPanel({
             <button
               type="button"
               className="sr-action-btn primary"
-              onClick={() => onTriggerEvent("edge_leak")}
+              onClick={() => {
+                markGoal("error_leak");
+                onTriggerEvent("edge_leak");
+              }}
             >
-              ⚡ Drop Counter-Reality on a Mind (Watch Bowl Tilt!)
+              ⚡ Drop Counter-Reality (Tilt the Bowl!)
             </button>
           </div>
         )}
@@ -738,7 +1165,13 @@ export function LearnPanel({
         {/* STEP 03: INGREDIENT 2 — COMPETING PRIORS */}
         {lesson.id === "tension" && (
           <div className="sr-essay-actions">
-            <FreeEnergyBowlSvg agent={focalAgent} snapshot={snapshot} W={W} mode="competing" />
+            <FreeEnergyBowlSvg
+              agent={focalAgent}
+              snapshot={snapshot}
+              W={W}
+              mode="competing"
+              interactive
+            />
             <div className="sr-mini-legend-inline">
               <span>
                 <em style={{ color: "#e2e8f0" }}>---</em> World Bowl
@@ -755,18 +1188,21 @@ export function LearnPanel({
               className="sr-action-btn primary"
               onClick={() => onTriggerEvent("edge_leak")}
             >
-              ⚡ Pull Outer Leaf Against Its Mentor (Lift F_min!)
+              ⚡ Pull Outer Leaf Against Mentor (Lift F_min!)
             </button>
-            <div className="sr-essay-tip">
-              Click any mind on the canvas to inspect its live competing bowls.
-            </div>
           </div>
         )}
 
         {/* STEP 04: INGREDIENT 3 — ACTIVE ACTION & MASKS */}
         {lesson.id === "action" && (
           <div className="sr-essay-actions">
-            <PerceptionVsActionSvg agent={focalAgent} snapshot={snapshot} W={W} />
+            <PerceptionVsActionSvg
+              agent={focalAgent}
+              snapshot={snapshot}
+              W={W}
+              interactive
+              onProbe={() => markGoal("action_probe")}
+            />
             <LessonSlider
               label="Pressure to Fit In (Conformity Cost)"
               hint="Low: honest speech (s ≈ b) · High: violet PIMO mask (s ≠ b)"
@@ -798,7 +1234,16 @@ export function LearnPanel({
         {/* STEP 05: INGREDIENT 4 — MODEL SELECTION */}
         {lesson.id === "bms" && (
           <div className="sr-essay-actions">
-            <BmsSigmoidCliffSvg agent={focalAgent} snapshot={snapshot} params={params} W={W} />
+            <BmsSigmoidCliffSvg
+              agent={focalAgent}
+              snapshot={snapshot}
+              params={params}
+              W={W}
+              interactive
+              onProbe={(wVal) => {
+                if (wVal < 0.25) markGoal("bms_probe");
+              }}
+            />
             <LessonSlider
               label="Intolerance of Dissent (Π_bms)"
               hint="Sharpens the trust cliff — disagreeing peers drop to W ≈ 0"
@@ -826,7 +1271,7 @@ export function LearnPanel({
               className="sr-action-btn primary"
               onClick={() => onTriggerEvent("wedge")}
             >
-              ⚡ Fire Divergence Shock (Heals at 18% · Splits at 86%!)
+              ⚡ Fire Divergence Shock (18% Heals · 86% Splits)
             </button>
           </div>
         )}
@@ -869,7 +1314,12 @@ export function LearnPanel({
         {/* STEP 07: INGREDIENT 6 — UNCERTAINTY & DEFERRAL */}
         {lesson.id === "deferral" && (
           <div className="sr-essay-actions">
-            <PrecisionBellsSvg snapshot={snapshot} params={params} />
+            <PrecisionBellsSvg
+              snapshot={snapshot}
+              params={params}
+              interactive
+              onProbe={() => markGoal("def_bells")}
+            />
             <LessonSlider
               label="Trust in Certainty (α)"
               hint="0% = flat equals · 92% = multi-tier self-made tree"
@@ -887,7 +1337,10 @@ export function LearnPanel({
               <button
                 type="button"
                 className="sr-action-btn primary"
-                onClick={() => onTriggerEvent("expose_apex")}
+                onClick={() => {
+                  apexBeforeCoupRef.current = m.apexId;
+                  onTriggerEvent("expose_apex");
+                }}
               >
                 ⚡ Expose Apex (Coup!)
               </button>
@@ -940,11 +1393,6 @@ export function LearnPanel({
               >
                 ⚡ Reality Curiosity
               </button>
-            </div>
-            <div className="sr-essay-tip">
-              Watch cyan imagined-future arcs and <strong>PRED t+0.6s</strong> steer birds around
-              where the Predator <em>will</em> be — or click any mind to inspect its Risk vs Info
-              Gain bars.
             </div>
           </div>
         )}
@@ -1000,13 +1448,6 @@ export function LearnPanel({
                 2. Birth Apostate
               </button>
             </div>
-            <div className="sr-essay-tip">
-              {snapshot.beacon.active && snapshot.beacon.mode === "predator" && snapshot.beacon.predConverted
-                ? "Predator converted! Its belief hue shifted into the group’s color and its hostility dropped to 0."
-                : m.apostateCount > 0
-                  ? `${m.apostateCount} endogenous Apostate active — watch its fiery counter-belief aura ripple back through the tree!`
-                  : "Demo 1 pulls an external falcon into the group’s worldview. Demo 2 pushes a leaked leaf from PIMO → POMO → hunting Apostate."}
-            </div>
           </div>
         )}
 
@@ -1025,7 +1466,10 @@ export function LearnPanel({
               <button
                 type="button"
                 className={`sr-composer-row${maskOn ? " on" : ""}`}
-                onClick={() => onChangeParams({ conformityCost: maskOn ? 0.14 : 0.92 })}
+                onClick={() => {
+                  noteBrick("mask");
+                  onChangeParams({ conformityCost: maskOn ? 0.14 : 0.92 });
+                }}
               >
                 <div>
                   <strong>3. Active Public Mask (sᵢ)</strong>
@@ -1037,7 +1481,10 @@ export function LearnPanel({
               <button
                 type="button"
                 className={`sr-composer-row${bmsOn ? " on" : ""}`}
-                onClick={() => onChangeParams({ bmsSelectivity: bmsOn ? 0.24 : 0.88 })}
+                onClick={() => {
+                  noteBrick("bms");
+                  onChangeParams({ bmsSelectivity: bmsOn ? 0.24 : 0.88 });
+                }}
               >
                 <div>
                   <strong>4. Dissent Pruning (BMS)</strong>
@@ -1049,7 +1496,10 @@ export function LearnPanel({
               <button
                 type="button"
                 className={`sr-composer-row${binaryOn ? " on" : ""}`}
-                onClick={() => onChangeParams({ binaryPrior: binaryOn ? 0 : 1.0 })}
+                onClick={() => {
+                  noteBrick("binary");
+                  onChangeParams({ binaryPrior: binaryOn ? 0 : 1.0 });
+                }}
               >
                 <div>
                   <strong>5. Binary Worldview Prior</strong>
@@ -1061,12 +1511,13 @@ export function LearnPanel({
               <button
                 type="button"
                 className={`sr-composer-row${deferralOn ? " on" : ""}`}
-                onClick={() =>
+                onClick={() => {
+                  noteBrick("deferral");
                   onChangeParams({
                     certaintyFeedback: deferralOn ? 0 : 0.92,
                     realityExposure: deferralOn ? 0.18 : 0.78,
-                  })
-                }
+                  });
+                }}
               >
                 <div>
                   <strong>6. Certainty Deferral (α)</strong>
@@ -1078,7 +1529,10 @@ export function LearnPanel({
               <button
                 type="button"
                 className={`sr-composer-row${planOn ? " on" : ""}`}
-                onClick={() => onChangeParams({ enablePlanning: !planOn })}
+                onClick={() => {
+                  noteBrick("gpi");
+                  onChangeParams({ enablePlanning: !planOn });
+                }}
               >
                 <div>
                   <strong>7. Multi-Step G(π) Lookahead</strong>
@@ -1090,12 +1544,13 @@ export function LearnPanel({
               <button
                 type="button"
                 className={`sr-composer-row${recipOn ? " on" : ""}`}
-                onClick={() =>
+                onClick={() => {
+                  noteBrick("recip");
                   onChangeParams({
                     predatorSusceptibility: recipOn ? 0 : 0.85,
                     apostateDrive: recipOn ? 0 : 0.85,
-                  })
-                }
+                  });
+                }}
               >
                 <div>
                   <strong>8. Reciprocal Field (χ / ρ)</strong>
@@ -1122,10 +1577,12 @@ export function LearnPanel({
             </div>
 
             <button type="button" className="sr-action-btn primary" onClick={onOpenLab}>
-              Open Full Lab (All Dials, Events &amp; X-Ray) →
+              Open Full Lab (All Dials, Events &amp; Lenses) →
             </button>
           </div>
         )}
+
+        {stepGoals.length > 0 && <TryItGoals goals={stepGoals} doneMap={doneGoals} />}
 
         {activeMorphLabel && (
           <div className="sr-essay-gliding">

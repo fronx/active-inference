@@ -73,15 +73,15 @@ function DockSlider({
   const isCustom = summary.state !== "global";
   const badge =
     summary.state === "global"
-      ? `Glob ${Math.round(globalVal * 100)}%`
+      ? `Global ${Math.round(globalVal * 100)}%`
       : summary.state === "mixed"
-        ? `~${Math.round(summary.value * 100)}%`
+        ? `Mixed ~${Math.round(summary.value * 100)}%`
         : `${Math.round(summary.value * 100)}%`;
 
   return (
     <div className={`sr-sel-slider${isCustom ? " custom" : ""}`}>
       <div className="sr-sel-slider-head">
-        <span>{label}</span>
+        <span className="sr-sel-slider-label">{label}</span>
         <span className="sr-ctx-slider-right">
           <strong>{badge}</strong>
           {isCustom && (
@@ -143,20 +143,22 @@ export function SelectionDock({
         .filter((a) => a.alive && a.clusterId === single.clusterId)
         .map((a) => a.id)
     : [];
-  const sideTotal = (hasWideLeftPanel ? 372 : 344) + 314 + 28;
+  const sideTotal = (hasWideLeftPanel ? 372 : 344) + 314 + 24;
 
   return (
     <section
       className="sr-sel-dock"
       style={{
         left: `calc(50% + ${centerOffsetPx}px)`,
-        width: `min(744px, calc(100vw - ${sideTotal}px))`,
+        width: `min(716px, max(440px, calc(100vw - ${sideTotal}px)))`,
       }}
-      aria-label={single ? `Selected Mind #${single.id} detail controls` : `${targets.length} selected minds controls`}
+      aria-label={
+        single ? `Selected Mind #${single.id} detail controls` : `${targets.length} selected minds controls`
+      }
     >
-      {/* 1. Selection Identity & Quick Cluster Shortcut */}
-      <div className="sr-sel-id">
-        <div className="sr-sel-id-top">
+      {/* Row 1: Identity, Live Stats & Quick Epistemic Actions */}
+      <div className="sr-sel-top">
+        <div className="sr-sel-top-left">
           {single ? (
             <span className="sr-sel-name">
               <span
@@ -169,6 +171,13 @@ export function SelectionDock({
                 }}
               />
               <strong>Mind #{single.id}</strong>
+              <span className="sr-sel-tier">
+                {snapshot.metrics.apexId === single.id && snapshot.metrics.hierarchyAsymmetry > 0.2
+                  ? "Apex"
+                  : single.stage !== "member"
+                    ? single.stage.toUpperCase()
+                    : `T${single.tierDepth}`}
+              </span>
             </span>
           ) : (
             <span className="sr-sel-name">
@@ -180,6 +189,61 @@ export function SelectionDock({
               <strong>{targets.length} Minds</strong>
             </span>
           )}
+
+          <span className="sr-sel-meta">
+            <span>
+              σ² <strong>{avgSig2.toFixed(2)}</strong>
+            </span>
+            <span>
+              Mask <strong>{Math.round(avgMask * 100)}%</strong>
+            </span>
+          </span>
+
+          {single && clusterPeers.length > 1 && clusterPeers.length < snapshot.metrics.aliveCount && (
+            <button
+              type="button"
+              className="sr-sel-cluster-btn"
+              onClick={() => onSelectIds(clusterPeers)}
+            >
+              + Cluster ({clusterPeers.length})
+            </button>
+          )}
+        </div>
+
+        <div className="sr-sel-top-right">
+          <button
+            type="button"
+            className="sr-sel-act"
+            onClick={() => onAgentAction(targetIds, "certainty")}
+            title="Collapse posterior variance σ² → 0.012"
+          >
+            ⚡ Certainty
+          </button>
+          <button
+            type="button"
+            className="sr-sel-act"
+            onClick={() => onAgentAction(targetIds, "doubt")}
+            title="Raise posterior variance σ² → 0.65"
+          >
+            ☁ Doubt
+          </button>
+          <button
+            type="button"
+            className="sr-sel-act"
+            onClick={() => onAgentAction(targetIds, "flip_belief")}
+            title="Flip private belief b → −b"
+          >
+            ⇄ Flip b
+          </button>
+          <button
+            type="button"
+            className={`sr-sel-act${anyCustom ? " warn" : ""}`}
+            disabled={!anyCustom}
+            onClick={() => onAgentAction(targetIds, "reset_overrides")}
+            title="Revert selected minds to global sliders"
+          >
+            ↺ Global
+          </button>
           <button
             type="button"
             className="sr-close-btn"
@@ -190,104 +254,37 @@ export function SelectionDock({
             ×
           </button>
         </div>
-
-        <div className="sr-sel-meta">
-          <span>
-            σ² <strong>{avgSig2.toFixed(2)}</strong>
-          </span>
-          <span>
-            Mask <strong>{Math.round(avgMask * 100)}%</strong>
-          </span>
-          {single && (
-            <span className="sr-sel-tier">
-              {snapshot.metrics.apexId === single.id && snapshot.metrics.hierarchyAsymmetry > 0.2
-                ? "Apex"
-                : single.stage !== "member"
-                  ? single.stage.toUpperCase()
-                  : `T${single.tierDepth}`}
-            </span>
-          )}
-        </div>
-
-        {single && clusterPeers.length > 1 && clusterPeers.length < snapshot.metrics.aliveCount ? (
-          <button
-            type="button"
-            className="sr-sel-cluster-btn"
-            onClick={() => onSelectIds(clusterPeers)}
-          >
-            + Select Cluster ({clusterPeers.length})
-          </button>
-        ) : (
-          <div className="sr-sel-hint">Shift+click or Shift+drag to add</div>
-        )}
       </div>
 
-      {/* 2. Three Live Per-Node Active Inference Law Overrides */}
+      {/* Row 2: Full-Width Spacious Per-Node Active Inference Sliders */}
       <div className="sr-sel-sliders">
         <DockSlider
-          label="αᵢ Certainty"
-          leftHint="Skeptic"
-          rightHint="Deferrer"
+          label="Certainty (αᵢ)"
+          leftHint="0% Skeptic"
+          rightHint="100% Deferrer"
           summary={certSum}
           globalVal={params.certaintyFeedback}
           onChange={(v) => onSetOverrides(targetIds, { certaintyTrust: v })}
           onReset={() => onSetOverrides(targetIds, { certaintyTrust: null })}
         />
         <DockSlider
-          label="Πᵢ Dissent"
-          leftHint="Open"
-          rightHint="Shunning"
+          label="Intolerance (Πᵢ)"
+          leftHint="0% Open"
+          rightHint="100% Shunning"
           summary={bmsSum}
           globalVal={params.bmsSelectivity}
           onChange={(v) => onSetOverrides(targetIds, { bmsSelectivity: v })}
           onReset={() => onSetOverrides(targetIds, { bmsSelectivity: null })}
         />
         <DockSlider
-          label="λᵢ Mask"
-          leftHint="Honest"
-          rightHint="Masked"
+          label="Mask (λᵢ)"
+          leftHint="0% Honest"
+          rightHint="100% Masked"
           summary={confSum}
           globalVal={params.conformityCost}
           onChange={(v) => onSetOverrides(targetIds, { conformityCost: v })}
           onReset={() => onSetOverrides(targetIds, { conformityCost: null })}
         />
-      </div>
-
-      {/* 3. Four Instant Epistemic Actions */}
-      <div className="sr-sel-actions">
-        <button
-          type="button"
-          className="sr-ctx-act"
-          onClick={() => onAgentAction(targetIds, "certainty")}
-          title="Collapse posterior variance σ² → 0.012"
-        >
-          ⚡ Certainty
-        </button>
-        <button
-          type="button"
-          className="sr-ctx-act"
-          onClick={() => onAgentAction(targetIds, "doubt")}
-          title="Raise posterior variance σ² → 0.65"
-        >
-          ☁ Doubt
-        </button>
-        <button
-          type="button"
-          className="sr-ctx-act"
-          onClick={() => onAgentAction(targetIds, "flip_belief")}
-          title="Flip private belief b → −b"
-        >
-          ⇄ Flip b
-        </button>
-        <button
-          type="button"
-          className={`sr-ctx-act${anyCustom ? " warn" : ""}`}
-          disabled={!anyCustom}
-          onClick={() => onAgentAction(targetIds, "reset_overrides")}
-          title="Revert selected minds to global sliders"
-        >
-          ↺ Global
-        </button>
       </div>
     </section>
   );

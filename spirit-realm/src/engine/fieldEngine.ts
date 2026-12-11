@@ -170,16 +170,25 @@ export interface FieldRipple {
   label: string;
 }
 
-/** Calm, non-extreme everyday outsider drifting independently around the perimeter (immune to cult pressure). */
+/** Ambient everyday outsider drifting around the perimeter — can be evangelized by a high-certainty cult OR enraged into a binary Predator! */
 export interface WorldCitizen {
   id: number;
   x: number;
   y: number;
   vx: number;
   vy: number;
-  /** Moderate everyday stance (||b|| ~ 0.34..0.54), spanning 360° symmetrically */
+  /** 2D belief vector (moderate ||b|| ~ 0.44..0.56 when calm; crystallizes on conversion or binary outrage!) */
   bx: number;
   by: number;
+  /** Posterior epistemic variance (moderate ~0.42; tightens on conversion or radicalization) */
+  sigma2: number;
+  /** Emergent reciprocal fate: calm citizen | evangelical convert | enraged binary counter-predator */
+  stage: "citizen" | "convert" | "enraged";
+  /** Evangelical recruitment bond in [0, 1] driven by exact Bayesian log-precision deferral */
+  cultTrust: number;
+  /** Binary polarization outrage in [0, 1] (>0.48 turns the outsider into a hunting counter-predator!) */
+  outrage: number;
+  heading: number;
   phase: number;
 }
 
@@ -227,6 +236,8 @@ export interface FieldMetrics {
   pimoCount: number;
   apostateCount: number;
   predFollowersCount: number;
+  convertCount: number;
+  enragedCount: number;
   aliveCount: number;
   /** Local coherence inside trusted neighborhoods (high in Flock, Millipus, Tribes & Pyramid!) */
   localCoherence: number;
@@ -435,6 +446,8 @@ export class UnifiedFieldEngine {
   private prophetBoost = new Float64Array(FIELD_N);
   private predCooldown = 0;
   private apostateLogged = new Uint8Array(FIELD_N);
+  private citizenStageLogged = new Uint8Array(12); // 0=citizen, 1=convert, 2=enraged
+  private citizenRippleCooldown = new Float64Array(12);
 
   // Emergent event edge detectors
   private lastApexId = -1;
@@ -474,6 +487,8 @@ export class UnifiedFieldEngine {
       pimoCount: 0,
       apostateCount: 0,
       predFollowersCount: 0,
+      convertCount: 0,
+      enragedCount: 0,
       aliveCount: FIELD_N,
       localCoherence: 0.85,
       globalConsensus: 0.85,
@@ -829,6 +844,8 @@ export class UnifiedFieldEngine {
     this.beaconTargetBy = 0;
     this.prophetBoost.fill(0);
     this.apostateLogged.fill(0);
+    this.citizenStageLogged.fill(0);
+    this.citizenRippleCooldown.fill(0);
     this.predatorStrikes = 0;
     this.predCooldown = 0;
     this.events = [];
@@ -855,6 +872,11 @@ export class UnifiedFieldEngine {
         vy: Math.sin(tang) * 0.032,
         bx: Math.cos(bAng) * bMag,
         by: Math.sin(bAng) * bMag,
+        sigma2: 0.42,
+        stage: "citizen",
+        cultTrust: 0,
+        outrage: 0,
+        heading: tang,
         phase: wRand() * Math.PI * 2,
       });
     }
@@ -1266,32 +1288,245 @@ export class UnifiedFieldEngine {
     const predActive = bStrength > 0.02 && P.beaconMode === "predator";
     if (this.predCooldown > 0) this.predCooldown = Math.max(0, this.predCooldown - dt);
 
-    // 0A. Ambient Everyday World Citizens: 12 calm, non-extreme passersby meandering around the outer rim!
-    // Completely unaffected by cult social pressure — drag any rim dot right up to a mind to test everyday contact!
+    // 0A. Reciprocal Environment Dots (WorldCitizens):
+    //     - Calm everyday citizens by default (moderate ||b|| ~ 0.48 drifting around the outer belt).
+    //     - EVANGELICAL CONVERSION: near a confident high-certainty cult (low sigma^2, high alpha) without binary outrage,
+    //       Bayesian log-precision deferral pulls their belief into the cult's hue & draws them into its orbit ("convert")!
+    //     - BINARY OUTRAGE PREDATOR: under high Binary Worldview (either-or), opposing-pole outsiders crystallize onto
+    //       the opposite pole, build outrage against the opposing collective, and swoop in as hunting counter-predators ("enraged")!
+    let groupMeanX = 0;
+    let groupMeanY = 0;
+    let groupN = 0;
+    for (let i = 0; i < N; i++) {
+      if (!this.agents[i].alive) continue;
+      groupMeanX += this.agents[i].x;
+      groupMeanY += this.agents[i].y;
+      groupN += 1;
+    }
+    if (groupN > 0) {
+      groupMeanX /= groupN;
+      groupMeanY /= groupN;
+    }
+
     for (let w = 0; w < this.worldCitizens.length; w++) {
       const wc = this.worldCitizens[w];
-      if (wc.id !== this.draggedCitizenId) {
-        const baseAng =
-          (w / this.worldCitizens.length) * Math.PI * 2 +
-          this.t * 0.088 +
-          Math.sin(this.t * 0.28 + wc.phase) * 0.24;
-        const targetRx = 0.57 + 0.12 * Math.sin(this.t * 0.34 + wc.phase * 1.7);
-        const targetRy = 0.35 + 0.08 * Math.cos(this.t * 0.29 + wc.phase * 1.3);
-        const tx = Math.cos(baseAng) * targetRx;
-        const ty = Math.sin(baseAng) * targetRy;
-        wc.vx = clamp(wc.vx + dt * (1.8 * (tx - wc.x) - 1.5 * wc.vx), -0.18, 0.18);
-        wc.vy = clamp(wc.vy + dt * (1.8 * (ty - wc.y) - 1.5 * wc.vy), -0.14, 0.14);
-        wc.x = clamp(wc.x + dt * wc.vx, -0.80, 0.80);
-        wc.y = clamp(wc.y + dt * wc.vy, -0.47, 0.47);
+      const isHeld = wc.id === this.draggedCitizenId;
+
+      // Measure nearby collective certainty, speech & nearest opposing target
+      let nearW = 0;
+      let nearSx = 0;
+      let nearSy = 0;
+      let nearSigSum = 0;
+      let nearTargetX = groupMeanX;
+      let nearTargetY = groupMeanY;
+      let bestTargetD = Infinity;
+      const senseActive = expAmt > 0.14 || isHeld || wc.stage !== "citizen";
+      if (senseActive) {
+        const senseR = wc.stage === "enraged" ? 0.52 : wc.stage === "convert" ? 0.42 : 0.27;
+        const inv2R2 = 1 / (2 * 0.165 * 0.165);
+        for (let i = 0; i < N; i++) {
+          const a = this.agents[i];
+          if (!a.alive) continue;
+          const dx = a.x - wc.x;
+          const dy = a.y - wc.y;
+          const d2 = dx * dx + dy * dy;
+          const d = Math.sqrt(d2);
+          if (d < bestTargetD && a.hostility < 0.35) {
+            bestTargetD = d;
+            nearTargetX = a.x;
+            nearTargetY = a.y;
+          }
+          if (d > senseR) continue;
+          const prox = Math.exp(-d2 * inv2R2);
+          // Confident (low-sigma^2) minds radiate stronger evangelical conviction!
+          const weight = prox * (0.60 + 0.40 * clamp(0.16 / Math.max(0.02, a.sigma2), 0, 2.2));
+          nearW += weight;
+          nearSx += weight * a.sx;
+          nearSy += weight * a.sy;
+          nearSigSum += weight * a.sigma2;
+        }
       }
-      // Gentle moderate belief drift inside the everyday middle ring (||b|| in [0.40, 0.56])
+
+      const effExp = isHeld ? Math.max(0.85, expAmt) : expAmt;
+      const hasContact = nearW > 0.28 && effExp > 0.14;
+      const cSx = nearW > 1e-4 ? nearSx / nearW : 0;
+      const cSy = nearW > 1e-4 ? nearSy / nearW : 0;
+      const cSig2 = nearW > 1e-4 ? nearSigSum / nearW : 0.42;
+      const wcMag = Math.hypot(wc.bx, wc.by) + 1e-4;
+      const cMag = Math.hypot(cSx, cSy) + 1e-4;
+      const alignDot = hasContact ? (wc.bx * cSx + wc.by * cSy) / (wcMag * cMag) : 0;
+
+      // Ambient everyday target stance (moderate ||b|| ~ 0.48), plus Binary Worldview pole collapse when binAmt > 0.25!
       const bAng =
         (w / this.worldCitizens.length) * Math.PI * 2 +
         0.4 +
         0.28 * Math.sin(this.t * 0.18 + wc.phase);
       const bMag = 0.48 + 0.08 * Math.cos(this.t * 0.24 + wc.phase * 1.9);
-      wc.bx += dt * 0.8 * (Math.cos(bAng) * bMag - wc.bx);
-      wc.by += dt * 0.8 * (Math.sin(bAng) * bMag - wc.by);
+      const baseBx = Math.cos(bAng) * bMag;
+      const baseBy = Math.sin(bAng) * bMag;
+
+      let fWcBx = 0.65 * (baseBx - wc.bx);
+      let fWcBy = 0.65 * (baseBy - wc.by);
+
+      // Under Binary Worldview (either-or), even outside citizens polarize along +/- e_1!
+      if (binAmt > 0.22 && effExp > 0.14) {
+        const pole = wc.bx >= 0 ? 1 : -1;
+        const binPull = 2.4 * binAmt * effExp;
+        fWcBx += binPull * (pole * 0.88 - wc.bx);
+        fWcBy += -binPull * 1.35 * wc.by;
+      }
+
+      // 1) Binary Outrage Dynamics (Either-Or Backlash -> Enraged Outsider Predator!)
+      const opposingBinary = binAmt > 0.36 && hasContact && alignDot < -0.18;
+      if (opposingBinary) {
+        const targetOutrage = clamp(
+          binAmt *
+            (0.45 + 0.55 * selAmt) *
+            clamp(-alignDot / 0.52, 0, 1) *
+            clamp(nearW * (isHeld ? 1.8 : 1.15), 0, 1) *
+            effExp,
+          0,
+          1,
+        );
+        wc.outrage = clamp(wc.outrage + dt * 1.35 * (targetOutrage - wc.outrage), 0, 1);
+      } else if (wc.outrage > 0.005) {
+        const coolRate = binAmt < 0.25 ? 1.6 : 0.42;
+        wc.outrage = clamp(wc.outrage - dt * coolRate * wc.outrage, 0, 1);
+      }
+
+      // 2) Evangelical Recruitment Dynamics (High-Certainty Cult Deferral -> Converted Outsider!)
+      //    Only low-sigma^2 evangelical cult members (cSig2 < 0.24) can convert an uncertain everyday seeker!
+      const logPrecW = Math.log(Math.max(0.04, wc.sigma2) / Math.max(0.014, cSig2));
+      const canEvangelize =
+        hasContact &&
+        certAmt > 0.42 &&
+        cSig2 < 0.26 &&
+        wc.outrage < 0.30 &&
+        logPrecW > 0.55 &&
+        (binAmt < 0.38 || alignDot > -0.15);
+      if (canEvangelize) {
+        const targetTrust = clamp(
+          certAmt *
+            clamp(logPrecW / 1.5, 0, 1) *
+            clamp(nearW * (isHeld ? 1.8 : 0.85), 0, 1) *
+            effExp,
+          0,
+          1,
+        );
+        wc.cultTrust = clamp(wc.cultTrust + dt * 1.45 * (targetTrust - wc.cultTrust), 0, 1);
+        const evPull = (2.0 + 2.6 * certAmt) * clamp(nearW * (isHeld ? 1.6 : 0.85), 0, 1.4) * effExp;
+        fWcBx += evPull * (cSx - wc.bx);
+        fWcBy += evPull * (cSy - wc.by);
+      } else if (wc.cultTrust > 0.005) {
+        const decayT = wc.outrage > 0.30 || certAmt < 0.25 ? 1.8 : 0.35;
+        wc.cultTrust = clamp(wc.cultTrust - dt * decayT * wc.cultTrust, 0, 1);
+      }
+
+      // Enraged outsiders sharpen onto the antipodal pole; converts lock onto the cult's hue!
+      if (wc.outrage > 0.45 && hasContact) {
+        fWcBx += 2.6 * wc.outrage * ((-cSx / cMag) * 0.96 - wc.bx);
+        fWcBy += 2.6 * wc.outrage * ((-cSy / cMag) * 0.96 - wc.by);
+      }
+
+      wc.bx = clamp(wc.bx + dt * fWcBx, -1.05, 1.05);
+      wc.by = clamp(wc.by + dt * fWcBy, -1.05, 1.05);
+      const targetWcSig2 =
+        wc.outrage > 0.48
+          ? 0.08
+          : wc.cultTrust > 0.58
+            ? 0.14
+            : 0.42;
+      wc.sigma2 = clamp(wc.sigma2 + dt * 1.5 * (targetWcSig2 - wc.sigma2), 0.05, 0.72);
+
+      // Update emergent stage with clean Schmitt-trigger hysteresis (zero threshold chatter or ripple spam!)
+      if (this.citizenRippleCooldown[w] > 0) {
+        this.citizenRippleCooldown[w] = Math.max(0, this.citizenRippleCooldown[w] - dt);
+      }
+      const distCultBelief = hasContact ? Math.hypot(wc.bx - cSx, wc.by - cSy) : 1.0;
+      let nextStage: WorldCitizen["stage"] = wc.stage;
+      if (wc.stage === "enraged") {
+        if (wc.outrage < 0.34) nextStage = "citizen";
+      } else if (wc.outrage > 0.50) {
+        nextStage = "enraged";
+      } else if (wc.stage === "convert") {
+        if (wc.cultTrust < 0.44 || distCultBelief > 0.85) nextStage = "citizen";
+      } else if (wc.cultTrust > 0.60 && distCultBelief < 0.66) {
+        nextStage = "convert";
+      }
+      wc.stage = nextStage;
+
+      const stageCode = nextStage === "enraged" ? 2 : nextStage === "convert" ? 1 : 0;
+      if (stageCode !== this.citizenStageLogged[w]) {
+        if (stageCode === 1 && this.citizenRippleCooldown[w] <= 0) {
+          this.citizenRippleCooldown[w] = 4.5;
+          const [cr, cg, cb] = beliefVecRGB(wc.bx, wc.by);
+          this.ripples.push({
+            x: wc.x,
+            y: wc.y,
+            age: 0,
+            duration: 1.7,
+            color: `${cr}, ${cg}, ${cb}`,
+            label: `CONVERTED · W#${wc.id}`,
+          });
+          this.pushEvent(`Evangelical Convert: Outsider W#${wc.id}`, "policing");
+        } else if (stageCode === 2 && this.citizenRippleCooldown[w] <= 0) {
+          this.citizenRippleCooldown[w] = 4.5;
+          this.ripples.push({
+            x: wc.x,
+            y: wc.y,
+            age: 0,
+            duration: 1.9,
+            color: "251, 146, 60",
+            label: `OUTSIDER ENRAGED · W#${wc.id}`,
+          });
+          this.pushEvent(`Enraged Outsider: W#${wc.id} (Binary Backlash)`, "excommunication");
+        }
+        this.citizenStageLogged[w] = stageCode;
+      }
+
+      // Kinematics by stage (unless user is currently dragging this rim dot!)
+      if (!isHeld) {
+        if (wc.stage === "enraged") {
+          // Swoop toward the nearest collective target just like an endogenous Predator!
+          const dxH = nearTargetX - wc.x;
+          const dyH = nearTargetY - wc.y;
+          const dH = Math.hypot(dxH, dyH) + 1e-4;
+          const huntSp = 0.28 + 0.12 * wc.outrage;
+          const swoopX = (0.74 * (dxH / dH) - 0.50 * (dyH / dH)) * huntSp;
+          const swoopY = (0.74 * (dyH / dH) + 0.50 * (dxH / dH)) * huntSp;
+          wc.vx = clamp(wc.vx + dt * 3.0 * (swoopX - wc.vx), -0.44, 0.44);
+          wc.vy = clamp(wc.vy + dt * 3.0 * (swoopY - wc.vy), -0.44, 0.44);
+        } else if (wc.stage === "convert") {
+          // Drawn inward to orbit peacefully around the cult's outer rim as a newly evangelized follower!
+          const orbAng = (w / this.worldCitizens.length) * Math.PI * 2 + this.t * 0.22;
+          const tx = clamp(groupMeanX + Math.cos(orbAng) * 0.36, -0.76, 0.76);
+          const ty = clamp(groupMeanY + Math.sin(orbAng) * 0.26, -0.44, 0.44);
+          wc.vx = clamp(wc.vx + dt * (2.2 * (tx - wc.x) - 1.8 * wc.vx), -0.24, 0.24);
+          wc.vy = clamp(wc.vy + dt * (2.2 * (ty - wc.y) - 1.8 * wc.vy), -0.20, 0.20);
+        } else {
+          const baseAng =
+            (w / this.worldCitizens.length) * Math.PI * 2 +
+            this.t * 0.088 +
+            Math.sin(this.t * 0.28 + wc.phase) * 0.24;
+          const targetRx = 0.57 + 0.12 * Math.sin(this.t * 0.34 + wc.phase * 1.7);
+          const targetRy = 0.35 + 0.08 * Math.cos(this.t * 0.29 + wc.phase * 1.3);
+          const tx = Math.cos(baseAng) * targetRx;
+          const ty = Math.sin(baseAng) * targetRy;
+          wc.vx = clamp(wc.vx + dt * (1.8 * (tx - wc.x) - 1.5 * wc.vx), -0.18, 0.18);
+          wc.vy = clamp(wc.vy + dt * (1.8 * (ty - wc.y) - 1.5 * wc.vy), -0.14, 0.14);
+        }
+        wc.x = clamp(wc.x + dt * wc.vx, -0.80, 0.80);
+        wc.y = clamp(wc.y + dt * wc.vy, -0.47, 0.47);
+      }
+
+      const wcSp = Math.hypot(wc.vx, wc.vy);
+      if (wcSp > 0.018) {
+        const targetAng = Math.atan2(wc.vy, wc.vx);
+        let dAng = targetAng - wc.heading;
+        while (dAng > Math.PI) dAng -= Math.PI * 2;
+        while (dAng < -Math.PI) dAng += Math.PI * 2;
+        wc.heading += dAng * Math.min(1, dt * 8);
+      }
     }
 
     // 0. Autonomous Hunting Predator — NOW SUSCEPTIBLE TO GROUP ACTIVE INFERENCE FORCES when predatorSusceptibility > 0!
@@ -1612,32 +1847,39 @@ export class UnifiedFieldEngine {
       let wcErr = 0;
       let wcAvoidX = 0;
       let wcAvoidY = 0;
-      if (expAmt > 0.10 || this.draggedCitizenId >= 0) {
+      if (expAmt > 0.10 || this.draggedCitizenId >= 0 || this.metrics.enragedCount > 0) {
         const rWc = 0.14;
         const inv2r2 = 1 / (2 * rWc * rWc);
         const wcKalman = clamp(a.sigma2 / (a.sigma2 + 0.18), 0.08, 0.86);
         for (let w = 0; w < this.worldCitizens.length; w++) {
           const wc = this.worldCitizens[w];
           const isHeld = wc.id === this.draggedCitizenId;
-          if (!isHeld && (expAmt <= 0.10 || a.exposure < 0.36)) continue;
+          const isEnraged = wc.stage === "enraged";
+          if (!isHeld && !isEnraged && (expAmt <= 0.10 || a.exposure < 0.36 || wc.stage === "convert")) continue;
           const dxW = a.x - wc.x;
           const dyW = a.y - wc.y;
           const d2W = dxW * dxW + dyW * dyW;
-          if (d2W > (isHeld ? 0.09 : 0.055)) continue;
-          const effExp = isHeld ? Math.max(0.85, expAmt) : expAmt;
+          if (d2W > (isHeld || isEnraged ? 0.095 : 0.055)) continue;
+          const effExp = isHeld || isEnraged ? Math.max(0.85, expAmt) : expAmt;
           const wProx = Math.exp(-d2W * inv2r2) * effExp;
           if (wProx > 0.06) {
-            const piWcBelief = (isHeld ? 5.6 : 0.55) * wProx * (isHeld ? Math.max(0.38, wcKalman) : wcKalman);
+            const baseStrength = isEnraged ? 6.8 * wc.outrage : isHeld ? 5.6 : 0.55;
+            const piWcBelief =
+              baseStrength * wProx * (isHeld || isEnraged ? Math.max(0.38, wcKalman) : wcKalman);
             const dbxW = a.bx - wc.bx;
             const dbyW = a.by - wc.by;
             const wcMismatchSq = dbxW * dbxW + dbyW * dbyW;
             wcForceBx += -piWcBelief * dbxW;
             wcForceBy += -piWcBelief * dbyW;
-            if (isHeld) {
+            if (isEnraged) {
+              // Enraged binary outsider acts as a genuine counter-predator radiating stress & evasive recoil!
               wcErr += piWcBelief * wcMismatchSq;
-              const gWc = (piWcBelief / (2 * rWc * rWc)) * wcMismatchSq * 0.048;
-              wcAvoidX += clamp(dxW * gWc, -2.4, 2.4);
-              wcAvoidY += clamp(dyW * gWc, -2.4, 2.4);
+              const rigidScale = 1 - 0.68 * clamp(this.metrics.hierarchyAsymmetry * confAmt, 0, 1);
+              const gWc = (piWcBelief / (2 * rWc * rWc)) * wcMismatchSq * 0.055 * rigidScale;
+              wcAvoidX += clamp(dxW * gWc, -2.6, 2.6);
+              wcAvoidY += clamp(dyW * gWc, -2.6, 2.6);
+            } else if (isHeld) {
+              wcErr += piWcBelief * wcMismatchSq * 0.35;
             }
           }
         }
@@ -2225,21 +2467,13 @@ export class UnifiedFieldEngine {
         while (diffAng < -Math.PI) diffAng += Math.PI * 2;
         a.heading += diffAng * Math.min(1, dt * 10);
       }
-      // Compute strongest pairwise bond so members of a healthy Millipus bundle (maxBond > 0.42) are NEVER
-      // misclassified as "isolated / POMO" just because their average W across k=8 mixed neighbors is low!
-      let maxBond = 0;
-      const rOff = i * N;
-      for (let j = 0; j < N; j++) {
-        if (j === i || !this.agents[j].alive || this.localMask[rOff + j] === 0) continue;
-        const bnd = Math.max(this.W[rOff + j], this.W[j * N + i]);
-        if (bnd > maxBond) maxBond = bnd;
-      }
-      const isIso = a.inTrust < 0.20 && a.outTrust < 0.24 && maxBond < 0.42;
+      // POMO ("Physically Out, Mentally Out") applies ONLY relative to an active orthodox hierarchy/cult,
+      // never healthy pluralistic Millipus bundles (where hasOrthodoxy is false!).
+      const isIso = a.inTrust < 0.20 && a.outTrust < 0.24;
       const targetWing = clamp((sp - 0.04) / 0.11, 0, 1);
       a.wingMorph = clamp(a.wingMorph + dt * 4.5 * (targetWing - a.wingMorph), 0, 1);
 
       // Update endogenous PIMO -> POMO -> Apostate hostility lifecycle!
-      // POMO ("Physically Out, Mentally Out") only applies relative to an orthodox hierarchy/cult, never healthy pluralistic bundles!
       const hasOrthodoxy =
         this.metrics.hierarchyAsymmetry > 0.22 ||
         (this.metrics.clusterCount === 1 && orthoCount >= 10);
@@ -2633,6 +2867,13 @@ export class UnifiedFieldEngine {
     this.lastTreeDepth = maxDepth;
     this.lastAliveCount = aliveCount;
 
+    let convertCount = 0;
+    let enragedCount = 0;
+    for (const wc of this.worldCitizens) {
+      if (wc.stage === "convert") convertCount += 1;
+      else if (wc.stage === "enraged") enragedCount += 1;
+    }
+
     this.metrics = {
       hierarchyAsymmetry,
       authorityGini,
@@ -2642,6 +2883,8 @@ export class UnifiedFieldEngine {
       pimoCount,
       apostateCount,
       predFollowersCount,
+      convertCount,
+      enragedCount,
       aliveCount,
       localCoherence,
       globalConsensus,

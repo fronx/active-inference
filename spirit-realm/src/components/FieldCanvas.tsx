@@ -654,68 +654,208 @@ export function FieldCanvas({
       }
     }
 
-    // 1C. Ambient Everyday Outside World (calm non-extreme passersby fading in with Reality Exposure — draggable!)
+    // 1C. Reciprocal Environment Dots (calm passersby · golden evangelical converts · fiery enraged binary predators!)
     const worldAlpha = clamp((curParams.realityExposure - 0.04) / 0.35, 0, 1);
-    if ((worldAlpha > 0.02 || draggingCitizenIdRef.current !== null) && worldCitizens.length > 0) {
-      const drawAlpha = Math.max(worldAlpha, draggingCitizenIdRef.current !== null ? 0.85 : 0);
+    const anyActiveCitizen = worldCitizens.some((w) => w.stage !== "citizen");
+    if (
+      (worldAlpha > 0.02 || draggingCitizenIdRef.current !== null || anyActiveCitizen) &&
+      worldCitizens.length > 0
+    ) {
+      const baseAlpha = Math.max(worldAlpha, draggingCitizenIdRef.current !== null ? 0.85 : 0);
       if (curProj === "space") {
-        // Luminous hue-tinted contact filaments whenever an exposed rim mind brushes past a passerby!
         ctx.save();
         for (const wc of worldCitizens) {
-          const [wx, wy] = toScreen(wc.x, wc.y, vp);
           const isHeld = draggingCitizenIdRef.current === wc.id;
+          const isConvert = wc.stage === "convert";
+          const isEnraged = wc.stage === "enraged";
+          const drawAlpha = isEnraged || isConvert ? Math.max(0.92, baseAlpha) : baseAlpha;
+          if (drawAlpha < 0.03) continue;
+
+          const [wx, wy] = toScreen(wc.x, wc.y, vp);
           let maxClose = 0;
-          const reach = isHeld ? 0.30 : 0.27;
+          let nearestAx = 0;
+          let nearestAy = 0;
+          let nearestD = Infinity;
+          const reach = isHeld || isEnraged ? 0.32 : isConvert ? 0.40 : 0.27;
+
           for (const a of agents) {
-            if (!a.alive || (!isHeld && a.exposure < 0.26)) continue;
+            if (!a.alive || (!isHeld && !isEnraged && !isConvert && a.exposure < 0.26)) continue;
             const dW = Math.hypot(a.x - wc.x, a.y - wc.y);
-            if (dW < reach) {
+            if (dW < nearestD) {
+              nearestD = dW;
+              const [sxA, syA] = toScreen(disp.x[a.id], disp.y[a.id], vp);
+              nearestAx = sxA;
+              nearestAy = syA;
+            }
+            if (dW < reach && !isConvert) {
               const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
               const close = clamp(1 - dW / reach, 0, 1);
               if (close > maxClose) maxClose = close;
-              ctx.strokeStyle = beliefVecColor(wc.bx, wc.by, (isHeld ? 0.72 : 0.52) * drawAlpha * close);
-              ctx.lineWidth = isHeld ? 1.8 : 1.3;
+              ctx.strokeStyle = isEnraged
+                ? `rgba(251, 146, 60, ${0.56 * close})`
+                : beliefVecColor(wc.bx, wc.by, (isHeld ? 0.72 : 0.52) * drawAlpha * close);
+              ctx.lineWidth = isHeld || isEnraged ? 1.7 : 1.3;
               ctx.beginPath();
               ctx.moveTo(wx, wy);
               ctx.lineTo(ax, ay);
               ctx.stroke();
             }
           }
-          // Contact pulse ring when actively influencing a nearby mind (or held by user)
-          if (maxClose > 0.08 || isHeld) {
-            ctx.strokeStyle = beliefVecColor(wc.bx, wc.by, (isHeld ? 0.65 : 0.44 * maxClose) * drawAlpha);
-            ctx.lineWidth = 1.1;
-            ctx.setLineDash([2.5, 2.5]);
+
+          if (isEnraged) {
+            // Enraged Binary Outsider -> Fiery counter-predator aura + swept predator chevron!
+            const radR = Math.max(24, 0.145 * vp.scale * (0.55 + 0.45 * wc.outrage));
+            const eGrad = ctx.createRadialGradient(wx, wy, 4, wx, wy, radR);
+            eGrad.addColorStop(0, `rgba(249, 115, 22, ${0.26 * wc.outrage})`);
+            eGrad.addColorStop(0.65, `rgba(244, 63, 94, ${0.10 * wc.outrage})`);
+            eGrad.addColorStop(1, "rgba(249, 115, 22, 0)");
+            ctx.fillStyle = eGrad;
             ctx.beginPath();
-            ctx.arc(wx, wy, isHeld ? 15 : 10 + 4 * maxClose, 0, Math.PI * 2);
+            ctx.arc(wx, wy, radR, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.setLineDash([3, 3]);
+            ctx.strokeStyle = `rgba(251, 146, 60, ${0.65 * wc.outrage})`;
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.arc(wx, wy, radR, 0, Math.PI * 2);
             ctx.stroke();
             ctx.setLineDash([]);
+
+            ctx.save();
+            ctx.translate(wx, wy);
+            ctx.rotate(wc.heading);
+            ctx.beginPath();
+            ctx.moveTo(11, 0);
+            ctx.lineTo(-7, -6.5);
+            ctx.lineTo(-2.5, 0);
+            ctx.lineTo(-7, 6.5);
+            ctx.closePath();
+            ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.98);
+            ctx.fill();
+            ctx.strokeStyle = "#fb923c";
+            ctx.lineWidth = 2.0;
+            ctx.stroke();
+            ctx.restore();
+
+            if (metrics.enragedCount <= 3) {
+              const txt = `ENRAGED · W#${wc.id}`;
+              ctx.font = "650 8.5px -apple-system, BlinkMacSystemFont, sans-serif";
+              const tw = ctx.measureText(txt).width + 10;
+              ctx.fillStyle = "rgba(7, 11, 20, 0.90)";
+              ctx.beginPath();
+              ctx.roundRect(wx - tw / 2, wy - 22, tw, 14, 7);
+              ctx.fill();
+              ctx.strokeStyle = "rgba(251, 146, 60, 0.78)";
+              ctx.lineWidth = 1.0;
+              ctx.stroke();
+              ctx.fillStyle = "#fdba74";
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              ctx.fillText(txt, wx, wy - 15);
+            }
+          } else if (isConvert) {
+            // Evangelized Outsider Convert -> curved golden recruitment tether + filled cult hue + amber halo!
+            if (nearestD < 0.45) {
+              ctx.setLineDash([3, 3]);
+              ctx.strokeStyle = "rgba(251, 191, 36, 0.52)";
+              ctx.lineWidth = 1.3;
+              ctx.beginPath();
+              ctx.moveTo(wx, wy);
+              ctx.lineTo(nearestAx, nearestAy);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+            ctx.strokeStyle = "rgba(251, 191, 36, 0.85)";
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(wx, wy, 9.6, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.96);
+            ctx.beginPath();
+            ctx.arc(wx, wy, 6.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = isHeld ? "#ffffff" : "#fde68a";
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+
+            if (metrics.convertCount <= 3) {
+              ctx.font = "600 8.2px -apple-system, BlinkMacSystemFont, sans-serif";
+              ctx.fillStyle = "#fde68a";
+              ctx.textAlign = "center";
+              ctx.fillText("CONVERT", wx, wy + 18);
+            }
+          } else {
+            // Calm everyday outsider (hollow translucent ring + subtle pulse when influencing or converting)
+            if (maxClose > 0.08 || isHeld || wc.cultTrust > 0.18 || wc.outrage > 0.18) {
+              ctx.strokeStyle =
+                wc.outrage > 0.18
+                  ? `rgba(251, 146, 60, ${0.58 * wc.outrage})`
+                  : wc.cultTrust > 0.18
+                    ? `rgba(251, 191, 36, ${0.55 * wc.cultTrust})`
+                    : beliefVecColor(wc.bx, wc.by, (isHeld ? 0.65 : 0.44 * maxClose) * drawAlpha);
+              ctx.lineWidth = 1.15;
+              ctx.setLineDash([2.5, 2.5]);
+              ctx.beginPath();
+              ctx.arc(wx, wy, isHeld ? 15 : 10 + 4 * maxClose, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+            const rWc = isHeld ? 6.8 : 5.6 + maxClose * 1.1;
+            ctx.fillStyle = beliefVecColor(
+              wc.bx,
+              wc.by,
+              (isHeld ? 0.68 : 0.42 + 0.22 * maxClose) * drawAlpha,
+            );
+            ctx.beginPath();
+            ctx.arc(wx, wy, rWc, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = isHeld
+              ? "#f8fafc"
+              : `rgba(226, 232, 240, ${(0.48 + 0.28 * maxClose) * drawAlpha})`;
+            ctx.lineWidth = isHeld ? 1.8 : 1.25;
+            ctx.stroke();
           }
-          // Calm translucent hollow-rimmed everyday outsider (distinct from the 24 solid collective minds!)
-          const rWc = isHeld ? 6.8 : 5.6 + maxClose * 1.1;
-          ctx.fillStyle = beliefVecColor(wc.bx, wc.by, (isHeld ? 0.68 : 0.42 + 0.22 * maxClose) * drawAlpha);
-          ctx.beginPath();
-          ctx.arc(wx, wy, rWc, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = isHeld
-            ? "#f8fafc"
-            : `rgba(226, 232, 240, ${(0.48 + 0.28 * maxClose) * drawAlpha})`;
-          ctx.lineWidth = isHeld ? 1.8 : 1.25;
-          ctx.stroke();
         }
         ctx.restore();
-      } else if (curProj === "belief" && drawAlpha > 0.08) {
-        // Show the moderate everyday world living peacefully inside the ||b|| ~ 0.48 middle ring
+      } else if (curProj === "belief" && (baseAlpha > 0.08 || anyActiveCitizen)) {
+        // Show calm outsiders in the middle ring, converts with gold halos, and enraged outsiders as orange chevrons!
         ctx.save();
         for (const wc of worldCitizens) {
           const [wx, wy] = toScreen(wc.bx * BELIEF_PLANE_R, -wc.by * BELIEF_PLANE_R, vp);
-          ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.34 * drawAlpha);
-          ctx.beginPath();
-          ctx.arc(wx, wy, 3.8, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = `rgba(203, 213, 225, ${0.42 * drawAlpha})`;
-          ctx.lineWidth = 1.0;
-          ctx.stroke();
+          if (wc.stage === "enraged") {
+            ctx.save();
+            ctx.translate(wx, wy);
+            ctx.beginPath();
+            ctx.moveTo(8, 0);
+            ctx.lineTo(-5, -5);
+            ctx.lineTo(-2, 0);
+            ctx.lineTo(-5, 5);
+            ctx.closePath();
+            ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.96);
+            ctx.fill();
+            ctx.strokeStyle = "#fb923c";
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+            ctx.restore();
+          } else if (wc.stage === "convert") {
+            ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.92);
+            ctx.beginPath();
+            ctx.arc(wx, wy, 4.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "#fbbf24";
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          } else if (baseAlpha > 0.08) {
+            ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.34 * baseAlpha);
+            ctx.beginPath();
+            ctx.arc(wx, wy, 3.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(203, 213, 225, ${0.42 * baseAlpha})`;
+            ctx.lineWidth = 1.0;
+            ctx.stroke();
+          }
         }
         ctx.restore();
       }

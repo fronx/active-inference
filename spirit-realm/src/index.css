@@ -1057,7 +1057,7 @@ body,
   border-color: rgba(148, 163, 184, 0.42);
 }
 
-/* Automatic Bottom Selection Detail Dock (slides up cleanly above TimelineDock on selection!) */
+/* Automatic Bottom Selection Detail Dock (spacious 2-row responsive bar above TimelineDock!) */
 .sr-sel-dock {
   position: absolute;
   bottom: 76px;
@@ -1069,25 +1069,29 @@ body,
   border: 1px solid rgba(56, 189, 248, 0.34);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.56);
   display: flex;
-  align-items: center;
-  gap: 11px;
-}
-
-.sr-sel-id {
-  width: 156px;
-  flex-shrink: 0;
-  display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-right: 9px;
-  border-right: 1px solid rgba(148, 163, 184, 0.16);
+  gap: 7px;
 }
 
-.sr-sel-id-top {
+.sr-sel-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 10px;
+}
+
+.sr-sel-top-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sr-sel-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .sr-sel-name {
@@ -1096,15 +1100,17 @@ body,
   gap: 6px;
   font-size: 12px;
   color: #f8fafc;
+  white-space: nowrap;
 }
 
 .sr-sel-meta {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 10px;
+  font-size: 10.5px;
   color: #94a3b8;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .sr-sel-meta strong {
@@ -1112,10 +1118,9 @@ body,
 }
 
 .sr-sel-tier {
-  margin-left: auto;
-  padding: 0 5px;
+  padding: 1px 6px;
   border-radius: 999px;
-  font-size: 9px;
+  font-size: 9.2px;
   font-weight: 650;
   background: rgba(56, 189, 248, 0.16);
   border: 1px solid rgba(56, 189, 248, 0.34);
@@ -1131,7 +1136,7 @@ body,
   font-size: 9.8px;
   font-weight: 600;
   cursor: pointer;
-  text-align: center;
+  white-space: nowrap;
 }
 
 .sr-sel-cluster-btn:hover {
@@ -1139,17 +1144,36 @@ body,
   color: #ffffff;
 }
 
-.sr-sel-hint {
-  font-size: 9.4px;
-  color: #64748b;
+.sr-sel-act {
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.85);
+  color: #e2e8f0;
+  font-size: 10px;
+  font-weight: 550;
+  cursor: pointer;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.sr-sel-act:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(30, 41, 59, 0.95);
+  color: #ffffff;
+}
+
+.sr-sel-act.warn {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+
+.sr-sel-act:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .sr-sel-sliders {
-  flex: 1;
-  min-width: 0;
+  width: 100%;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
@@ -1158,7 +1182,7 @@ body,
 .sr-sel-slider {
   min-width: 0;
   overflow: hidden;
-  padding: 4px 7px;
+  padding: 5px 8px;
   border-radius: 8px;
   background: rgba(15, 23, 42, 0.78);
   border: 1px solid rgba(148, 163, 184, 0.14);
@@ -1176,10 +1200,15 @@ body,
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 4px;
-  font-size: 10px;
+  gap: 6px;
+  font-size: 10.5px;
   color: #cbd5e1;
   white-space: nowrap;
+}
+
+.sr-sel-slider-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sr-sel-slider.custom .sr-ctx-slider-right strong {
@@ -1189,20 +1218,7 @@ body,
 .sr-sel-slider input[type="range"] {
   width: 100%;
   accent-color: #38bdf8;
-  height: 13px;
-}
-
-.sr-sel-actions {
-  width: 164px;
-  flex-shrink: 0;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-}
-
-.sr-sel-actions .sr-ctx-act {
-  padding: 4px 5px;
-  font-size: 9.8px;
+  height: 14px;
 }
 
 /* Interactive Scrubbable Glide Progress Bar + Expandable Full Lab Dials Drawer */

@@ -84,8 +84,10 @@ export function VisualKey({ open, onClose }: Props) {
           <span className="dot white-ring" />
           <span>
             <strong>White ring</strong> = Counter-Reality Beacon; <strong>muted rim dots</strong> =
-            calm everyday World Passersby fading in with <em>Reality Exposure</em> (<strong>drag any
-            rim dot</strong> right up to a mind to test everyday contact!).
+            reciprocal everyday World Passersby (<strong>drag any rim dot</strong> into the cult:
+            high certainty <em>evangelizes</em> them into <strong>gold-rimmed Converts</strong>,
+            while high <em>Binary Worldview</em> enrages opposing passersby into{" "}
+            <strong>fiery counter-predators</strong>!).
           </span>
         </li>
         <li>

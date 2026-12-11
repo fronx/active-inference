@@ -122,20 +122,46 @@ function drawBeliefPip(
   const N = agents.length;
   infHits.length = 0;
 
-  // Ambient everyday world passersby in the moderate middle ring (||b|| ~ 0.42)
+  // Reciprocal Environment Dots in Belief Space PiP: calm citizens, gold-rimmed converts & orange enraged chevrons!
   const worldAlpha = clamp((params.realityExposure - 0.06) / 0.35, 0, 1);
-  if (worldAlpha > 0.04 && worldCitizens.length > 0) {
+  const anyActiveWc = worldCitizens.some((w) => w.stage !== "citizen");
+  if ((worldAlpha > 0.04 || anyActiveWc) && worldCitizens.length > 0) {
     ctx.save();
     for (const wc of worldCitizens) {
       const wx = clamp(cx + wc.bx * unitR, 8, w - 8);
       const wy = clamp(cy - wc.by * unitR, 8, h - 8);
-      ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.28 * worldAlpha);
-      ctx.beginPath();
-      ctx.arc(wx, wy, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = `rgba(203, 213, 225, ${0.38 * worldAlpha})`;
-      ctx.lineWidth = 0.85;
-      ctx.stroke();
+      if (wc.stage === "enraged") {
+        ctx.save();
+        ctx.translate(wx, wy);
+        ctx.beginPath();
+        ctx.moveTo(5.5, 0);
+        ctx.lineTo(-3.5, -3.5);
+        ctx.lineTo(-1.2, 0);
+        ctx.lineTo(-3.5, 3.5);
+        ctx.closePath();
+        ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.96);
+        ctx.fill();
+        ctx.strokeStyle = "#fb923c";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+      } else if (wc.stage === "convert") {
+        ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.92);
+        ctx.beginPath();
+        ctx.arc(wx, wy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#fbbf24";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      } else if (worldAlpha > 0.04) {
+        ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.28 * worldAlpha);
+        ctx.beginPath();
+        ctx.arc(wx, wy, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(203, 213, 225, ${0.38 * worldAlpha})`;
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }

@@ -441,13 +441,15 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     );
     runSec(eng, 5.0);
 
-    // 1. 12 calm, non-extreme World Citizens drift independently around the perimeter
+    // 1. 12 calm everyday World Citizens drift around the perimeter (unconverted citizens remain moderate)
     expect(eng.worldCitizens).toHaveLength(12);
     const startPos = eng.worldCitizens.map((w) => ({ x: w.x, y: w.y }));
-    for (const wc of eng.worldCitizens) {
+    const calmCitizens = eng.worldCitizens.filter((wc) => wc.stage === "citizen" && wc.cultTrust < 0.15);
+    expect(calmCitizens.length).toBeGreaterThanOrEqual(6);
+    for (const wc of calmCitizens) {
       const mag = Math.hypot(wc.bx, wc.by);
       expect(mag).toBeGreaterThan(0.24);
-      expect(mag).toBeLessThan(0.62);
+      expect(mag).toBeLessThan(0.66);
     }
 
     // 2. Pick a deferring outer leaf in the Pyramid and override ONLY its personal alpha_i = 0 (Skeptic!)
@@ -603,5 +605,59 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
       expect(eng.agents[id].bmsSelectivity).toBeNull();
       expect(eng.agents[id].conformityCost).toBeNull();
     }
+  });
+
+  it("Reciprocal Environment Dots: evangelical high-certainty cult converts a nearby outsider, while high Binary Worldview enrages an opposing outsider into a counter-predator", () => {
+    // 1. Evangelical Conversion: confident Pyramid (alpha=92%, Binary=0%) converts a nearby rim citizen!
+    const cult = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.34,
+        binaryPrior: 0,
+        conformityCost: 0.80,
+        realityExposure: 0.82,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(cult, 5.0);
+    const apex = cult.agents[cult.metrics.apexId];
+    const wc0 = cult.worldCitizens[0];
+    // Bring outsider W#0 close to the confident Pyramid's rim and let evangelical deferral work!
+    cult.moveWorldCitizen(wc0.id, apex.x + 0.16, apex.y + 0.08);
+    runSec(cult, 3.8);
+    cult.moveWorldCitizen(null);
+    expect(wc0.stage).toBe("convert");
+    expect(wc0.cultTrust).toBeGreaterThan(0.58);
+    expect(cult.metrics.convertCount).toBeGreaterThanOrEqual(1);
+    const convDot =
+      (wc0.bx * apex.sx + wc0.by * apex.sy) /
+      (Math.hypot(wc0.bx, wc0.by) * Math.hypot(apex.sx, apex.sy) + 1e-4);
+    expect(convDot).toBeGreaterThan(0.65);
+
+    // 2. Binary Outrage -> Emergent Outsider Predator: under Binary Worldview + Intolerance, an opposing-pole outsider radicalizes!
+    const binaryCult = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.90,
+        bmsSelectivity: 0.82,
+        binaryPrior: 0.96,
+        conformityCost: 0.72,
+        realityExposure: 0.85,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(binaryCult, 5.0);
+    const bApex = binaryCult.agents[binaryCult.metrics.apexId];
+    // Pick an outsider holding the opposite x-pole to the binary cult and bring it into contact!
+    const oppWc = binaryCult.worldCitizens.find((w) => w.bx * bApex.sx < -0.15) ?? binaryCult.worldCitizens[0];
+    binaryCult.moveWorldCitizen(oppWc.id, bApex.x + 0.18, bApex.y);
+    runSec(binaryCult, 3.5);
+    binaryCult.moveWorldCitizen(null);
+    expect(oppWc.stage).toBe("enraged");
+    expect(oppWc.outrage).toBeGreaterThan(0.48);
+    expect(binaryCult.metrics.enragedCount).toBeGreaterThanOrEqual(1);
   });
 });

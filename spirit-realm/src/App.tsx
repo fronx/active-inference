@@ -817,6 +817,18 @@ export default function App() {
               <strong className="orange">{m.apostateCount}</strong>
             </div>
           )}
+          {m.convertCount > 0 && (
+            <div className="sr-hud-pill" title="Environment passersby evangelized & converted by high collective certainty">
+              <span>Converts</span>
+              <strong className="amber">{m.convertCount}</strong>
+            </div>
+          )}
+          {m.enragedCount > 0 && (
+            <div className="sr-hud-pill" title="Environment passersby enraged by Binary Worldview backlash into counter-predators">
+              <span>Enraged</span>
+              <strong className="orange">{m.enragedCount}</strong>
+            </div>
+          )}
           {snapshot.influences.length > 0 && (
             <div
               className="sr-hud-pill"

@@ -153,7 +153,7 @@ export function SelectionDock({
         width: `min(716px, max(440px, calc(100vw - ${sideTotal}px)))`,
       }}
       aria-label={
-        single ? `Selected Mind #${single.id} detail controls` : `${targets.length} selected minds controls`
+        single ? `Selected Agent #${single.id} detail controls` : `${targets.length} selected agents controls`
       }
     >
       {/* Row 1: Identity, Live Stats & Quick Epistemic Actions */}
@@ -170,7 +170,7 @@ export function SelectionDock({
                   borderColor: beliefVecColor(single.sx, single.sy, 1),
                 }}
               />
-              <strong>Mind #{single.id}</strong>
+              <strong>Agent #{single.id}</strong>
               <span className="sr-sel-tier">
                 {snapshot.metrics.apexId === single.id && snapshot.metrics.hierarchyAsymmetry > 0.2
                   ? "Apex"
@@ -186,7 +186,7 @@ export function SelectionDock({
                   <i key={t.id} style={{ background: beliefVecColor(t.bx, t.by, 1) }} />
                 ))}
               </span>
-              <strong>{targets.length} Minds</strong>
+              <strong>{targets.length} Agents</strong>
             </span>
           )}
 
@@ -240,7 +240,7 @@ export function SelectionDock({
             className={`sr-sel-act${anyCustom ? " warn" : ""}`}
             disabled={!anyCustom}
             onClick={() => onAgentAction(targetIds, "reset_overrides")}
-            title="Revert selected minds to global sliders"
+            title="Revert selected agents to global sliders"
           >
             ↺ Global
           </button>

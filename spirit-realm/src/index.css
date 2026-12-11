@@ -1563,6 +1563,200 @@ body,
   color: #fde68a;
 }
 
+/* Floating Onboarding Coachmark Bubble (anchored beside the active Learn AIF widget, pointing left!) */
+.sr-lesson-anchor {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sr-sidebar-top-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sr-lab-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sr-pip.lab-pip {
+  flex: 1.45;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.sr-lab-converged {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  margin-top: 8px;
+}
+
+.sr-lab-preset-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.sr-lesson-head-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sr-lesson-tip-btn {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  background: rgba(14, 165, 233, 0.14);
+  color: #bae6fd;
+  font-size: 9.8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sr-lesson-tip-btn:hover {
+  background: rgba(14, 165, 233, 0.28);
+  color: #ffffff;
+}
+
+.sr-onboard-bubble {
+  position: absolute;
+  left: 372px;
+  width: 244px;
+  z-index: 24;
+  border-radius: 12px;
+  padding: 10px 11px 9px;
+  background: rgba(11, 18, 34, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.44);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.54);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: top 180ms ease;
+}
+
+.sr-onboard-bubble::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  top: 22px;
+  width: 0;
+  height: 0;
+  border-top: 8px solid transparent;
+  border-bottom: 8px solid transparent;
+  border-right: 9px solid rgba(56, 189, 248, 0.50);
+}
+
+.sr-onboard-bubble::after {
+  content: "";
+  position: absolute;
+  left: -7.5px;
+  top: 23px;
+  width: 0;
+  height: 0;
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-right: 8px solid rgba(11, 18, 34, 0.96);
+}
+
+.sr-onboard-bubble.complete {
+  border-color: rgba(52, 211, 153, 0.56);
+}
+
+.sr-onboard-bubble.complete::before {
+  border-right-color: rgba(52, 211, 153, 0.62);
+}
+
+.sr-onboard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sr-onboard-kicker {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #7dd3fc;
+}
+
+.sr-onboard-bubble.complete .sr-onboard-kicker {
+  color: #6ee7b7;
+}
+
+.sr-onboard-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: #f8fafc;
+  line-height: 1.25;
+}
+
+.sr-onboard-hint {
+  font-size: 10.6px;
+  line-height: 1.38;
+  color: #94a3b8;
+  margin: 0;
+}
+
+.sr-onboard-goals {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.sr-onboard-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.sr-onboard-next {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(52, 211, 153, 0.52);
+  background: rgba(16, 185, 129, 0.20);
+  color: #a7f3d0;
+  font-size: 10.8px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.sr-onboard-next:hover {
+  background: rgba(16, 185, 129, 0.34);
+  color: #ffffff;
+}
+
+.sr-onboard-mute {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 9.8px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.sr-onboard-mute:hover {
+  color: #cbd5e1;
+  text-decoration: underline;
+}
+
+@media (max-width: 1120px) {
+  .sr-onboard-bubble {
+    display: none;
+  }
+}
+
 /* Provenance micro-badges inside X-Ray Inspector */
 .sr-head-with-prov {
   display: inline-flex;

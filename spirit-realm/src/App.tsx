@@ -11,7 +11,6 @@ import {
 } from "./engine/fieldEngine";
 import { FieldCanvas, type ViewProjection } from "./components/FieldCanvas";
 import { LearnPanel, type FieldTransitionRequest } from "./components/LearnPanel";
-import { LabSidebar } from "./components/LabSidebar";
 import { RightLensDock, type RightDockState } from "./components/RightLensDock";
 import { NodeContextMenu, type ContextMenuState } from "./components/NodeContextMenu";
 import { SelectionDock } from "./components/SelectionDock";
@@ -92,7 +91,8 @@ function smoothstep(x: number): number {
 }
 
 export default function App() {
-  const [mode, setMode] = useState<"learn" | "lab">("learn");
+  const [stepIdx, setStepIdx] = useState(0);
+  const lastMathStepRef = useRef(1);
   const [params, setParams] = useState<FieldParams>(() => ({ ...DEFAULT_FIELD_PARAMS }));
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -512,6 +512,16 @@ export default function App() {
     pipDrawRef.current?.(live, paramsRef.current);
   }, []);
 
+  const handlePinBelief = useCallback((agentId: number | null, bx?: number, by?: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.setDraggedBelief(agentId, bx, by, undefined, true);
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+    if (agentId !== null) setPlaying(true);
+  }, []);
+
   const handleAddInfluence = useCallback((x?: number, y?: number) => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -698,7 +708,11 @@ export default function App() {
   const m = snapshot.metrics;
   const primarySelectedId =
     selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : null;
-  const canvasCenterOffsetPx = Math.round(((mode === "learn" ? 372 : 344) - 314) / 2);
+  const handleSelectStepIdx = useCallback((idx: number) => {
+    setStepIdx(idx);
+    if (idx > 0) lastMathStepRef.current = idx;
+  }, []);
+  const canvasCenterOffsetPx = Math.round((372 - 314) / 2);
 
   return (
     <div className="sr-app">
@@ -711,7 +725,7 @@ export default function App() {
         showErrors={rightDock.errors}
         projection={projection}
         hasRightPanel={true}
-        hasWideLeftPanel={mode === "learn"}
+        hasWideLeftPanel={true}
         onSelect={handleSelectAgent}
         onSelectMany={handleSelectMany}
         onOpenContextMenu={setContextMenu}
@@ -753,19 +767,19 @@ export default function App() {
           <nav className="sr-mode-switch" aria-label="Workspace mode">
             <button
               type="button"
-              className={mode === "learn" ? "active" : ""}
-              onClick={() => setMode("learn")}
-              title="Start with living applications, then build the math one ingredient at a time"
+              className={stepIdx === 0 ? "active" : ""}
+              onClick={() => handleSelectStepIdx(0)}
+              title="Converged Spirit Lab: all continuous laws, preset glides, events & influences"
             >
-              Learn AIF
+              Spirit Lab
             </button>
             <button
               type="button"
-              className={mode === "lab" ? "active" : ""}
-              onClick={() => setMode("lab")}
-              title="Full interactive lab: all continuous laws, catalyst events & live PiP lenses"
+              className={stepIdx > 0 ? "active" : ""}
+              onClick={() => handleSelectStepIdx(lastMathStepRef.current)}
+              title="Build the Active Inference equations one ingredient at a time (Steps 02–10)"
             >
-              Full Lab
+              Math Tour
             </button>
           </nav>
 
@@ -786,7 +800,7 @@ export default function App() {
               title={
                 snapshot.beacon.predConverted
                   ? "Predator converted by group Active Inference pull"
-                  : "Living minds surviving predator strikes"
+                  : "Living agents surviving predator strikes"
               }
             >
               <span>{snapshot.beacon.predConverted ? "Predator" : "Alive"}</span>
@@ -806,7 +820,7 @@ export default function App() {
             </div>
           )}
           {m.predFollowersCount > 0 && (
-            <div className="sr-hud-pill" title="Minds recruited as followers by a high-confidence Rival Predator">
+            <div className="sr-hud-pill" title="Agents recruited as followers by a high-confidence Rival Predator">
               <span>Recruits</span>
               <strong className="amber">{m.predFollowersCount}</strong>
             </div>
@@ -842,7 +856,7 @@ export default function App() {
             <span>Coherence</span>
             <strong className="mint">{Math.round(m.localCoherence * 100)}%</strong>
           </div>
-          <div className="sr-hud-pill" title="Global belief uniformity across all minds">
+          <div className="sr-hud-pill" title="Global belief uniformity across all agents">
             <span>Consensus</span>
             <strong className="coral">{Math.round(m.globalConsensus * 100)}%</strong>
           </div>
@@ -850,11 +864,11 @@ export default function App() {
             <span>Hierarchy</span>
             <strong className="amber">{Math.round(m.hierarchyAsymmetry * 100)}%</strong>
           </div>
-          <div className="sr-hud-pill" title="Emergent clusters (Bundles in 2D Millipus, Camps in 1D Tribes)">
+          <div className="sr-hud-pill" title="Emergent clusters (Bundles in 2D Plurality, Camps in 1D Tribes)">
             <span>Clusters</span>
             <strong>{m.clusterCount}</strong>
           </div>
-          <div className="sr-hud-pill" title="Spontaneous PIMO minds (inner belief ≠ outer mask)">
+          <div className="sr-hud-pill" title="Spontaneous PIMO individuals (inner belief ≠ outer mask)">
             <span>PIMO</span>
             <strong className="violet">{m.pimoCount}</strong>
           </div>
@@ -869,49 +883,35 @@ export default function App() {
         </button>
       </header>
 
-      {/* Left Panel: Learn AIF (Applications -> Building Blocks) OR Full Lab */}
-      {mode === "learn" ? (
-        <LearnPanel
-          params={params}
-          snapshot={snapshot}
-          W={eng.W}
-          selectedId={primarySelectedId}
-          projection={projection}
-          glideView={glideView}
-          onGlideScrubStart={handleGlideScrubStart}
-          onGlideScrub={handleGlideScrub}
-          onGlideScrubEnd={handleGlideScrubEnd}
-          onGlideToggleHold={handleGlideToggleHold}
-          onGlideReplay={handleGlideReplay}
-          onSelectAgent={handleSelectAgent}
-          onChangeProjection={setProjection}
-          onTransitionTo={handleTransitionTo}
-          onChangeParams={handleChangeParams}
-          onTriggerEvent={handleTriggerEvent}
-          onResetLesson={handleResetLesson}
-          onOpenLab={() => setMode("lab")}
-          onResetFreshSeed={handleReshuffleSeed}
-        />
-      ) : (
-        <LabSidebar
-          params={params}
-          snapshot={snapshot}
-          activePreset={activePreset}
-          glideView={glideView}
-          onGlideScrubStart={handleGlideScrubStart}
-          onGlideScrub={handleGlideScrub}
-          onGlideScrubEnd={handleGlideScrubEnd}
-          onGlideToggleHold={handleGlideToggleHold}
-          onGlideReplay={handleGlideReplay}
-          onSelectPreset={setActivePreset}
-          onChangeParams={handleChangeParams}
-          onTransitionTo={handleTransitionTo}
-          onTriggerEvent={handleTriggerEvent}
-          onAddInfluence={() => handleAddInfluence()}
-          onClearInfluences={handleClearInfluences}
-          onHealAll={handleHealAll}
-        />
-      )}
+      {/* ONE Unified Left Sidebar: Step 01 / Spirit Lab + Steps 02–10 Math Tour + Floating Onboarding Bubbles */}
+      <LearnPanel
+        stepIdx={stepIdx}
+        onSelectStepIdx={handleSelectStepIdx}
+        params={params}
+        snapshot={snapshot}
+        W={eng.W}
+        selectedId={primarySelectedId}
+        projection={projection}
+        activePreset={activePreset}
+        onSelectPreset={setActivePreset}
+        glideView={glideView}
+        onGlideScrubStart={handleGlideScrubStart}
+        onGlideScrub={handleGlideScrub}
+        onGlideScrubEnd={handleGlideScrubEnd}
+        onGlideToggleHold={handleGlideToggleHold}
+        onGlideReplay={handleGlideReplay}
+        onSelectAgent={handleSelectAgent}
+        onPinBelief={handlePinBelief}
+        onChangeProjection={setProjection}
+        onTransitionTo={handleTransitionTo}
+        onChangeParams={handleChangeParams}
+        onTriggerEvent={handleTriggerEvent}
+        onAddInfluence={() => handleAddInfluence()}
+        onClearInfluences={handleClearInfluences}
+        onHealAll={handleHealAll}
+        onResetLesson={handleResetLesson}
+        onResetFreshSeed={handleReshuffleSeed}
+      />
 
       {/* Unified Collapsible Right Lens Sidebar (Belief Space PiP, Emergent Tree PiP, Mind, Forces, Errors, Bowls) */}
       <RightLensDock
@@ -925,6 +925,7 @@ export default function App() {
         onSelectAgent={handleSelectAgent}
         onSelectIds={(ids) => handleSelectMany(ids, false)}
         onDragBelief={handleDragBelief}
+        onPinBelief={handlePinBelief}
         onDragInfluenceBelief={handleDragInfluenceBelief}
         onRemoveInfluence={handleRemoveInfluence}
         onOpenContextMenu={setContextMenu}
@@ -938,7 +939,7 @@ export default function App() {
         snapshot={snapshot}
         params={params}
         centerOffsetPx={canvasCenterOffsetPx}
-        hasWideLeftPanel={mode === "learn"}
+        hasWideLeftPanel={true}
         onClearSelection={() => setSelectedIds([])}
         onSelectIds={(ids) => handleSelectMany(ids, false)}
         onSetOverrides={handleSetAgentsOverrides}

@@ -101,7 +101,7 @@ export function VisualKey({ open, onClose }: Props) {
         <li>
           <span className="dot cyan" />
           <span>
-            <strong>Selection Detail Dock &amp; Multi-Select</strong> = Click any mind,{" "}
+            <strong>Selection Detail Dock &amp; Multi-Select</strong> = Click any agent,{" "}
             <strong>Shift/Cmd-click</strong>, or <strong>Shift+drag</strong> a box to pop up the
             bottom detail bar automatically (tune per-node <em>αᵢ</em>, <em>Πᵢ</em>, mask <em>λᵢ</em>,
             or inject certainty/doubt/flips; dashed cyan ring = custom node priors).
@@ -110,7 +110,7 @@ export function VisualKey({ open, onClose }: Props) {
         <li>
           <span className="dot rose" />
           <span>
-            <strong>Epistemic Predator / Apostate</strong> = pulls minds off their cult in Belief
+            <strong>Epistemic Predator / Apostate</strong> = pulls individuals off their cult in Belief
             Space. High <em>Confidence</em> (low σₚ²) recruits followers as a <strong>Rival Leader</strong>;
             low <em>Confidence</em> frees independent POMOs; <em>Susceptibility</em> lets the group
             convert it (mint); <em>Apostate Drive</em> &gt; 42% turns shunned POMOs militant.
@@ -120,7 +120,7 @@ export function VisualKey({ open, onClose }: Props) {
           <span className="dot dashed" />
           <span>
             <strong>Dashed hull</strong> = Disconnected trust cluster (tinted by its mean hue;
-            <em> Bundle</em> in 2D Millipus, <em>Camp</em> in 1D Binary Tribes).
+            <em> Bundle</em> in 2D Plurality, <em>Camp</em> in 1D Binary Tribes).
           </span>
         </li>
         <li>

@@ -65,8 +65,8 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     expect(eng.metrics.apexId).toBe(-1);
   });
 
-  it("Emergent 2D Millipus Pluralism vs Explicit Binary Worldview Collapse", () => {
-    // 1. Open 2D space (binaryPrior=0) + high dissent selectivity -> 2D Millipus pluralism (high local coherence, low global consensus, high 2D dimensionality!)
+  it("Emergent 2D Plurality vs Explicit Binary Worldview Collapse", () => {
+    // 1. Open 2D space (binaryPrior=0) + high dissent selectivity -> 2D Plurality (high local coherence, low global consensus, high 2D dimensionality!)
     const eng = new UnifiedFieldEngine(
       {
         ...DEFAULT_FIELD_PARAMS,
@@ -84,7 +84,7 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     expect(eng.metrics.localCoherence).toBeGreaterThan(0.65);
     expect(eng.metrics.globalConsensus).toBeLessThan(0.62);
     expect(eng.metrics.dimensionality).toBeGreaterThan(0.22);
-    // Healthy pluralistic Millipus bundles must NEVER be mislabeled as shunned POMOs!
+    // Healthy pluralistic bundles must NEVER be mislabeled as shunned POMOs!
     expect(eng.agents.filter((a) => a.stage === "pomo").length).toBe(0);
 
     // 2. Turn ON explicit Binary Worldview (ZERO reset!) -> collapses 2D pluralism onto a 1D binary axis (+/- x)!
@@ -156,7 +156,7 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     expect(eng.agents[eng.metrics.apexId].exposure).toBeLessThan(eng.agents[oldApexId].exposure);
   });
 
-  it("Continuous Zero-Reset Transitions: ONE unbroken run glides Flock -> Millipus -> Binary Tribes -> Pyramid -> Flat Equals", () => {
+  it("Continuous Zero-Reset Transitions: ONE unbroken run glides Flock -> Plurality -> Binary Tribes -> Pyramid -> Flat Equals", () => {
     const eng = new UnifiedFieldEngine(
       {
         ...DEFAULT_FIELD_PARAMS,
@@ -173,7 +173,7 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     runSec(eng, 3.5);
     expect(eng.metrics.hierarchyAsymmetry).toBeLessThan(0.06);
 
-    // 2. 2D Millipus Pluralism
+    // 2. 2D Plurality
     glideParams(eng, { bmsSelectivity: 0.88, binaryPrior: 0, realityExposure: 0.06 }, 2.2, 4.5);
     eng.triggerEvent("wedge");
     runSec(eng, 4.0);
@@ -659,5 +659,97 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     expect(oppWc.stage).toBe("enraged");
     expect(oppWc.outrage).toBeGreaterThan(0.48);
     expect(binaryCult.metrics.enragedCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it("Live Free-Energy Bowl Pinning & Behavioral Reality Misalignment: holding b far from Reality triggers -grad_x F recoil, sigma^2 shock, and motor strain, then rolls downhill on release", () => {
+    const baseParams = {
+      ...DEFAULT_FIELD_PARAMS,
+      certaintyFeedback: 0,
+      bmsSelectivity: 0.16,
+      binaryPrior: 0,
+      conformityCost: 0.12,
+      realityExposure: 0.70,
+      beaconActive: true,
+      beaconMode: "reality" as const,
+      beaconRadius: 0.22,
+    };
+    const pinned = new UnifiedFieldEngine(baseParams, 42);
+    const control = new UnifiedFieldEngine(baseParams, 42);
+    runSec(pinned, 1.5);
+    runSec(control, 1.5);
+
+    // Place Counter-Reality directly beside Agent #0 in BOTH engines
+    const aPin = pinned.agents[0];
+    const aCtl = control.agents[0];
+    const bxBeacon = aPin.x + 0.04;
+    const byBeacon = aPin.y;
+    pinned.setParams({ beaconX: bxBeacon, beaconY: byBeacon, beaconActive: true, beaconMode: "reality" });
+    control.setParams({ beaconX: bxBeacon, beaconY: byBeacon, beaconActive: true, beaconMode: "reality" });
+    runSec(pinned, 0.2);
+    runSec(control, 0.2);
+
+    // Pin Agent #0's private belief b opposite to Counter-Reality (preservePrior=true, just like FreeEnergyBowlSvg!)
+    const snapBefore = pinned.liveView();
+    const oppBx = -snapBefore.beacon.targetBx * 1.05;
+    const oppBy = -snapBefore.beacon.targetBy * 1.05;
+    pinned.setDraggedBelief(0, oppBx, oppBy, undefined, true);
+    expect(aPin.isBeliefPinned).toBe(true);
+
+    let peakStrain = 0;
+    let peakSig2 = 0;
+    for (let k = 0; k < 42; k++) {
+      pinned.step(1 / 30);
+      control.step(1 / 30);
+      if (aPin.realityStrain > peakStrain) peakStrain = aPin.realityStrain;
+      if (aPin.sigma2 > peakSig2) peakSig2 = aPin.sigma2;
+    }
+
+    // 1) Sustained reality-misalignment strain & direct sigma^2 uncertainty shock!
+    expect(peakStrain).toBeGreaterThan(0.65);
+    expect(aPin.realityStrain).toBeGreaterThan(0.35);
+    expect(peakSig2).toBeGreaterThan(0.55);
+    // 2) Exact -grad_x F spatial recoil drives the stubbornly misaligned agent farther from Reality than the adapting control!
+    const distPin = Math.hypot(aPin.x - bxBeacon, aPin.y - byBeacon);
+    const distCtl = Math.hypot(aCtl.x - bxBeacon, aCtl.y - byBeacon);
+    expect(distPin).toBeGreaterThan(distCtl + 0.05);
+
+    // 3) Releasing the pin lets real db/dt = -dF/db roll belief back downhill & calm strain!
+    pinned.setDraggedBelief(null);
+    expect(aPin.isBeliefPinned).toBe(false);
+    runSec(pinned, 2.4);
+    expect(aPin.realityStrain).toBeLessThan(0.25);
+  });
+
+  it("Doubt Action Upgrade: softens conviction ||b|| toward neutral and holds elevated sigma^2 long enough to shatter an Apex's dominance", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.34,
+        binaryPrior: 0,
+        conformityCost: 0.80,
+        realityExposure: 0.78,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 5.5);
+    const apexId = eng.metrics.apexId;
+    expect(apexId).toBeGreaterThanOrEqual(0);
+    const apex = eng.agents[apexId];
+    const magBefore = Math.hypot(apex.bx, apex.by);
+    const sig2Before = apex.sigma2;
+    expect(magBefore).toBeGreaterThan(0.45);
+    expect(sig2Before).toBeLessThan(0.14);
+
+    eng.applyAgentAction([apexId], "doubt");
+    // Immediate conviction softening + variance spike
+    expect(Math.hypot(apex.bx, apex.by)).toBeLessThan(magBefore * 0.65);
+    expect(apex.sigma2).toBeGreaterThanOrEqual(0.78);
+
+    // Hold timer keeps sigma^2 elevated across 2.0s so the Apex loses authority instead of snapping right back!
+    runSec(eng, 2.0);
+    expect(apex.sigma2).toBeGreaterThan(0.42);
+    expect(eng.metrics.apexId).not.toBe(apexId);
   });
 });

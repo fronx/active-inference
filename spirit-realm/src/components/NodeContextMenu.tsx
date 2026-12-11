@@ -261,7 +261,7 @@ export function NodeContextMenu({
               onClose();
             }}
           >
-            <span>Select All Minds ({snapshot.metrics.aliveCount})</span>
+            <span>Select All Agents ({snapshot.metrics.aliveCount})</span>
           </button>
           {pimoOrOutIds.length > 0 && (
             <button
@@ -332,7 +332,7 @@ export function NodeContextMenu({
       className="sr-ctx-menu"
       style={{ left, top, width: menuW }}
       role="menu"
-      aria-label={single ? `Mind #${single.id} properties` : `${targets.length} selected minds`}
+      aria-label={single ? `Agent #${single.id} properties` : `${targets.length} selected agents`}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="sr-ctx-head">
@@ -348,7 +348,7 @@ export function NodeContextMenu({
                   borderColor: beliefVecColor(single.sx, single.sy, 1),
                 }}
               />
-              <strong>Mind #{single.id}</strong>
+              <strong>Agent #{single.id}</strong>
               <span className="sr-ctx-badge">
                 {snapshot.metrics.apexId === single.id && snapshot.metrics.hierarchyAsymmetry > 0.2
                   ? "Apex"
@@ -367,7 +367,7 @@ export function NodeContextMenu({
                   />
                 ))}
               </span>
-              <strong>{targets.length} Minds Selected</strong>
+              <strong>{targets.length} Agents Selected</strong>
             </>
           )}
         </div>

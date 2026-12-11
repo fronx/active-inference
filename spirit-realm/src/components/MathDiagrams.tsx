@@ -43,8 +43,8 @@ function clientToSvgY(e: React.PointerEvent<SVGSVGElement>, viewH: number): numb
 }
 
 /**
- * Live 2D Belief Space Compass: plots all 24 minds at their actual (bx, by) coordinates in R^2!
- * Shows visually how 360° Millipus pluralism collapses onto a 1D binary axis when Binary Worldview rises!
+ * Live 2D Belief Space Compass: plots all 24 agents at their actual (bx, by) coordinates in R^2!
+ * Shows visually how 360° Plurality collapses onto a 1D binary axis when Binary Worldview rises!
  */
 export function BeliefCompass2DSvg({
   snapshot,
@@ -140,8 +140,9 @@ export function BeliefCompass2DSvg({
 
 /**
  * Live 1D Slice of Free-Energy Bowl F(b).
- * When interactive=true: drag the ball up either wall to see the live gradient arrow −∂F/∂b,
- * then release to watch it physically roll downhill back into the minimum b*!
+ * When interactive=true & onPinBelief is provided: dragging & holding the ball pins the live agent's
+ * real belief b_i up the parabola wall so you can watch reality-misalignment recoil, sigma^2 swell &
+ * motor jitter live on the canvas — and releasing lets real db/dt = -dF/db roll it back downhill!
  */
 export function FreeEnergyBowlSvg({
   agent,
@@ -150,6 +151,8 @@ export function FreeEnergyBowlSvg({
   mode,
   interactive = false,
   onProbe,
+  onPinBelief,
+  onFocusAgent,
 }: {
   agent: FieldAgent;
   snapshot: FieldSnapshot;
@@ -157,6 +160,8 @@ export function FreeEnergyBowlSvg({
   mode: "single" | "competing";
   interactive?: boolean;
   onProbe?: () => void;
+  onPinBelief?: (agentId: number | null, bx?: number, by?: number) => void;
+  onFocusAgent?: (agentId: number) => void;
 }) {
   const w = 292;
   const h = 92;
@@ -167,15 +172,64 @@ export function FreeEnergyBowlSvg({
   const plotH = baseY - topY;
 
   const { mx, my, totalW } = peerMeanVec(agent, snapshot, W);
-  let ax = mx - agent.targetBx;
-  let ay = my - agent.targetBy;
-  const aLen = Math.hypot(ax, ay);
-  if (aLen > 0.12) {
-    ax /= aLen;
-    ay /= aLen;
+
+  // Freeze the 1D slice axis during an active drag so the bowl never flips under the user's cursor!
+  const [dragState, setDragState] = useState<{
+    agentId: number;
+    ax: number;
+    ay: number;
+    perp: number;
+    b: number;
+  } | null>(null);
+  const draggingRef = useRef(false);
+  const onPinRef = useRef(onPinBelief);
+  useEffect(() => {
+    onPinRef.current = onPinBelief;
+  }, [onPinBelief]);
+
+  // Safety cleanup: never leave an agent pinned if the lesson unmounts mid-drag
+  useEffect(() => {
+    return () => {
+      if (draggingRef.current) {
+        draggingRef.current = false;
+        onPinRef.current?.(null);
+      }
+    };
+  }, []);
+
+  let ax = 1;
+  let ay = 0;
+  if (dragState && dragState.agentId === agent.id) {
+    ax = dragState.ax;
+    ay = dragState.ay;
+  } else if (mode === "competing") {
+    const dx = mx - agent.targetBx;
+    const dy = my - agent.targetBy;
+    const aLen = Math.hypot(dx, dy);
+    if (aLen > 0.12) {
+      ax = dx / aLen;
+      ay = dy / aLen;
+    } else {
+      const bdx = agent.bx - agent.targetBx;
+      const bdy = agent.by - agent.targetBy;
+      const bLen = Math.hypot(bdx, bdy);
+      if (bLen > 0.12) {
+        ax = bdx / bLen;
+        ay = bdy / bLen;
+      }
+    }
   } else {
-    ax = 1;
-    ay = 0;
+    const yLen = Math.hypot(agent.targetBx, agent.targetBy);
+    if (yLen > 0.12) {
+      ax = agent.targetBx / yLen;
+      ay = agent.targetBy / yLen;
+    } else {
+      const bLen = Math.hypot(agent.bx, agent.by);
+      if (bLen > 0.12) {
+        ax = agent.bx / bLen;
+        ay = agent.by / bLen;
+      }
+    }
   }
   const proj = (x: number, y: number) => clamp(x * ax + y * ay, -1.1, 1.1);
 
@@ -195,16 +249,17 @@ export function FreeEnergyBowlSvg({
     piWorld + piPeers > 1e-4 ? (piWorld * yWorld + piPeers * yPeers) / (piWorld + piPeers) : 0;
   const fMin = evalTotal(bStar);
 
-  // Interactive probe state: drag up wall -> release -> rolls down along -dF/db!
-  const [probeB, setProbeB] = useState<number | null>(null);
-  const draggingRef = useRef(false);
+  // Fallback local probe (only used if no onPinBelief engine hook is provided)
+  const [localProbeB, setLocalProbeB] = useState<number | null>(null);
   const paramsRef = useRef({ piWorld, piPeers, yWorld, yPeers, bStar });
-  paramsRef.current = { piWorld, piPeers, yWorld, yPeers, bStar };
+  useEffect(() => {
+    paramsRef.current = { piWorld, piPeers, yWorld, yPeers, bStar };
+  });
 
   useEffect(() => {
-    if (probeB === null || draggingRef.current) return;
+    if (onPinBelief || localProbeB === null || draggingRef.current) return;
     let raf = 0;
-    let cur = probeB;
+    let cur = localProbeB;
     let last = performance.now();
     const tick = (now: number) => {
       if (draggingRef.current) return;
@@ -214,21 +269,21 @@ export function FreeEnergyBowlSvg({
       const dF = pw * (cur - yw) + pp * (cur - yp);
       cur = clamp(cur - dt * 1.45 * dF, -1.08, 1.08);
       if (Math.abs(cur - bs) < 0.015) {
-        setProbeB(null);
+        setLocalProbeB(null);
         return;
       }
-      setProbeB(cur);
+      setLocalProbeB(cur);
       raf = window.requestAnimationFrame(tick);
     };
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [probeB]);
+  }, [localProbeB, onPinBelief]);
 
   const samples = 44;
   const valsTotal: number[] = [];
   const valsWorld: number[] = [];
   const valsPeers: number[] = [];
-  let maxVal = 0.8;
+  let maxVal = 0.42;
   for (let k = 0; k <= samples; k++) {
     const b = -1.1 + (2.2 * k) / samples;
     const fw = evalWorld(b);
@@ -252,32 +307,70 @@ export function FreeEnergyBowlSvg({
       })
       .join(" ");
 
-  const activeB = probeB !== null ? probeB : bProj;
+  const isHolding = dragState !== null && dragState.agentId === agent.id;
+  const activeB = isHolding ? dragState.b : localProbeB !== null ? localProbeB : bProj;
   const activeF = evalTotal(activeB);
   const forceVal = -gradTotal(activeB);
   const ballX = toX(activeB);
   const ballY = toY(activeF);
   const arrowDx = clamp(forceVal * 15, -62, 62);
+  const liveStrainPct = Math.round(agent.realityStrain * 100);
+
+  const pushLivePin = (basis: { agentId: number; ax: number; ay: number; perp: number }, bVal: number) => {
+    if (!onPinBelief) return;
+    // Shrink orthogonal component near extremes so dragging to the wall achieves maximal 2D opposition to Reality y!
+    const perpScale = Math.max(0, 1 - Math.abs(bVal) / 1.08);
+    const p = basis.perp * perpScale;
+    let bx = bVal * basis.ax - p * basis.ay;
+    let by = bVal * basis.ay + p * basis.ax;
+    const mag = Math.hypot(bx, by);
+    if (mag > 1.08) {
+      bx = (bx / mag) * 1.08;
+      by = (by / mag) * 1.08;
+    }
+    onPinBelief(basis.agentId, bx, by);
+  };
 
   const handleDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!interactive) return;
     draggingRef.current = true;
     e.currentTarget.setPointerCapture(e.pointerId);
-    setProbeB(fromX(clientToSvgX(e, w)));
+    const bNew = fromX(clientToSvgX(e, w));
+    const perp = agent.bx * -ay + agent.by * ax;
+    const basis = { agentId: agent.id, ax, ay, perp };
+    if (onPinBelief) {
+      onFocusAgent?.(agent.id);
+      setDragState({ ...basis, b: bNew });
+      pushLivePin(basis, bNew);
+    } else {
+      setLocalProbeB(bNew);
+    }
     onProbe?.();
   };
 
   const handleMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!interactive || !draggingRef.current) return;
-    setProbeB(fromX(clientToSvgX(e, w)));
+    const bNew = fromX(clientToSvgX(e, w));
+    if (onPinBelief && dragState) {
+      setDragState((prev) => (prev ? { ...prev, b: bNew } : null));
+      pushLivePin(dragState, bNew);
+    } else if (!onPinBelief) {
+      setLocalProbeB(bNew);
+    }
   };
 
   const handleUp = () => {
     if (!draggingRef.current) return;
     draggingRef.current = false;
-    // Trigger downhill roll effect by re-setting current probeB
-    setProbeB((cur) => (cur !== null ? cur + 1e-6 : null));
+    if (onPinBelief) {
+      setDragState(null);
+      onPinBelief(null);
+    } else {
+      setLocalProbeB((cur) => (cur !== null ? cur + 1e-6 : null));
+    }
   };
+
+  const highStrain = isHolding || agent.realityStrain > 0.25;
 
   return (
     <div className={`sr-diagram-card${interactive ? " interactive" : ""}`}>
@@ -287,8 +380,24 @@ export function FreeEnergyBowlSvg({
             ? `Free-Energy Bowl F(b) · #${agent.id}`
             : `Competing Bowls · #${agent.id}`}
         </span>
-        <span className="sr-mono" style={{ color: probeB !== null ? "#fde68a" : "#7dd3fc" }}>
-          {probeB !== null ? `−∂F/∂b ${forceVal >= 0 ? "+" : ""}${forceVal.toFixed(1)}` : `F = ${activeF.toFixed(2)}`}
+        <span
+          className="sr-mono"
+          style={{
+            color:
+              liveStrainPct >= 35
+                ? "#fda4af"
+                : isHolding || localProbeB !== null
+                  ? "#fde68a"
+                  : "#7dd3fc",
+          }}
+        >
+          {isHolding
+            ? liveStrainPct >= 10
+              ? `HOLD · F ${activeF.toFixed(1)} · Strain ${liveStrainPct}%`
+              : `HOLD · −∂F/∂b ${forceVal >= 0 ? "+" : ""}${forceVal.toFixed(1)}`
+            : localProbeB !== null
+              ? `−∂F/∂b ${forceVal >= 0 ? "+" : ""}${forceVal.toFixed(1)}`
+              : `F = ${activeF.toFixed(2)}`}
         </span>
       </div>
       <svg
@@ -340,7 +449,7 @@ export function FreeEnergyBowlSvg({
               y1={ballY}
               x2={ballX + arrowDx}
               y2={ballY}
-              stroke="#fbbf24"
+              stroke={liveStrainPct >= 35 ? "#fb7185" : "#fbbf24"}
               strokeWidth="2.1"
               strokeLinecap="round"
             />
@@ -350,22 +459,45 @@ export function FreeEnergyBowlSvg({
                   ? `${ballX + arrowDx + 3},${ballY} ${ballX + arrowDx - 3},${ballY - 3} ${ballX + arrowDx - 3},${ballY + 3}`
                   : `${ballX + arrowDx - 3},${ballY} ${ballX + arrowDx + 3},${ballY - 3} ${ballX + arrowDx + 3},${ballY + 3}`
               }
-              fill="#fbbf24"
+              fill={liveStrainPct >= 35 ? "#fb7185" : "#fbbf24"}
             />
           </>
+        )}
+
+        {highStrain && (
+          <circle
+            cx={ballX}
+            cy={ballY}
+            r="9.5"
+            fill="none"
+            stroke={liveStrainPct >= 35 ? "rgba(251,113,133,0.55)" : "rgba(251,191,36,0.45)"}
+            strokeWidth="1.4"
+          />
         )}
 
         <circle
           cx={ballX}
           cy={ballY}
-          r={probeB !== null ? "5.8" : "5"}
-          fill={probeB !== null ? "#fbbf24" : beliefVecColor(agent.bx, agent.by, 1)}
+          r={isHolding || localProbeB !== null ? "5.8" : "5"}
+          fill={
+            isHolding
+              ? liveStrainPct >= 35
+                ? "#fb7185"
+                : "#fbbf24"
+              : localProbeB !== null
+                ? "#fbbf24"
+                : beliefVecColor(agent.bx, agent.by, 1)
+          }
           stroke="#ffffff"
           strokeWidth="1.6"
         />
 
-        <text x={padX} y={h - 2} fontSize="8.5" fill="#cbd5e1">
-          {interactive ? "↔ drag ball up wall & release" : "world evidence"}
+        <text x={padX} y={h - 2} fontSize="8.5" fill={isHolding ? "#fde68a" : "#cbd5e1"}>
+          {isHolding
+            ? "pinning live agent — watch map recoil & jitter!"
+            : interactive
+              ? "↔ drag & hold ball up wall to pin live belief"
+              : "world evidence"}
         </text>
         <text x={w - padX} y={h - 2} textAnchor="end" fontSize="8.5" fill="#fda4af">
           {mode === "competing" ? "peer consensus" : `b* = ${bStar.toFixed(2)}`}

@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import type {
   FieldBeaconMode,
   FieldEventKind,
@@ -12,6 +13,7 @@ interface Props {
   snapshot: FieldSnapshot;
   activePreset: string | null;
   glideView: GlideViewState | null;
+  anchorRef?: RefObject<HTMLDivElement | null>;
   onGlideScrubStart: () => void;
   onGlideScrub: (progress: number) => void;
   onGlideScrubEnd: () => void;
@@ -24,6 +26,7 @@ interface Props {
   onAddInfluence: () => void;
   onClearInfluences: () => void;
   onHealAll: () => void;
+  onNoteForm?: (formId: string) => void;
 }
 
 function CompactSlider({
@@ -56,11 +59,15 @@ function CompactSlider({
   );
 }
 
+/**
+ * Converged Step 01 / Full Lab controls rendered cleanly inside the unified sidebar.
+ */
 export function LabSidebar({
   params,
   snapshot,
   activePreset,
   glideView,
+  anchorRef,
   onGlideScrubStart,
   onGlideScrub,
   onGlideScrubEnd,
@@ -73,150 +80,147 @@ export function LabSidebar({
   onAddInfluence,
   onClearInfluences,
   onHealAll,
+  onNoteForm,
 }: Props) {
   const m = snapshot.metrics;
   const beaconState: "off" | FieldBeaconMode = !params.beaconActive ? "off" : params.beaconMode;
 
+  const triggerPreset = (req: FieldTransitionRequest) => {
+    onNoteForm?.(req.id);
+    onTransitionTo(req);
+  };
+
   return (
-    <aside className="sr-sidebar">
-      <div className="sr-kicker">24 Exchangeable Minds · ℝ² Vector Space</div>
-      <h2 className="sr-chapter-title">Full Lab</h2>
-
-      <div className="sr-lab-status" style={{ marginTop: 6 }}>
-        <span>Emergent Form</span>
-        <strong className="sr-regime-tag">
-          {m.regimeLabel}
-          {m.treeDepth >= 2 ? ` · ${m.treeDepth + 1} tiers` : ""}
-        </strong>
-      </div>
-
-      <div className="sr-chip-group-label">Glide Laws (Zero Reset)</div>
-      <div className="sr-quick-presets sr-compact-chips">
-        <button
-          type="button"
-          className={`sr-chip${activePreset === "flock" ? " active" : ""}`}
-          onClick={() =>
-            onTransitionTo({
-              id: "flock",
-              label: "Living Flock",
-              target: {
-                certaintyFeedback: 0,
-                bmsSelectivity: 0.18,
-                binaryPrior: 0,
-                conformityCost: 0.16,
-                realityExposure: 0.18,
-                beaconActive: true,
-                beaconMode: "predator",
-                beaconX: 0.28,
-                beaconY: 0.04,
-                beaconRadius: 0.23,
-              },
-              duration: 2.4,
-            })
-          }
-        >
-          Flock
-        </button>
-        <button
-          type="button"
-          className={`sr-chip${activePreset === "millipus" ? " active" : ""}`}
-          onClick={() =>
-            onTransitionTo({
-              id: "millipus",
-              label: "2D Millipus",
-              target: {
-                certaintyFeedback: 0.02,
-                bmsSelectivity: 0.88,
-                binaryPrior: 0,
-                conformityCost: 0.30,
-                realityExposure: 0.06,
-                beaconActive: false,
-              },
-              duration: 2.4,
-            })
-          }
-        >
-          Millipus
-        </button>
-        <button
-          type="button"
-          className={`sr-chip${activePreset === "tribes" ? " active" : ""}`}
-          onClick={() =>
-            onTransitionTo({
-              id: "tribes",
-              label: "Binary Tribes",
-              target: {
-                certaintyFeedback: 0.02,
-                bmsSelectivity: 0.86,
-                binaryPrior: 1.0,
-                conformityCost: 0.35,
-                realityExposure: 0.06,
-                beaconActive: false,
-              },
-              duration: 2.4,
-            })
-          }
-        >
-          Tribes
-        </button>
-        <button
-          type="button"
-          className={`sr-chip${activePreset === "pyramid" ? " active" : ""}`}
-          onClick={() =>
-            onTransitionTo({
-              id: "pyramid",
-              label: "Self-Made Tree",
-              target: {
-                certaintyFeedback: 0.92,
-                bmsSelectivity: 0.34,
-                binaryPrior: 0,
-                conformityCost: 0.82,
-                realityExposure: 0.78,
-                beaconActive: false,
-              },
-              duration: 2.6,
-            })
-          }
-        >
-          Pyramid
-        </button>
-        <button
-          type="button"
-          className={`sr-chip${activePreset === "flat" ? " active" : ""}`}
-          onClick={() =>
-            onTransitionTo({
-              id: "flat",
-              label: "Flat Equals",
-              target: {
-                certaintyFeedback: 0,
-                bmsSelectivity: 0.20,
-                binaryPrior: 0,
-                conformityCost: 0.18,
-                realityExposure: 0.65,
-                beaconActive: false,
-              },
-              duration: 2.2,
-            })
-          }
-        >
-          Flat
-        </button>
-      </div>
-
-      {glideView && (
-        <div className="sr-lab-glide-wrap">
-          <GlideProgressBar
-            glide={glideView}
-            params={params}
-            showDetailsDrawer={false}
-            onScrubStart={onGlideScrubStart}
-            onScrub={onGlideScrub}
-            onScrubEnd={onGlideScrubEnd}
-            onToggleHold={onGlideToggleHold}
-            onReplay={onGlideReplay}
-          />
+    <div className="sr-lab-converged">
+      <div ref={anchorRef} className="sr-lab-preset-block">
+        <div className="sr-chip-group-label">Glide Laws (Zero Reset)</div>
+        <div className="sr-quick-presets sr-compact-chips">
+          <button
+            type="button"
+            className={`sr-chip${activePreset === "flock" ? " active" : ""}`}
+            onClick={() =>
+              triggerPreset({
+                id: "flock",
+                label: "Living Flock",
+                target: {
+                  certaintyFeedback: 0,
+                  bmsSelectivity: 0.18,
+                  binaryPrior: 0,
+                  conformityCost: 0.16,
+                  realityExposure: 0.18,
+                  beaconActive: true,
+                  beaconMode: "predator",
+                  beaconX: 0.28,
+                  beaconY: 0.04,
+                  beaconRadius: 0.23,
+                },
+                duration: 2.4,
+              })
+            }
+          >
+            Flock
+          </button>
+          <button
+            type="button"
+            className={`sr-chip${activePreset === "plurality" ? " active" : ""}`}
+            onClick={() =>
+              triggerPreset({
+                id: "plurality",
+                label: "2D Plurality",
+                target: {
+                  certaintyFeedback: 0.02,
+                  bmsSelectivity: 0.88,
+                  binaryPrior: 0,
+                  conformityCost: 0.30,
+                  realityExposure: 0.06,
+                  beaconActive: false,
+                },
+                duration: 2.4,
+              })
+            }
+          >
+            Plurality
+          </button>
+          <button
+            type="button"
+            className={`sr-chip${activePreset === "tribes" ? " active" : ""}`}
+            onClick={() =>
+              triggerPreset({
+                id: "tribes",
+                label: "Binary Tribes",
+                target: {
+                  certaintyFeedback: 0.02,
+                  bmsSelectivity: 0.86,
+                  binaryPrior: 1.0,
+                  conformityCost: 0.35,
+                  realityExposure: 0.06,
+                  beaconActive: false,
+                },
+                duration: 2.4,
+              })
+            }
+          >
+            Tribes
+          </button>
+          <button
+            type="button"
+            className={`sr-chip${activePreset === "pyramid" ? " active" : ""}`}
+            onClick={() =>
+              triggerPreset({
+                id: "pyramid",
+                label: "Self-Made Tree",
+                target: {
+                  certaintyFeedback: 0.92,
+                  bmsSelectivity: 0.34,
+                  binaryPrior: 0,
+                  conformityCost: 0.82,
+                  realityExposure: 0.78,
+                  beaconActive: false,
+                },
+                duration: 2.6,
+              })
+            }
+          >
+            Pyramid
+          </button>
+          <button
+            type="button"
+            className={`sr-chip${activePreset === "flat" ? " active" : ""}`}
+            onClick={() =>
+              triggerPreset({
+                id: "flat",
+                label: "Flat Equals",
+                target: {
+                  certaintyFeedback: 0,
+                  bmsSelectivity: 0.20,
+                  binaryPrior: 0,
+                  conformityCost: 0.18,
+                  realityExposure: 0.65,
+                  beaconActive: false,
+                },
+                duration: 2.2,
+              })
+            }
+          >
+            Flat
+          </button>
         </div>
-      )}
+
+        {glideView && (
+          <div className="sr-lab-glide-wrap">
+            <GlideProgressBar
+              glide={glideView}
+              params={params}
+              showDetailsDrawer={false}
+              onScrubStart={onGlideScrubStart}
+              onScrub={onGlideScrub}
+              onScrubEnd={onGlideScrubEnd}
+              onToggleHold={onGlideToggleHold}
+              onReplay={onGlideReplay}
+            />
+          </div>
+        )}
+      </div>
 
       <div className="sr-chip-group-label">Trigger Events (Keep Sliders)</div>
       <div className="sr-quick-presets sr-compact-chips sr-event-chips">
@@ -258,7 +262,7 @@ export function LabSidebar({
         />
         <CompactSlider
           label="Binary Worldview (Either-Or)"
-          hint="0% 360° Millipus pluralism · 100% 1D binary axis"
+          hint="0% 360° Plurality · 100% 1D binary axis"
           value={params.binaryPrior}
           onChange={(v) => {
             onSelectPreset(null);
@@ -276,7 +280,7 @@ export function LabSidebar({
         />
         <CompactSlider
           label="Reality Exposure"
-          hint="World noise on rim vs sheltered interior"
+          hint="Rim passersby contact · evangelical vs binary outrage"
           value={params.realityExposure}
           onChange={(v) => {
             onSelectPreset(null);
@@ -423,11 +427,11 @@ export function LabSidebar({
         <div className="sr-color-strip-row">
           <span className="dot amber" />
           <span>
-            <strong>Gold</strong> Apex · <strong style={{ color: "#d8b4fe" }}>Violet</strong> PIMO ·{" "}
-            <strong style={{ color: "#f8fafc" }}>White</strong> Reality
+            <strong>Gold</strong> Apex/Convert · <strong style={{ color: "#d8b4fe" }}>Violet</strong> PIMO ·{" "}
+            <strong style={{ color: "#f8fafc" }}>◆</strong> Influence
           </span>
         </div>
       </div>
-    </aside>
+    </div>
   );
 }

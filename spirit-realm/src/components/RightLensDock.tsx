@@ -37,6 +37,7 @@ interface Props {
   onSelectAgent: (id: number | null, toggle?: boolean) => void;
   onSelectIds?: (ids: number[]) => void;
   onDragBelief: (agentId: number | null, bx?: number, by?: number) => void;
+  onPinBelief?: (agentId: number | null, bx?: number, by?: number) => void;
   onDragInfluenceBelief?: (id: number, bx: number, by: number) => void;
   onRemoveInfluence?: (id: number) => void;
   onOpenContextMenu?: (menu: ContextMenuState | null) => void;
@@ -569,6 +570,7 @@ export function RightLensDock({
   onSelectAgent,
   onSelectIds,
   onDragBelief,
+  onPinBelief,
   onDragInfluenceBelief,
   onRemoveInfluence,
   onOpenContextMenu,
@@ -1003,7 +1005,7 @@ export function RightLensDock({
                     <i key={ag.id} style={{ background: beliefVecColor(ag.bx, ag.by, 1) }} />
                   ))}
                 </span>
-                <strong>{selectedAgents.length} Minds</strong>
+                <strong>{selectedAgents.length} Agents</strong>
                 <span className="sr-pip-sub">Batch edit</span>
               </>
             ) : (
@@ -1017,7 +1019,7 @@ export function RightLensDock({
                     borderColor: beliefVecColor(a.sx, a.sy, 1),
                   }}
                 />
-                <strong>Mind #{a.id}</strong>
+                <strong>Agent #{a.id}</strong>
                 <span className="sr-pip-sub">
                   {primaryId !== null ? `Tier ${a.tierDepth}` : "Click any node"}
                 </span>
@@ -1039,7 +1041,7 @@ export function RightLensDock({
           <div className="sr-pip-content">
             <div className="sr-status-pill">
               {isMulti
-                ? `Multi-Selection (${selectedAgents.length} minds · tune below)`
+                ? `Multi-Selection (${selectedAgents.length} agents · tune below)`
                 : roleSummary}
             </div>
             <div className="sr-compact-strip">
@@ -1130,7 +1132,7 @@ export function RightLensDock({
                       onClick={() => onSelectAgent(it.id, false)}
                     >
                       <span>
-                        {a.parentId === it.id ? "★ " : "→ "}Mind #{it.id}
+                        {a.parentId === it.id ? "★ " : "→ "}Agent #{it.id}
                       </span>
                       <span className="sr-mono">
                         W {it.w.toFixed(2)} · ln {it.logRatio >= 0 ? "+" : ""}
@@ -1152,7 +1154,7 @@ export function RightLensDock({
                       className="sr-trust-row"
                       onClick={() => onSelectAgent(it.id, false)}
                     >
-                      <span>← Mind #{it.id}</span>
+                      <span>← Agent #{it.id}</span>
                       <span
                         className="sr-mono"
                         style={{ color: it.asym > 0.12 ? "#fcd34d" : "#94a3b8" }}
@@ -1301,7 +1303,15 @@ export function RightLensDock({
         </div>
         {openSections.bowls && (
           <div className="sr-pip-content">
-            <FreeEnergyBowlSvg agent={a} snapshot={snapshot} W={W} mode="competing" />
+            <FreeEnergyBowlSvg
+              agent={a}
+              snapshot={snapshot}
+              W={W}
+              mode="competing"
+              interactive={Boolean(onPinBelief)}
+              onPinBelief={onPinBelief}
+              onFocusAgent={(id) => onSelectAgent(id, false)}
+            />
             <PerceptionVsActionSvg agent={a} snapshot={snapshot} W={W} />
             {params.enablePlanning && <EfePolicyBars agent={a} />}
           </div>

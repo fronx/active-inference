@@ -144,14 +144,30 @@ function drawMorphingMind(
   maskGap: number,
 ) {
   const m = clamp(wingMorph, 0, 1);
+  // Ultra-fast 2-ring bioluminescent optical halation (zero shadowBlur!)
+  ctx.fillStyle = beliefVecColor(sx, sy, 0.11);
+  ctx.beginPath();
+  ctx.arc(ax, ay, r * 1.95, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = beliefVecColor(bx, by, 0.15);
+  ctx.beginPath();
+  ctx.arc(ax, ay, r * 1.38, 0, Math.PI * 2);
+  ctx.fill();
+
   if (m < 0.04) {
-    ctx.fillStyle = beliefVecColor(bx, by, 0.98);
+    ctx.fillStyle = beliefVecColor(bx, by, 0.94);
     ctx.beginPath();
-    ctx.arc(ax, ay, maskGap > 0.18 ? r - 2.6 : r - 1.7, 0, Math.PI * 2);
+    ctx.arc(ax, ay, maskGap > 0.18 ? r - 2.6 : r - 1.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle translucent cellular nucleus specular sheen
+    ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.beginPath();
+    ctx.arc(ax - r * 0.24, ay - r * 0.24, Math.max(1.5, r * 0.24), 0, Math.PI * 2);
     ctx.fill();
 
     ctx.strokeStyle = beliefVecColor(sx, sy, 1.0);
-    ctx.lineWidth = maskGap > 0.18 ? 4.4 : 2.2;
+    ctx.lineWidth = maskGap > 0.18 ? 4.4 : 2.3;
     ctx.beginPath();
     ctx.arc(ax, ay, r, 0, Math.PI * 2);
     ctx.stroke();
@@ -190,11 +206,17 @@ function drawMorphingMind(
     else ctx.lineTo(px, py);
   }
   ctx.closePath();
-  ctx.fillStyle = beliefVecColor(bx, by, 0.97);
+  ctx.fillStyle = beliefVecColor(bx, by, 0.94);
   ctx.fill();
   ctx.strokeStyle = beliefVecColor(sx, sy, 0.99);
-  ctx.lineWidth = maskGap > 0.18 ? 3.4 - 0.9 * smoothM : 2.1 - 0.8 * smoothM;
+  ctx.lineWidth = maskGap > 0.18 ? 3.4 - 0.9 * smoothM : 2.1 - 0.75 * smoothM;
   ctx.stroke();
+
+  // Translucent luminous spine/core highlight so swimming organisms glow cleanly
+  ctx.fillStyle = "rgba(255, 255, 255, 0.34)";
+  ctx.beginPath();
+  ctx.arc(r * 0.22 * smoothM, 0, Math.max(1.4, r * 0.20), 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 }
 
@@ -260,7 +282,7 @@ function computeProjectionTargets(
     byDepth[d].push(i);
   }
 
-  // If the collective is completely flat (e.g. Living Flock / Millipus), keep spatial positions cleanly
+  // If the collective is completely flat (e.g. Living Flock / 2D Plurality), keep spatial positions cleanly
   if (maxDepth === 0) {
     for (let i = 0; i < N; i++) {
       outX[i] = agents[i].x;
@@ -456,8 +478,8 @@ export function FieldCanvas({
     const vp = getViewport(cw, ch, hasRight, wideLeft, camRef.current);
     vpRef.current = vp;
 
-    // 1. Cached Obsidian Backdrop + Subtle Dot Grid (zero per-frame gradient/grid recompute!)
-    const bgKey = `${cw}x${ch}@${dpr}:${hasRight ? 1 : 0}:${wideLeft ? 1 : 0}`;
+    // 1. Cached Deep-Indigo Bioluminescent Soup Backdrop + Delicate Dark-Field Grid (zero per-frame recompute!)
+    const bgKey = `${cw}x${ch}@${dpr}:${hasRight ? 1 : 0}:${wideLeft ? 1 : 0}:soup1`;
     if (!bgCacheRef.current || bgCacheRef.current.key !== bgKey) {
       const off = bgCacheRef.current?.canvas ?? document.createElement("canvas");
       off.width = targetW;
@@ -467,19 +489,33 @@ export function FieldCanvas({
         bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         const bg = bctx.createRadialGradient(
           vp.baseCx,
-          vp.baseCy - 40,
-          20,
+          vp.baseCy - 26,
+          24,
           vp.baseCx,
           vp.baseCy,
-          Math.max(cw, ch) * 0.72,
+          Math.max(cw, ch) * 0.78,
         );
-        bg.addColorStop(0, "#0f1729");
-        bg.addColorStop(0.55, "#090d16");
-        bg.addColorStop(1, "#05070d");
+        bg.addColorStop(0, "#17224a");
+        bg.addColorStop(0.48, "#0e1530");
+        bg.addColorStop(1, "#070b18");
         bctx.fillStyle = bg;
         bctx.fillRect(0, 0, cw, ch);
 
-        bctx.fillStyle = "rgba(148, 163, 184, 0.08)";
+        // Subtle warm/cool dark-field atmospheric depth in outer corners
+        const cornerCool = bctx.createRadialGradient(
+          vp.padLeft + 60,
+          vp.padTop + 40,
+          10,
+          vp.padLeft + 60,
+          vp.padTop + 40,
+          Math.max(cw, ch) * 0.42,
+        );
+        cornerCool.addColorStop(0, "rgba(79, 70, 229, 0.08)");
+        cornerCool.addColorStop(1, "rgba(79, 70, 229, 0)");
+        bctx.fillStyle = cornerCool;
+        bctx.fillRect(0, 0, cw, ch);
+
+        bctx.fillStyle = "rgba(165, 195, 255, 0.065)";
         const step = 44;
         for (let gx = vp.baseCx % step; gx < cw; gx += step) {
           for (let gy = vp.baseCy % step; gy < ch; gy += step) {
@@ -498,6 +534,120 @@ export function FieldCanvas({
     const hierPresence = clamp((metrics.hierarchyAsymmetry - 0.12) / 0.34, 0, 1);
     const hullPresence = clamp(1 - (metrics.hierarchyAsymmetry - 0.16) / 0.22, 0, 1);
     const apexPresence = clamp((metrics.hierarchyAsymmetry - 0.18) / 0.22, 0, 1);
+
+    // 1.0 Math-Driven Ambient Bioluminescent Soup Washes ("The Medium Is the Field")
+    //     Every wash is computed strictly from live clusters, Predators/Enraged/Apostates, and Reality/Influences!
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    if (curProj === "space") {
+      // Cluster belief-field washes diffusing softly into the surrounding indigo soup
+      for (const cl of clusters) {
+        if (cl.size < 2) continue;
+        const [cxS, cyS] = toScreen(cl.x, cl.y, vp);
+        const washR = Math.max(170, Math.min(0.46, cl.radius + 0.18) * vp.scale * 1.95);
+        const [r, g, b] = beliefVecRGB(cl.meanBx, cl.meanBy);
+        const weight = clamp(cl.size / 14, 0.28, 1);
+        const alpha = (0.08 + 0.09 * metrics.localCoherence) * weight;
+        const wGrad = ctx.createRadialGradient(cxS, cyS, 12, cxS, cyS, washR);
+        wGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
+        wGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.34).toFixed(3)})`);
+        wGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+        ctx.fillStyle = wGrad;
+        ctx.beginPath();
+        ctx.arc(cxS, cyS, washR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Active Predator warm ember atmospheric wash (or tranquil mint when Converted!)
+      if (beacon.active && beacon.strength > 0.02) {
+        const [bxS, byS] = toScreen(beacon.x, beacon.y, vp);
+        const bs = beacon.strength;
+        if (beacon.mode === "predator") {
+          const h = clamp(beacon.predHostility, 0, 1);
+          const washR = Math.max(220, beacon.radius * vp.scale * 2.55);
+          const pGrad = ctx.createRadialGradient(bxS, byS, 10, bxS, byS, washR);
+          if (beacon.predConverted) {
+            pGrad.addColorStop(0, `rgba(52, 211, 153, ${(0.14 * bs).toFixed(3)})`);
+            pGrad.addColorStop(0.55, `rgba(34, 211, 238, ${(0.05 * bs).toFixed(3)})`);
+            pGrad.addColorStop(1, "rgba(52, 211, 153, 0)");
+          } else {
+            pGrad.addColorStop(0, `rgba(249, 115, 22, ${(0.20 * h * bs).toFixed(3)})`);
+            pGrad.addColorStop(0.52, `rgba(244, 63, 94, ${(0.085 * h * bs).toFixed(3)})`);
+            pGrad.addColorStop(1, "rgba(249, 115, 22, 0)");
+          }
+          ctx.fillStyle = pGrad;
+          ctx.beginPath();
+          ctx.arc(bxS, byS, washR, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Counter-Reality cool translucent pool of light in the fluid
+          const [tr, tg, tb] = beliefVecRGB(beacon.targetBx, beacon.targetBy);
+          const washR = Math.max(175, beacon.radius * vp.scale * 2.2);
+          const rGrad = ctx.createRadialGradient(bxS, byS, 8, bxS, byS, washR);
+          rGrad.addColorStop(0, `rgba(${tr}, ${tg}, ${tb}, ${(0.13 * bs).toFixed(3)})`);
+          rGrad.addColorStop(0.55, `rgba(226, 232, 240, ${(0.05 * bs).toFixed(3)})`);
+          rGrad.addColorStop(1, `rgba(${tr}, ${tg}, ${tb}, 0)`);
+          ctx.fillStyle = rGrad;
+          ctx.beginPath();
+          ctx.arc(bxS, byS, washR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Enraged outsiders & endogenous Apostates bleed warm ember washes into the soup
+      for (const wc of worldCitizens) {
+        if (wc.stage !== "enraged") continue;
+        const [wx, wy] = toScreen(wc.x, wc.y, vp);
+        const washR = 145;
+        const eGrad = ctx.createRadialGradient(wx, wy, 6, wx, wy, washR);
+        eGrad.addColorStop(0, `rgba(249, 115, 22, ${(0.13 * wc.outrage).toFixed(3)})`);
+        eGrad.addColorStop(1, "rgba(249, 115, 22, 0)");
+        ctx.fillStyle = eGrad;
+        ctx.beginPath();
+        ctx.arc(wx, wy, washR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Placed External Influences (◆) diffuse soft translucent light pools
+      for (const inf of influences) {
+        const [ix, iy] = toScreen(inf.x, inf.y, vp);
+        const [ir, ig, ib] = beliefVecRGB(inf.bx, inf.by);
+        const washR = Math.max(150, inf.radius * vp.scale * 2.0);
+        const iGrad = ctx.createRadialGradient(ix, iy, 6, ix, iy, washR);
+        iGrad.addColorStop(0, `rgba(${ir}, ${ig}, ${ib}, 0.12)`);
+        iGrad.addColorStop(1, `rgba(${ir}, ${ig}, ${ib}, 0)`);
+        ctx.fillStyle = iGrad;
+        ctx.beginPath();
+        ctx.arc(ix, iy, washR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Subtle drifting dark-field micro-motes giving buoyant submerged depth (28 ultra-cheap specks)
+    const moteT = snap.t * 0.14;
+    for (let k = 0; k < 28; k++) {
+      const seedA = k * 1.6180339;
+      const nx = (((seedA * 3.7) % 1) + 1) % 1;
+      const ny = (((seedA * 6.3) % 1) + 1) % 1;
+      const mx =
+        vp.padLeft +
+        nx * (cw - vp.padLeft - vp.padRight) +
+        Math.sin(moteT + k * 0.9) * 14;
+      const my =
+        vp.padTop +
+        ny * (ch - vp.padTop - vp.padBottom) +
+        Math.cos(moteT * 0.85 + k * 1.3) * 11;
+      const mAlpha = 0.045 + 0.065 * (0.5 + 0.5 * Math.sin(moteT * 1.8 + k * 2.1));
+      const mRad = 0.9 + (k % 3) * 0.45;
+      ctx.fillStyle =
+        k % 5 === 0
+          ? `rgba(165, 243, 252, ${mAlpha.toFixed(3)})`
+          : `rgba(199, 210, 254, ${mAlpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(mx, my, mRad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
 
     // Compute 100% read-only display positions for the active projection (smooth glide on switch!)
     const disp = dispRef.current;
@@ -609,7 +759,52 @@ export function FieldCanvas({
       ctx.restore();
     }
 
-    // 1B. Soft Multi-Hue Emergent Cluster Hulls (Interaction Space only — physical hulls!)
+    // 1B. Translucent Bioluminescent Collective Membranes & Multi-Hue Cluster Hulls (Interaction Space!)
+    //     When Intolerance, Conformity, or Hierarchy rises, the collective's live Markov-blanket membrane condenses!
+    if (curProj === "space") {
+      const membraneStrength = clamp(
+        hierPresence * 0.78 +
+          curParams.bmsSelectivity * 0.42 +
+          curParams.conformityCost * 0.36 -
+          0.26,
+        0,
+        1,
+      );
+      if (membraneStrength > 0.04) {
+        for (const cl of clusters) {
+          if (cl.size < 4) continue;
+          const [hx, hy] = toScreen(cl.x, cl.y, vp);
+          const hr = Math.min(0.40, Math.max(0.14, cl.radius * 1.08)) * vp.scale;
+          const [r, g, b] = beliefVecRGB(cl.meanBx, cl.meanBy);
+          const mAlpha = membraneStrength * clamp((cl.size - 3) / 6, 0.35, 1);
+          ctx.save();
+          // Soft translucent interior fluid-lens veil
+          const mGrad = ctx.createRadialGradient(hx, hy, hr * 0.12, hx, hy, hr);
+          mGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(0.045 * mAlpha).toFixed(3)})`);
+          mGrad.addColorStop(0.76, `rgba(99, 102, 241, ${(0.065 * mAlpha).toFixed(3)})`);
+          mGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${(0.12 * mAlpha).toFixed(3)})`);
+          ctx.fillStyle = mGrad;
+          ctx.beginPath();
+          ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Double-pass optical halation membrane rim (wide soft glow + crisp luminous filament!)
+          ctx.strokeStyle = `rgba(199, 226, 255, ${(0.12 * mAlpha).toFixed(3)})`;
+          ctx.lineWidth = 7.5;
+          ctx.beginPath();
+          ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = `rgba(226, 240, 255, ${(0.44 * mAlpha).toFixed(3)})`;
+          ctx.lineWidth = 1.45;
+          ctx.beginPath();
+          ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
     if (curProj === "space" && hullPresence > 0.02 && clusters.length >= 2) {
       for (const cl of clusters) {
         if (cl.size < 3) continue;
@@ -631,8 +826,8 @@ export function FieldCanvas({
         ctx.fill();
 
         ctx.setLineDash([5, 5]);
-        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${0.44 * clFade})`;
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${0.46 * clFade})`;
+        ctx.lineWidth = 1.25;
         ctx.beginPath();
         ctx.arc(hx, hy, hr * 0.92, 0, Math.PI * 2);
         ctx.stroke();
@@ -1233,9 +1428,15 @@ export function FieldCanvas({
       } else if (isTouchingSel) {
         ctx.strokeStyle = `rgba(251, 191, 36, ${0.96 * asymFade})`;
       } else {
+        // Soft optical halation bloom pass underneath the crisp luminous deference tendril (zero shadowBlur!)
+        ctx.strokeStyle = beliefVecColor(parent.sx, parent.sy, 0.16 * asymFade);
+        ctx.lineWidth = lw * 3.1;
+        ctx.lineCap = "round";
+        ctx.stroke();
+
         const grad = ctx.createLinearGradient(px, py, cx, cy);
-        const topAlpha = (parent.tierDepth === 0 ? 0.88 : 0.76) * asymFade;
-        const botAlpha = (parent.tierDepth === 0 ? 0.56 : 0.44) * asymFade;
+        const topAlpha = (parent.tierDepth === 0 ? 0.90 : 0.78) * asymFade;
+        const botAlpha = (parent.tierDepth === 0 ? 0.58 : 0.46) * asymFade;
         grad.addColorStop(0, beliefVecColor(parent.sx, parent.sy, topAlpha));
         grad.addColorStop(1, beliefVecColor(child.sx, child.sy, botAlpha));
         ctx.strokeStyle = grad;
@@ -1297,8 +1498,10 @@ export function FieldCanvas({
       }
     }
 
-    // 6. Living Motion Trails (Interaction Space only — scaled smoothly by wingMorph!)
+    // 6. Swimmy Bioluminescent Wakes (Interaction Space only — scaled smoothly by wingMorph!)
     if (curProj === "space") {
+      ctx.save();
+      ctx.lineCap = "round";
       for (const a of agents) {
         if (!a.alive || a.wingMorph < 0.06 || a.trail.length < 2) continue;
         const tLen = a.trail.length;
@@ -1308,8 +1511,6 @@ export function FieldCanvas({
           const eIdx = Math.floor(((b + 1) * (tLen - 1)) / 3);
           if (eIdx <= sIdx) continue;
           const frac = (b + 1) / 3;
-          ctx.strokeStyle = beliefVecColor(a.bx, a.by, frac * 0.34 * spScale);
-          ctx.lineWidth = 0.8 + frac * 1.5;
           ctx.beginPath();
           const [x0, y0] = toScreen(a.trail[sIdx].x, a.trail[sIdx].y, vp);
           ctx.moveTo(x0, y0);
@@ -1317,9 +1518,17 @@ export function FieldCanvas({
             const [xk, yk] = toScreen(a.trail[k].x, a.trail[k].y, vp);
             ctx.lineTo(xk, yk);
           }
+          // Soft outer bioluminescent wake bloom
+          ctx.strokeStyle = beliefVecColor(a.bx, a.by, frac * 0.12 * spScale);
+          ctx.lineWidth = 3.2 + frac * 3.0;
+          ctx.stroke();
+          // Crisp luminous inner filament wake
+          ctx.strokeStyle = beliefVecColor(a.bx, a.by, frac * 0.42 * spScale);
+          ctx.lineWidth = 0.85 + frac * 1.55;
           ctx.stroke();
         }
       }
+      ctx.restore();
     }
 
     // 7. 24 100%-Exchangeable Minds (Morphing Orbs <-> Swept Wings + X-Ray Overlays!)
@@ -1513,6 +1722,23 @@ export function FieldCanvas({
         ctx.setLineDash([]);
       }
 
+      // Active Inference Reality-Misalignment Strain halo & live prediction-error cue!
+      if (a.realityStrain > 0.12 || a.isBeliefPinned) {
+        const sLevel = a.isBeliefPinned ? Math.max(0.45, a.realityStrain) : a.realityStrain;
+        const pulse = 0.5 + 0.5 * Math.sin(snap.t * 8.5 + a.id * 1.3);
+        const sRad = r + 7.5 + sLevel * 7 + pulse * 3.2;
+        ctx.strokeStyle =
+          sLevel > 0.45
+            ? `rgba(251, 113, 133, ${(0.38 + 0.48 * sLevel).toFixed(2)})`
+            : `rgba(251, 191, 36, ${(0.35 + 0.45 * sLevel).toFixed(2)})`;
+        ctx.lineWidth = 1.6 + sLevel * 1.4;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(ax, ay, sRad, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
       // Predator hit flash ring
       if (a.hitFlash > 0.05) {
         ctx.strokeStyle = `rgba(244, 63, 94, ${a.hitFlash})`;
@@ -1533,7 +1759,25 @@ export function FieldCanvas({
         ctx.stroke();
       }
 
-      if (isApex) {
+      if (a.isBeliefPinned || a.realityStrain > 0.34) {
+        const txt = a.isBeliefPinned
+          ? `PINNED #${a.id} · F ${a.freeEnergy.toFixed(1)}`
+          : `MISALIGNED #${a.id} · ${Math.round(a.realityStrain * 100)}%`;
+        ctx.font = "650 9px -apple-system, BlinkMacSystemFont, sans-serif";
+        const tw = ctx.measureText(txt).width + 12;
+        ctx.fillStyle = "rgba(7, 11, 20, 0.92)";
+        ctx.beginPath();
+        ctx.roundRect(ax - tw / 2, ay - r - 26, tw, 15.5, 7.5);
+        ctx.fill();
+        ctx.strokeStyle =
+          a.realityStrain > 0.45 ? "rgba(251, 113, 133, 0.85)" : "rgba(251, 191, 36, 0.82)";
+        ctx.lineWidth = 1.15;
+        ctx.stroke();
+        ctx.fillStyle = a.realityStrain > 0.45 ? "#fda4af" : "#fde68a";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, ax, ay - r - 18);
+      } else if (isApex) {
         ctx.globalAlpha = apexPresence;
         const txt = `SELF-MADE APEX · #${a.id}`;
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
@@ -1619,10 +1863,10 @@ export function FieldCanvas({
         ctx.textAlign = "center";
         const tag =
           a.certaintyTrust !== null
-            ? `Mind #${a.id} · αᵢ ${Math.round(a.certaintyTrust * 100)}%`
+            ? `Agent #${a.id} · αᵢ ${Math.round(a.certaintyTrust * 100)}%`
             : isCustom
-              ? `Mind #${a.id} · custom`
-              : `Mind #${a.id}`;
+              ? `Agent #${a.id} · custom`
+              : `Agent #${a.id}`;
         ctx.fillText(tag, ax, ay + r + 15);
       } else if (isCustom && !hasSel) {
         ctx.font = "600 8.5px ui-monospace, SFMono-Regular, monospace";
@@ -1789,10 +2033,10 @@ export function FieldCanvas({
       ctx.save();
       const axisCaption =
         curProj === "space"
-          ? "Click / Shift+drag minds for detail dock  ·  Drag rim dots  ·  Shift+click empty = place ◆ Influence"
+          ? "Click / Shift+drag agents for detail dock  ·  Drag rim dots  ·  Shift+click empty = place ◆ Influence"
           : curProj === "belief"
             ? "x, y = private stance b ∈ ℝ² (drag dots/selection or ◆)  ·  Shift+drag = box-select"
-            : "y = emergent deference tier (read-only)  ·  Click / Shift+drag minds to adjust properties";
+            : "y = emergent deference tier (read-only)  ·  Click / Shift+drag agents to adjust properties";
       ctx.font = "500 10px ui-monospace, SFMono-Regular, monospace";
       ctx.fillStyle = "rgba(148, 163, 184, 0.68)";
       ctx.textAlign = "center";

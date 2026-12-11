@@ -15,7 +15,7 @@
  *   1. Variational perception & flocking  : db_i/dt = -k_b * dF_i/db_i, dx_i/dt = v_i
  *   2. Active public speech (conformity)  : ds_i/dt = -k_s * dF_i/ds_i  (spontaneous PIMO when b_i != s_i)
  *   3. Local Bayesian Model Selection     : ell_ij* = C_0 - 0.5 * Pi_bms * ||s_i - s_j||^2
- *   4. Explicit Binary Worldview Prior    : collapses 360° 2D pluralism (Millipus) onto a 1D binary axis (+/- e_1)!
+ *   4. Explicit Binary Worldview Prior    : collapses 360° 2D Plurality onto a 1D binary axis (+/- e_1)!
  *   5. Bayesian Certainty Deferral (alpha): + alpha * ln(sigma_i^2 / sigma_j^2)  (breaks symmetry -> N-tier tree!)
  *   6. Multi-Step Expected Free Energy    : G(pi) = Pragmatic Risk - Epistemic Info Gain (spatial & social rollouts)
  */
@@ -34,7 +34,7 @@ export interface FieldParams {
   certaintyFeedback: number;
   /** 0 = open trusting web · 1 = sharp disagreement severs pairwise trust W_ij (creates pluralism/tribes/shunning) */
   bmsSelectivity: number;
-  /** 0 = open 360° 2D semantic space (Millipus pluralism) · 1 = strict either-or 2-pole axis (Binary Tribes) */
+  /** 0 = open 360° 2D semantic space (2D Plurality) · 1 = strict either-or 2-pole axis (Binary Tribes) */
   binaryPrior: number;
   /** Social conformity cost on public speech s_i (creates spontaneous PIMO masks when reality opposes mentors) */
   conformityCost: number;
@@ -102,6 +102,10 @@ export interface FieldAgent {
   /** Instantaneous surprise & variational Free Energy F_i */
   surprise: number;
   freeEnergy: number;
+  /** Sustained precision-weighted reality misalignment strain in [0, 1] (drives motor miscalibration & recoil) */
+  realityStrain: number;
+  /** True while the user actively pins this agent's private belief b_i (Free-Energy Bowl or Belief Space) */
+  isBeliefPinned: boolean;
   /** Mean incoming & outgoing local trust */
   inTrust: number;
   outTrust: number;
@@ -239,11 +243,11 @@ export interface FieldMetrics {
   convertCount: number;
   enragedCount: number;
   aliveCount: number;
-  /** Local coherence inside trusted neighborhoods (high in Flock, Millipus, Tribes & Pyramid!) */
+  /** Local coherence inside trusted neighborhoods (high in Flock, Plurality, Tribes & Pyramid!) */
   localCoherence: number;
-  /** Global uniformity across all 24 minds (low in Millipus & Tribes, high in Flock & Pyramid!) */
+  /** Global uniformity across all 24 agents (low in Plurality & Tribes, high in Flock & Pyramid!) */
   globalConsensus: number;
-  /** Angular diversity across clusters in [0, 1] (high in 2D Pluralistic Millipus, collapsed in Binary Tribes!) */
+  /** Angular diversity across clusters in [0, 1] (high in 2D Plurality, collapsed in Binary Tribes!) */
   dimensionality: number;
   apexId: number;
   regimeLabel: string;
@@ -439,11 +443,12 @@ export class UnifiedFieldEngine {
   private predConvertedLogged = false;
   private beaconDragged = false;
   private draggedCitizenId = -1;
-  private draggedBeliefs = new Map<number, { bx: number; by: number }>();
+  private draggedBeliefs = new Map<number, { bx: number; by: number; preservePrior: boolean }>();
   private beaconStrength = 0;
   private beaconTargetBx = -1;
   private beaconTargetBy = 0;
   private prophetBoost = new Float64Array(FIELD_N);
+  private doubtBoost = new Float64Array(FIELD_N);
   private predCooldown = 0;
   private apostateLogged = new Uint8Array(FIELD_N);
   private citizenStageLogged = new Uint8Array(12); // 0=citizen, 1=convert, 2=enraged
@@ -517,22 +522,26 @@ export class UnifiedFieldEngine {
   }
 
   /**
-   * Direct Belief-Space manipulation: grab one or multiple selected minds in Belief Space and move their
-   * private beliefs b_i! Public speech s_i and neighbors' trust W_ji remain 100% live Active Inference.
+   * Direct Belief-Space / Free-Energy Bowl manipulation: grab one or multiple selected agents and pin their
+   * private beliefs b_i! Public speech s_i, trust W_ji, and behavioral strain remain 100% live Active Inference.
+   * Pass preservePrior=true (e.g. from Free-Energy Bowl) so releasing lets real -dF/db roll the belief back downhill!
    */
   public setDraggedBelief(
     agentId: number | null,
     bx?: number,
     by?: number,
     groupIds?: number[],
+    preservePrior = false,
   ): void {
     if (agentId === null || agentId < 0 || agentId >= FIELD_N) {
       this.draggedBeliefs.clear();
+      for (let i = 0; i < this.agents.length; i++) this.agents[i].isBeliefPinned = false;
       return;
     }
     const lead = this.agents[agentId];
     if (!lead || !lead.alive) {
       this.draggedBeliefs.clear();
+      for (let i = 0; i < this.agents.length; i++) this.agents[i].isBeliefPinned = false;
       return;
     }
     let nx = bx ?? lead.bx;
@@ -548,6 +557,7 @@ export class UnifiedFieldEngine {
       groupIds && groupIds.length > 1 && groupIds.includes(agentId) ? groupIds : [agentId];
 
     this.draggedBeliefs.clear();
+    for (let i = 0; i < this.agents.length; i++) this.agents[i].isBeliefPinned = false;
     for (const id of targets) {
       const ag = this.agents[id];
       if (!ag || !ag.alive) continue;
@@ -558,11 +568,14 @@ export class UnifiedFieldEngine {
         tx = (tx / tMag) * 1.08;
         ty = (ty / tMag) * 1.08;
       }
-      this.draggedBeliefs.set(id, { bx: tx, by: ty });
+      this.draggedBeliefs.set(id, { bx: tx, by: ty, preservePrior });
       ag.bx = tx;
       ag.by = ty;
-      this.priorBx[id] = tx;
-      this.priorBy[id] = ty;
+      ag.isBeliefPinned = true;
+      if (!preservePrior) {
+        this.priorBx[id] = tx;
+        this.priorBy[id] = ty;
+      }
       ag.maskGap = clamp(Math.hypot(ag.sx - ag.bx, ag.sy - ag.by) / 2, 0, 1);
     }
   }
@@ -610,7 +623,7 @@ export class UnifiedFieldEngine {
         conformityCost: null,
       });
       this.pushEvent(
-        valid.length === 1 ? `Reset Mind #${valid[0].id} to Global` : `Reset ${valid.length} Minds to Global`,
+        valid.length === 1 ? `Reset Agent #${valid[0].id} to Global` : `Reset ${valid.length} Agents to Global`,
         "calm",
       );
       return;
@@ -624,10 +637,18 @@ export class UnifiedFieldEngine {
       if (action === "certainty") {
         a.sigma2 = 0.012;
         this.prophetBoost[a.id] = 4.2;
+        this.doubtBoost[a.id] = 0;
       } else if (action === "doubt") {
-        a.sigma2 = Math.max(a.sigma2, 0.65);
-        a.exposure = Math.max(a.exposure, 0.72);
+        // Symmetric with Certainty: inflate variance with a 4.2s hold timer AND soften dogmatic conviction ||b|| toward neutral!
+        a.sigma2 = clamp(Math.max(a.sigma2 + 0.14, 0.80), 0.012, 0.92);
+        a.exposure = Math.max(a.exposure, 0.78);
         this.prophetBoost[a.id] = 0;
+        this.doubtBoost[a.id] = 4.2;
+        a.bx *= 0.55;
+        a.by *= 0.55;
+        this.priorBx[a.id] = a.bx;
+        this.priorBy[a.id] = a.by;
+        a.maskGap = clamp(Math.hypot(a.sx - a.bx, a.sy - a.by) / 2, 0, 1);
       } else if (action === "flip_belief") {
         const mag = Math.hypot(a.bx, a.by);
         const fx = mag > 0.14 ? (-a.bx / mag) * Math.max(0.82, mag) : -0.88;
@@ -647,14 +668,14 @@ export class UnifiedFieldEngine {
       action === "certainty"
         ? valid.length === 1
           ? `CERTAINTY · #${valid[0].id}`
-          : `CERTAINTY · ${valid.length} MINDS`
+          : `CERTAINTY · ${valid.length} AGENTS`
         : action === "doubt"
           ? valid.length === 1
             ? `DOUBT · #${valid[0].id}`
-            : `DOUBT · ${valid.length} MINDS`
+            : `DOUBT · ${valid.length} AGENTS`
           : valid.length === 1
             ? `FLIPPED b · #${valid[0].id}`
-            : `FLIPPED b · ${valid.length} MINDS`;
+            : `FLIPPED b · ${valid.length} AGENTS`;
     const color =
       action === "certainty"
         ? "251, 191, 36"
@@ -843,6 +864,7 @@ export class UnifiedFieldEngine {
     this.beaconTargetBx = -1;
     this.beaconTargetBy = 0;
     this.prophetBoost.fill(0);
+    this.doubtBoost.fill(0);
     this.apostateLogged.fill(0);
     this.citizenStageLogged.fill(0);
     this.citizenRippleCooldown.fill(0);
@@ -907,7 +929,7 @@ export class UnifiedFieldEngine {
       const heading = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.35;
       const initSp = 0.18;
 
-      // Balanced 360° innate temperaments in R^2 (supports BOTH 3-way Millipus pluralism AND 2-pole Binary collapse!)
+      // Balanced 360° innate temperaments in R^2 (supports BOTH 3-way 2D Plurality AND 2-pole Binary collapse!)
       const bAng = (slot / FIELD_N) * Math.PI * 2 + (rand() - 0.5) * 0.28;
       const bMag = 0.55 + 0.32 * rand();
       const bx0 = Math.cos(bAng) * bMag;
@@ -934,6 +956,8 @@ export class UnifiedFieldEngine {
         targetBy: 0,
         surprise: 0,
         freeEnergy: 0,
+        realityStrain: 0,
+        isBeliefPinned: false,
         inTrust: 0.5,
         outTrust: 0.5,
         authority: 1 / FIELD_N,
@@ -1039,7 +1063,7 @@ export class UnifiedFieldEngine {
     if (kind === "wedge") {
       // Pure epistemic shock (zero spatial velocity kick!):
       // - When Binary Worldview is high (>0.45): splits along the 2-pole axis (+/- e_1)!
-      // - When Binary Worldview is low (open 2D space): sparks 3 complementary 120° orientations (Millipus pluralism)!
+      // - When Binary Worldview is low (open 2D space): sparks 3 complementary 120° orientations (2D Plurality)!
       let cx = 0;
       let cy = 0;
       let aliveN = 0;
@@ -1978,10 +2002,12 @@ export class UnifiedFieldEngine {
               predAvoidY = ry * pullP + (this.predVy - a.vy) * 1.4;
             } else {
               const rigidFreeze = 1 - 0.76 * clamp(this.metrics.hierarchyAsymmetry * confAmt, 0, 1);
+              const realityClarity = 1 - 0.55 * a.realityStrain;
               const gain =
                 5.2 *
                 prox *
                 this.predHostility *
+                realityClarity *
                 (P.enablePlanning ? Math.max(0.45, rigidFreeze) : rigidFreeze);
               predAvoidX = (0.76 * rx - 0.56 * ry) * gain;
               predAvoidY = (0.76 * ry + 0.56 * rx) * gain;
@@ -1989,7 +2015,29 @@ export class UnifiedFieldEngine {
             piBeacon += 3.0 * prox * this.predHostility;
           } else {
             const curiosityScale = a.plan ? a.plan.curiosityGain : 1.0;
-            piBeacon += 16.5 * prox * curiosityScale;
+            const piThisBeacon = 16.5 * prox * curiosityScale;
+            piBeacon += piThisBeacon;
+            // Exact -grad_x F_beacon = +(Pi_beacon / 2r^2) * ||b_i - y_beacon||^2 * (x_i - x_B)
+            // When belief b_i is pinned or stubbornly held far from disconfirming Reality, the agent recoils physically!
+            const bMisSq =
+              (a.bx - this.beaconTargetBx) ** 2 + (a.by - this.beaconTargetBy) ** 2;
+            if (bMisSq > 0.35) {
+              const recoilGain = this.draggedBeliefs.has(i) ? 0.056 : 0.022;
+              const gB = (piThisBeacon / (2 * r * r)) * Math.max(0, bMisSq - 0.25) * recoilGain;
+              let bxPush = dxB * gB;
+              let byPush = dyB * gB;
+              if (distSq < 0.0004) {
+                bxPush = Math.cos(i * 1.9 + this.t) * gB * 0.06;
+                byPush = Math.sin(i * 1.9 + this.t) * gB * 0.06;
+              }
+              const bMagPush = Math.hypot(bxPush, byPush);
+              if (bMagPush > 3.8) {
+                bxPush = (bxPush / bMagPush) * 3.8;
+                byPush = (byPush / bMagPush) * 3.8;
+              }
+              predAvoidX += bxPush;
+              predAvoidY += byPush;
+            }
           }
         }
       }
@@ -2098,7 +2146,7 @@ export class UnifiedFieldEngine {
         fBinX += -gBin * (a.bx - 0.88 * Math.tanh(4.2 * a.bx));
         fBinY += -gBin * 1.45 * a.by;
       }
-      // Isotropic 2D shell crystallizer (preserves 360° symmetry — supports Millipus pluralism AND vivid Apex hues!)
+      // Isotropic 2D shell crystallizer (preserves 360° symmetry — supports 2D Plurality AND vivid Apex hues!)
       const bMag = Math.hypot(a.bx, a.by);
       const coreCryst = 1.65 * nodeCert * clamp((0.12 - a.sigma2) / 0.08, 0, 1);
       const pluralCryst = 1.15 * Math.pow(selAmt, 3) * (1 - binAmt) * (1 - 0.7 * certAmt);
@@ -2126,15 +2174,18 @@ export class UnifiedFieldEngine {
         bxNext = (bxNext / nextMag) * 1.12;
         byNext = (byNext / nextMag) * 1.12;
       }
-      // Direct Belief-Space editing: while the user drags one or more dots in Belief Space, pin private belief b_i
-      // while letting public speech s_i and neighbors' trust W_ji respond strictly via Active Inference!
+      // Direct Belief-Space / Free-Energy Bowl editing: while pinned, hold private belief b_i fixed
+      // while public speech s_i, trust W_ji, sigma^2, -grad_x F, and motor strain respond strictly via Active Inference!
       const pinnedB = this.draggedBeliefs.get(i);
       if (pinnedB) {
         bxNext = pinnedB.bx;
         byNext = pinnedB.by;
-        this.priorBx[i] = bxNext;
-        this.priorBy[i] = byNext;
+        if (!pinnedB.preservePrior) {
+          this.priorBx[i] = bxNext;
+          this.priorBy[i] = byNext;
+        }
       }
+      a.isBeliefPinned = Boolean(pinnedB);
 
       const fAuthX = -piAuth * (a.sx - bxNext);
       const fAuthY = -piAuth * (a.sy - byNext);
@@ -2149,25 +2200,49 @@ export class UnifiedFieldEngine {
       }
 
       // Isotropic Insulation Paradox (exact belief-symmetric variance dynamics!)
-      const extErr =
+      const extRealErr =
         piAmbient * ((bxNext - ambTx) ** 2 + (byNext - ambTy) ** 2) +
-        piBeacon * ((bxNext - this.beaconTargetBx) ** 2 + (byNext - this.beaconTargetBy) ** 2) +
-        wcErr +
-        infErr;
+        piBeacon * ((bxNext - this.beaconTargetBx) ** 2 + (byNext - this.beaconTargetBy) ** 2);
+      const extErr = extRealErr + wcErr + infErr;
       const envVol =
         1.18 * expAmt * a.exposure +
         (2.5 * beaconHit + 1.8 * aposHit + 1.8 * infHit) *
           (0.55 + 0.45 * Math.min(2.2, extErr * 0.22 + 0.35));
       const socialErr = socSurprise / Math.max(0.5, piSocTotal);
+      // Direct reality-mismatch variance shock ONLY above baseline noise (preserves dogmatic core insulation on Influences!)
+      const directExtShock = 0.55 * Math.min(3.5, Math.max(0, extRealErr - 0.32));
       const endorsement = 0.85 + certAmt * (4.9 * a.inTrust + 0.55 * Math.min(1, wRowSum / 4));
-      const varEq = clamp((0.044 + 1.28 * envVol + 0.42 * socialErr) / endorsement, 0.012, 0.92);
+      const varEq = clamp(
+        (0.044 + 1.28 * envVol + 0.42 * socialErr + directExtShock) / endorsement,
+        0.012,
+        0.92,
+      );
       let targetSig2 = varEq;
       if (this.prophetBoost[i] > 0) {
         this.prophetBoost[i] = Math.max(0, this.prophetBoost[i] - dt);
         const hold = clamp(this.prophetBoost[i] / 2.0, 0, 1);
         targetSig2 = varEq * (1 - hold) + 0.012 * hold;
       }
+      if (this.doubtBoost[i] > 0) {
+        this.doubtBoost[i] = Math.max(0, this.doubtBoost[i] - dt);
+        const hold = clamp(this.doubtBoost[i] / 2.2, 0, 1);
+        targetSig2 = Math.max(targetSig2, varEq * (1 - hold) + 0.88 * hold);
+      }
       const sig2Next = clamp(a.sigma2 + dt * 1.9 * (targetSig2 - a.sigma2), 0.012, 0.92);
+
+      // Sustained precision-weighted reality misalignment strain in [0, 1] (0 for calm aligned agents)
+      const rawWorldDist = Math.hypot(bxNext - targetBx, byNext - targetBy);
+      const weightedMisalign = Math.sqrt(Math.max(0, extRealErr));
+      const pinAmbientStrain =
+        pinnedB && expAmt > 0.15
+          ? clamp((rawWorldDist - 0.52) * (1.25 + 1.15 * expAmt), 0, 1)
+          : 0;
+      const targetStrain = clamp(
+        Math.max((weightedMisalign - 0.62) / 0.95, pinAmbientStrain),
+        0,
+        1,
+      );
+      a.realityStrain = clamp(a.realityStrain + dt * 4.2 * (targetStrain - a.realityStrain), 0, 1);
 
       a.surprise = extErr + socialErr;
       a.freeEnergy =
@@ -2277,7 +2352,8 @@ export class UnifiedFieldEngine {
       const rowOff = i * N;
 
       const isFreeOutcast = (a.inTrust < 0.20 && a.outTrust < 0.24) || a.hostility > 0.42;
-      const localFreeze = isFreeOutcast ? 0 : hierFreeze;
+      const strain = a.realityStrain;
+      const localFreeze = isFreeOutcast ? 0 : hierFreeze * (1 - 0.72 * strain);
       const flyFrac = 1 - localFreeze;
 
       let nbW = 0;
@@ -2346,8 +2422,8 @@ export class UnifiedFieldEngine {
         const avgVy = nbVy / nbW;
         const avgX = nbX / nbW;
         const avgY = nbY / nbW;
-        const alignGain = 3.4 * (0.25 + 0.75 * flyFrac);
-        const cohGain = 0.78 * (0.45 + 0.55 * flyFrac);
+        const alignGain = 3.4 * (0.25 + 0.75 * flyFrac) * (1 - 0.62 * strain);
+        const cohGain = 0.78 * (0.45 + 0.55 * flyFrac) * (1 - 0.52 * strain);
         flockAx += alignGain * (avgVx - a.vx) + cohGain * (avgX - a.x);
         flockAy += alignGain * (avgVy - a.vy) + cohGain * (avgY - a.y);
       }
@@ -2408,6 +2484,20 @@ export class UnifiedFieldEngine {
       let ax = flockAx + mentorAx + beaconAx;
       let ay = flockAy + mentorAy + beaconAy;
 
+      // Active Inference motor miscalibration when held/stuck in severe misalignment with Reality:
+      // opposing prediction-error corrections produce oscillatory hesitation/jitter & off-course drift!
+      if (strain > 0.06) {
+        const s2 = strain * strain;
+        const wobPhase = this.t * (7.4 + (i % 5) * 0.65) + i * 2.13;
+        const driftAng =
+          Math.atan2(a.by - a.targetBy, a.bx - a.targetBx) + Math.sin(wobPhase * 0.45) * 0.85;
+        const jitterMag = 1.55 * strain + 1.45 * s2;
+        ax += Math.cos(wobPhase) * jitterMag * 0.72 + Math.cos(driftAng) * 0.92 * s2;
+        ay += Math.sin(wobPhase * 1.17) * jitterMag * 0.72 + Math.sin(driftAng) * 0.92 * s2;
+        ax -= 1.65 * strain * a.vx;
+        ay -= 1.65 * strain * a.vy;
+      }
+
       if (flyFrac > 0.16) {
         const sp = Math.hypot(a.vx, a.vy);
         const targetSp = (selAmt > 0.7 ? 0.17 : 0.30) * flyFrac;
@@ -2424,7 +2514,7 @@ export class UnifiedFieldEngine {
         ay += 0.10 * flyFrac * this.nextGaussian();
       }
 
-      // Gentle arena containment walls keeping all hulls & birds 100% unclipped
+      // Gentle arena containment walls keeping all hulls & agents 100% unclipped
       if (a.x > 0.74) ax -= 6.5 * (a.x - 0.74);
       if (a.x < -0.74) ax -= 6.5 * (a.x + 0.74);
       if (a.y > 0.44) ay -= 6.5 * (a.y - 0.44);
@@ -2468,7 +2558,7 @@ export class UnifiedFieldEngine {
         a.heading += diffAng * Math.min(1, dt * 10);
       }
       // POMO ("Physically Out, Mentally Out") applies ONLY relative to an active orthodox hierarchy/cult,
-      // never healthy pluralistic Millipus bundles (where hasOrthodoxy is false!).
+      // never healthy pluralistic bundles (where hasOrthodoxy is false!).
       const isIso = a.inTrust < 0.20 && a.outTrust < 0.24;
       const targetWing = clamp((sp - 0.04) / 0.11, 0, 1);
       a.wingMorph = clamp(a.wingMorph + dt * 4.5 * (targetWing - a.wingMorph), 0, 1);
@@ -2762,7 +2852,7 @@ export class UnifiedFieldEngine {
     }
     this.cachedClusters = hulls;
 
-    // 2D Dimensionality = ratio of smaller to larger eigenvalue of belief covariance (0 = 1D binary line, 1 = full 2D Millipus circle!)
+    // 2D Dimensionality = ratio of smaller to larger eigenvalue of belief covariance (0 = 1D binary line, 1 = full 2D Plurality circle!)
     const tr = covXX + covYY;
     const disc = Math.sqrt(Math.max(0, (covXX - covYY) ** 2 + 4 * covXY * covXY));
     const lam1 = 0.5 * (tr + disc);
@@ -2816,7 +2906,7 @@ export class UnifiedFieldEngine {
     } else if (multiNodeClusters >= 2) {
       regimeLabel =
         dimensionality > 0.28 || multiNodeClusters >= 3
-          ? "Millipus Pluralism"
+          ? "2D Plurality"
           : "Binary Tribes";
     } else if (isolatedCount >= 4) {
       regimeLabel = "Fragmented / Shunned";
@@ -2849,13 +2939,13 @@ export class UnifiedFieldEngine {
       if (this.lastClusters < 2 && multiNodeClusters >= 2 && hierarchyAsymmetry < 0.25) {
         this.pushEvent(
           dimensionality > 0.28 || multiNodeClusters >= 3
-            ? `Millipus Split (${multiNodeClusters} bundles)`
+            ? `Plurality Split (${multiNodeClusters} bundles)`
             : `Binary Tribes Split (${multiNodeClusters} camps)`,
           "schism",
         );
       }
       if (isolatedCount > this.lastIsolated) {
-        this.pushEvent(`Mind Shunned (${isolatedCount} out)`, "excommunication");
+        this.pushEvent(`Agent Shunned (${isolatedCount} out)`, "excommunication");
       }
       if (aliveCount < this.lastAliveCount) {
         this.pushEvent(`Predator Casualty (${aliveCount}/${FIELD_N} alive)`, "excommunication");

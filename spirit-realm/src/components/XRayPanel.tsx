@@ -352,7 +352,7 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
   );
 
   const bxToX = (b: number) => padL + ((b - bMin) / (bMax - bMin)) * pw;
-  const fyToY1 = (f: number) => padT + ph1 - (clamp(f, 0, yMaxB) / yMaxB) * ph1;
+  const fyToY1 = (f: number) => padT + ph1 - (Math.max(0, f) / yMaxB) * ph1;
 
   const buildCurve = (fn: (x: number) => number, x0: number, x1: number, toX: (x: number) => number, toY: (y: number) => number) => {
     let pts = "";
@@ -377,10 +377,10 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
 
   const liveFs = evalTotalS(agent.expression);
   const yMaxS = Math.max(
-    2.0,
-    Math.min(24, Math.max(liveFs * 2.2 + 1.0, evalAuth(d.targetConform) * 0.9, evalMem(agent.belief) * 0.75)),
+    2.4,
+    Math.min(32, Math.max(liveFs * 2.5 + 1.5, evalAuth(d.targetConform) * 1.15, evalMem(agent.belief) * 1.05)),
   );
-  const fyToY2 = (f: number) => padT + ph2 - (clamp(f, 0, yMaxS) / yMaxS) * ph2;
+  const fyToY2 = (f: number) => padT + ph2 - (Math.max(0, f) / yMaxS) * ph2;
 
   const totalSPath = buildCurve(evalTotalS, bMin, bMax, bxToX, fyToY2);
   const authPath = buildCurve(evalAuth, bMin, bMax, bxToX, fyToY2);
@@ -461,72 +461,79 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
           </strong>
         </div>
         <svg viewBox={`0 0 ${W} ${H1}`} className="sr-svg-plot" role="img" aria-label="Belief Free Energy Bowl">
+          <defs>
+            <clipPath id="clip-bowl-b">
+              <rect x={padL} y={padT - 3} width={pw} height={ph1 + 4} />
+            </clipPath>
+          </defs>
           {/* Axis baseline & zero vertical */}
           <line x1={padL} y1={padT + ph1} x2={W - padR} y2={padT + ph1} stroke="rgba(148,163,184,0.22)" strokeWidth="1" />
           <line x1={bxToX(0)} y1={padT} x2={bxToX(0)} y2={padT + ph1} stroke="rgba(148,163,184,0.14)" strokeDasharray="3 3" strokeWidth="1" />
 
-          {/* Individual quadratic component parabolas */}
-          {d.piExt > 0.08 && (
-            <path
-              d={buildCurve(evalExt, bMin, bMax, bxToX, fyToY1)}
-              fill="none"
-              stroke="#22d3ee"
-              strokeOpacity={highlightTerm === "reality" ? 1 : 0.48}
-              strokeWidth={highlightTerm === "reality" ? 2.4 : 1.1}
-              strokeDasharray={highlightTerm === "reality" ? undefined : "3 3"}
-            />
-          )}
-          {d.piSelf > 0.08 && (
-            <path
-              d={buildCurve(evalSelf, bMin, bMax, bxToX, fyToY1)}
-              fill="none"
-              stroke="#818cf8"
-              strokeOpacity={highlightTerm === "self" ? 1 : 0.42}
-              strokeWidth={highlightTerm === "self" ? 2.4 : 1.1}
-              strokeDasharray={highlightTerm === "self" ? undefined : "3 3"}
-            />
-          )}
-          {d.piUnitEff > 0.08 && (
-            <path
-              d={buildCurve(evalUnit, bMin, bMax, bxToX, fyToY1)}
-              fill="none"
-              stroke="#34d399"
-              strokeOpacity={highlightTerm === "unit" ? 1 : 0.45}
-              strokeWidth={highlightTerm === "unit" ? 2.4 : 1.1}
-              strokeDasharray={highlightTerm === "unit" ? undefined : "3 3"}
-            />
-          )}
-          {d.piWholeEff + d.piSpiritEff > 0.08 && (
-            <path
-              d={buildCurve(evalSpirit, bMin, bMax, bxToX, fyToY1)}
-              fill="none"
-              stroke="#fb7185"
-              strokeOpacity={highlightTerm === "spirit" ? 1 : 0.48}
-              strokeWidth={highlightTerm === "spirit" ? 2.4 : 1.1}
-              strokeDasharray={highlightTerm === "spirit" ? undefined : "3 3"}
-            />
-          )}
-
-          {/* Irreducible Residual Strain Floor F_min > 0 */}
-          {d.beliefFloorF > 0.05 && (
-            <>
-              <line
-                x1={padL}
-                y1={floorY}
-                x2={W - padR}
-                y2={floorY}
-                stroke="rgba(251, 191, 36, 0.72)"
-                strokeDasharray="4 3"
-                strokeWidth="1.1"
+          <g clipPath="url(#clip-bowl-b)">
+            {/* Individual quadratic component parabolas */}
+            {d.piExt > 0.08 && (
+              <path
+                d={buildCurve(evalExt, bMin, bMax, bxToX, fyToY1)}
+                fill="none"
+                stroke="#22d3ee"
+                strokeOpacity={highlightTerm === "reality" ? 1 : 0.48}
+                strokeWidth={highlightTerm === "reality" ? 2.4 : 1.1}
+                strokeDasharray={highlightTerm === "reality" ? undefined : "3 3"}
               />
-              <text x={padL + 3} y={Math.max(padT + 9, floorY - 3)} fill="#fcd34d" fontSize="8.5" fontFamily="ui-monospace, monospace">
-                floor {d.beliefFloorF.toFixed(1)}
-              </text>
-            </>
-          )}
+            )}
+            {d.piSelf > 0.08 && (
+              <path
+                d={buildCurve(evalSelf, bMin, bMax, bxToX, fyToY1)}
+                fill="none"
+                stroke="#818cf8"
+                strokeOpacity={highlightTerm === "self" ? 1 : 0.42}
+                strokeWidth={highlightTerm === "self" ? 2.4 : 1.1}
+                strokeDasharray={highlightTerm === "self" ? undefined : "3 3"}
+              />
+            )}
+            {d.piUnitEff > 0.08 && (
+              <path
+                d={buildCurve(evalUnit, bMin, bMax, bxToX, fyToY1)}
+                fill="none"
+                stroke="#34d399"
+                strokeOpacity={highlightTerm === "unit" ? 1 : 0.45}
+                strokeWidth={highlightTerm === "unit" ? 2.4 : 1.1}
+                strokeDasharray={highlightTerm === "unit" ? undefined : "3 3"}
+              />
+            )}
+            {d.piWholeEff + d.piSpiritEff > 0.08 && (
+              <path
+                d={buildCurve(evalSpirit, bMin, bMax, bxToX, fyToY1)}
+                fill="none"
+                stroke="#fb7185"
+                strokeOpacity={highlightTerm === "spirit" ? 1 : 0.48}
+                strokeWidth={highlightTerm === "spirit" ? 2.4 : 1.1}
+                strokeDasharray={highlightTerm === "spirit" ? undefined : "3 3"}
+              />
+            )}
 
-          {/* Summed Free-Energy Bowl */}
-          <path d={totalBPath} fill="none" stroke="#f8fafc" strokeWidth="2.1" />
+            {/* Irreducible Residual Strain Floor F_min > 0 */}
+            {d.beliefFloorF > 0.05 && (
+              <>
+                <line
+                  x1={padL}
+                  y1={floorY}
+                  x2={W - padR}
+                  y2={floorY}
+                  stroke="rgba(251, 191, 36, 0.72)"
+                  strokeDasharray="4 3"
+                  strokeWidth="1.1"
+                />
+                <text x={padL + 3} y={Math.max(padT + 9, floorY - 3)} fill="#fcd34d" fontSize="8.5" fontFamily="ui-monospace, monospace">
+                  floor {d.beliefFloorF.toFixed(1)}
+                </text>
+              </>
+            )}
+
+            {/* Summed Free-Energy Bowl */}
+            <path d={totalBPath} fill="none" stroke="#f8fafc" strokeWidth="2.1" />
+          </g>
 
           {/* Rolling Marble at live b_i(t) */}
           <line x1={marbleBX} y1={marbleBY} x2={marbleBX} y2={padT + ph1} stroke="rgba(103, 232, 249, 0.4)" strokeDasharray="2 2" />
@@ -548,6 +555,11 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
           </strong>
         </div>
         <svg viewBox={`0 0 ${W} ${H2}`} className="sr-svg-plot" role="img" aria-label="Public Mask Free Energy Bowl">
+          <defs>
+            <clipPath id="clip-bowl-s">
+              <rect x={padL} y={padT - 3} width={pw} height={ph2 + 4} />
+            </clipPath>
+          </defs>
           <line x1={padL} y1={padT + ph2} x2={W - padR} y2={padT + ph2} stroke="rgba(148,163,184,0.22)" strokeWidth="1" />
           {/* Private belief reference marker */}
           <line
@@ -560,25 +572,27 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
             strokeWidth="1.1"
           />
 
-          <path
-            d={authPath}
-            fill="none"
-            stroke="#a78bfa"
-            strokeOpacity={highlightTerm === "auth" ? 1 : 0.52}
-            strokeWidth={highlightTerm === "auth" ? 2.4 : 1.2}
-            strokeDasharray={highlightTerm === "auth" ? undefined : "3 3"}
-          />
-          {d.piMemEff > 0.05 && (
+          <g clipPath="url(#clip-bowl-s)">
             <path
-              d={memPath}
+              d={authPath}
               fill="none"
-              stroke="#c084fc"
-              strokeOpacity={highlightTerm === "membrane" ? 1 : 0.60}
-              strokeWidth={highlightTerm === "membrane" ? 2.5 : 1.3}
-              strokeDasharray={highlightTerm === "membrane" ? undefined : "4 2"}
+              stroke="#a78bfa"
+              strokeOpacity={highlightTerm === "auth" ? 1 : 0.52}
+              strokeWidth={highlightTerm === "auth" ? 2.4 : 1.2}
+              strokeDasharray={highlightTerm === "auth" ? undefined : "3 3"}
             />
-          )}
-          <path d={totalSPath} fill="none" stroke="#f8fafc" strokeWidth="2.0" />
+            {d.piMemEff > 0.05 && (
+              <path
+                d={memPath}
+                fill="none"
+                stroke="#c084fc"
+                strokeOpacity={highlightTerm === "membrane" ? 1 : 0.60}
+                strokeWidth={highlightTerm === "membrane" ? 2.5 : 1.3}
+                strokeDasharray={highlightTerm === "membrane" ? undefined : "4 2"}
+              />
+            )}
+            <path d={totalSPath} fill="none" stroke="#f8fafc" strokeWidth="2.0" />
+          </g>
 
           {/* Rolling Mask Marble at live s_i(t) */}
           <circle cx={marbleSX} cy={marbleSY} r="5.2" fill="#c084fc" stroke="#ffffff" strokeWidth="1.7" />

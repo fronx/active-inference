@@ -492,9 +492,15 @@ export function RealmCanvas({
         ctx.stroke();
         ctx.restore();
 
+        const dxExt = srcX - ax;
+        const dyExt = srcY - ay;
+        const distExt = Math.hypot(dxExt, dyExt);
+        const badgeX = distExt < 68 ? Math.max(srcX, ax) + 12 : (srcX + ax) * 0.5;
+        const badgeY = distExt < 68 ? Math.max(srcY, ay) + 34 : (srcY + ay) * 0.5 + 16;
+
         errorCallouts.push({
-          x: (srcX + ax) * 0.5,
-          y: (srcY + ay) * 0.5,
+          x: badgeX,
+          y: badgeY,
           xi: a.decomp.xiExt + (isSelA ? 10 : 0),
           label: `ξ_ext ${a.decomp.xiExt.toFixed(1)}`,
           color: "#67e8f9",
@@ -888,7 +894,7 @@ export function RealmCanvas({
         ctx.beginPath();
         ctx.arc(ax, ay, 21, 0, Math.PI * 2);
         ctx.stroke();
-        drawCanvasBadge(ctx, ax, ay - 30, "Π_mem·w²·p² · (s − s̄)", "#c4b5fd", "#e9d5ff");
+        drawCanvasBadge(ctx, ax - 32, ay - 36, "Π_mem·w²·p² · (s − s̄)", "#c4b5fd", "#e9d5ff");
       } else if (highlightTerm === "policing") {
         const peers = agents.filter((p) => p.unitId === selAgent.unitId && p.id !== selAgent.id && p.policing > 0.06);
         for (const p of peers) {

@@ -1,17 +1,14 @@
-import type { RealmEvent } from "../engine/types";
+import type { FieldTimelineEvent } from "../engine/fieldEngine";
 
 interface Props {
   playing: boolean;
   speed: number;
   simTime: number;
-  historyLen: number;
-  scrubIndex: number | null;
-  events: RealmEvent[];
+  events: FieldTimelineEvent[];
   onTogglePlay: () => void;
   onStep: () => void;
   onReset: () => void;
   onSpeed: (s: number) => void;
-  onScrub: (idx: number | null) => void;
 }
 
 const SPEEDS = [0.25, 1, 2];
@@ -20,18 +17,14 @@ export function TimelineDock({
   playing,
   speed,
   simTime,
-  historyLen,
-  scrubIndex,
   events,
   onTogglePlay,
   onStep,
   onReset,
   onSpeed,
-  onScrub,
 }: Props) {
-  const maxIdx = Math.max(0, historyLen - 1);
-  const currentIdx = scrubIndex !== null ? Math.min(scrubIndex, maxIdx) : maxIdx;
   const latestEvent = events.length > 0 ? events[events.length - 1] : null;
+  const recentEvents = events.slice(-3);
 
   return (
     <div className="sr-timeline">
@@ -48,21 +41,21 @@ export function TimelineDock({
       </div>
 
       <div className="sr-tl-scrubber">
-        <input
-          type="range"
-          min={0}
-          max={maxIdx}
-          value={currentIdx}
-          onChange={(e) => {
-            const idx = Number(e.target.value);
-            onScrub(idx >= maxIdx ? null : idx);
-          }}
-        />
         <div className="sr-tl-meta">
-          <span className="sr-time-val">
-            t = {simTime.toFixed(1)}s {scrubIndex !== null ? "(replay)" : "(live)"}
-          </span>
-          {latestEvent && <span className={`sr-event-pill ${latestEvent.kind}`}>{latestEvent.label}</span>}
+          <span className="sr-time-val">t = {simTime.toFixed(1)}s (live · zero reset)</span>
+          <div className="sr-event-trail">
+            {recentEvents.length === 0 && (
+              <span className="sr-event-pill calm">Continuous Active Inference Field</span>
+            )}
+            {recentEvents.map((ev, idx) => (
+              <span
+                key={`${ev.step}-${idx}`}
+                className={`sr-event-pill ${ev.kind}${ev === latestEvent ? " latest" : ""}`}
+              >
+                {ev.label}
+              </span>
+            ))}
+          </div>
         </div>
       </div>
 

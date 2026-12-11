@@ -1,27 +1,36 @@
 import { useState } from "react";
 import type {
-  EmergentEventKind,
-  EmergentParams,
-  EmergentSnapshot,
-} from "../engine/emergentEngine";
-import type { EmergentTransitionRequest } from "./EmergentLabPanel";
+  FieldEventKind,
+  FieldParams,
+  FieldSnapshot,
+} from "../engine/fieldEngine";
 import {
+  BeliefCompass2DSvg,
   BmsSigmoidCliffSvg,
+  EfePolicyBars,
   FreeEnergyBowlSvg,
   PerceptionVsActionSvg,
   PrecisionBellsSvg,
-} from "./LearnAifDiagrams";
+} from "./MathDiagrams";
+
+export interface FieldTransitionRequest {
+  id: string;
+  label: string;
+  target: Partial<FieldParams>;
+  trackBeacon?: "edgeLeaf" | "apex";
+  duration?: number;
+}
 
 interface Props {
-  params: EmergentParams;
-  snapshot: EmergentSnapshot;
+  params: FieldParams;
+  snapshot: FieldSnapshot;
   W: Float64Array;
   selectedId: number | null;
   activeMorphLabel: string | null;
   onSelectAgent: (id: number | null) => void;
-  onTransitionTo: (req: EmergentTransitionRequest) => void;
-  onChangeParams: (patch: Partial<EmergentParams>, reset?: boolean) => void;
-  onTriggerEvent: (kind: EmergentEventKind) => void;
+  onTransitionTo: (req: FieldTransitionRequest) => void;
+  onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
+  onTriggerEvent: (kind: FieldEventKind) => void;
   onOpenLab: () => void;
   onResetFreshSeed: () => void;
 }
@@ -41,10 +50,10 @@ const LESSONS: LessonMeta[] = [
     id: "apps",
     num: "01",
     badgeKind: "pure",
-    badge: "Start With The Phenomenon",
-    title: "Flocks, Tribes, Pyramids & Masks",
+    badge: "Start With Applications",
+    title: "Flocks, Millipus, Tribes, Pyramids & Masks",
     summary:
-      "First, play with the living applications. All of these collective shapes come from 24 identical minds running one loop — next we'll assemble its math one ingredient at a time.",
+      "Play with the living collective phenomena first. Every shape below comes from 24 identical, 100%-exchangeable minds — next we’ll construct the math one ingredient at a time.",
   },
   {
     id: "error",
@@ -53,8 +62,8 @@ const LESSONS: LessonMeta[] = [
     badge: "Ingredient 1 · Perception",
     title: "Prediction Error & Precision",
     summary:
-      "Start with ONE mind sensing the world. Mismatch (b − y) creates a parabola bowl F(b); precision Π sets how steep the bowl is. The mind rolls downhill to reduce surprise.",
-    formula: "F(b) = ½ Π (b − y)²   ·   db/dt = −∂F/∂b",
+      "Start with ONE mind sensing reality. Mismatch (b − y) forms a parabola bowl F(b); precision Π sets its steepness. Perception simply rolls downhill to minimize surprise.",
+    formula: "F(b) = ½ Π ‖b − y‖²   ·   db/dt = −∂F/∂b",
   },
   {
     id: "tension",
@@ -63,8 +72,8 @@ const LESSONS: LessonMeta[] = [
     badge: "Ingredient 2 · Competing Priors",
     title: "Why Conflict Lifts the Energy Floor",
     summary:
-      "Add ONE more expectation: local peers. Two bowls add into a combined bowl whose minimum sits between them — lifted above zero (F_min > 0). That irreducible gap is tension.",
-    formula: "Fᵢ(b) = ½ Π_world (b − y)² + ½ Σⱼ Wᵢⱼ (b − sⱼ)²",
+      "Add ONE second expectation: local peers. The two bowls add into a combined bowl whose minimum sits between them — lifted above zero (F_min > 0). That gap is tension.",
+    formula: "Fᵢ(b) = ½ Π_world ‖b − y‖² + ½ Σⱼ Wᵢⱼ ‖b − sⱼ‖²",
   },
   {
     id: "action",
@@ -73,8 +82,8 @@ const LESSONS: LessonMeta[] = [
     badge: "Ingredient 3 · Active Action",
     title: "Change Your Mask Instead of Your Mind",
     summary:
-      "Here is the 'Active' in Active Inference: a mind can also adjust its public speech sᵢ. Drag just ONE dial below — watch honest speech split into a violet PIMO mask with zero 'hypocrisy rule'.",
-    formula: "dsᵢ/dt = −∂Fᵢ/∂sᵢ   (inner b ≠ outer mask s)",
+      "Here is the ‘Active’ in Active Inference: a mind can also adjust its public speech sᵢ. Slide ONE dial below to watch honest speech split into a violet PIMO mask (b ≠ s).",
+    formula: "dsᵢ/dt = −∂Fᵢ/∂sᵢ   (inner belief ≠ outer mask)",
   },
   {
     id: "bms",
@@ -83,27 +92,37 @@ const LESSONS: LessonMeta[] = [
     badge: "Ingredient 4 · Model Selection",
     title: "Choosing Who Belongs to Your World",
     summary:
-      "Add ONE social gate: if a peer disagrees too sharply, drop their trust Wᵢⱼ off a sigmoid cliff. Fire the EXACT same Wedge Issue at low vs high Intolerance to see it heal vs split.",
-    formula: "ℓᵢⱼ* = C₀ − ½ Π_bms (sᵢ − sⱼ)²   ·   Wᵢⱼ = σ(ℓᵢⱼ)",
+      "Add ONE social gate: when disagreement ‖Δs‖ gets too large, pairwise trust Wᵢⱼ drops off a sigmoid cliff. Fire the EXACT same shock at low vs high Intolerance.",
+    formula: "ℓᵢⱼ* = C₀ − ½ Π_bms ‖sᵢ − sⱼ‖²   ·   Wᵢⱼ = σ(ℓᵢⱼ)",
+  },
+  {
+    id: "plural",
+    num: "06",
+    badgeKind: "seam",
+    badge: "Ingredient 5 · 2D Space vs Binary Axis",
+    title: "Millipus Pluralism vs Binary Collapse",
+    summary:
+      "In open 2D belief space (ℝ²), dissent creates 3+ complementary bundles (‘coherence without consensus’). Turn ON the explicit Binary Worldview prior to watch 360° diversity flatten into Us-vs-Them.",
+    formula: "Binary Prior = 0% (ℝ² Millipus) → 100% (±e₁ Tribes)",
   },
   {
     id: "deferral",
-    num: "06",
+    num: "07",
     badgeKind: "seam",
-    badge: "Ingredient 5 · Certainty Deferral",
+    badge: "Ingredient 6 · Certainty Deferral",
     title: "How Pyramids & Coups Self-Assemble",
     summary:
-      "Disagreement (sᵢ − sⱼ)² is symmetric, so Ingredient 4 alone stays flat. Add ONE Bayesian ratio — deferring to sharper (lower-σ²) certainty — and an interior mind crowns itself Apex.",
+      "Disagreement ‖Δs‖² is symmetric, so flat cliques stay flat. Add ONE Bayesian ratio — deferring to sharper (lower-σ²) certainty — and a random interior mind crowns itself Apex.",
     formula: "Δℓᵢⱼ = +α ln(σᵢ² / σⱼ²)   (sharp bell wins trust)",
   },
   {
     id: "compose",
-    num: "07",
+    num: "08",
     badgeKind: "lens",
-    badge: "Snap All 5 Together",
-    title: "Compose the Equation & Check the Seams",
+    badge: "Snap All Ingredients Together",
+    title: "Equation Composer, G(π) & The Seams",
     summary:
-      "Now toggle each mathematical building block ON or OFF live and see what lives in pure F, what is a model prior, and what is strictly a visualization lens.",
+      "Toggle each mathematical brick ON or OFF live — including multi-step G(π) lookahead planning and the pure Tree Layout visualization lens.",
   },
 ];
 
@@ -137,7 +156,7 @@ function LessonSlider({
   );
 }
 
-export function LearnAifPanel({
+export function LearnPanel({
   params,
   snapshot,
   W,
@@ -154,22 +173,21 @@ export function LearnAifPanel({
   const lesson = LESSONS[stepIdx];
   const m = snapshot.metrics;
 
-  // Pick a live focal agent for the inline SVG math diagrams (user's selection if any, else most informative mind!)
   const focalAgent = (() => {
-    if (selectedId !== null && snapshot.agents[selectedId]) {
+    if (selectedId !== null && snapshot.agents[selectedId]?.alive) {
       return snapshot.agents[selectedId];
     }
+    const alive = snapshot.agents.filter((a) => a.alive);
     if (lesson.id === "action" || lesson.id === "tension" || lesson.id === "error") {
-      // Prefer a PIMO or reality-exposed outer leaf so tension / bowl motion is vivid
-      const bySignal = [...snapshot.agents].sort(
-        (a, b) => b.maskGap * 3 + b.piExt * 0.25 - (a.maskGap * 3 + a.piExt * 0.25),
+      return (
+        [...alive].sort(
+          (a, b) => b.maskGap * 3 + b.piExt * 0.25 - (a.maskGap * 3 + a.piExt * 0.25),
+        )[0] ?? snapshot.agents[0]
       );
-      return bySignal[0] ?? snapshot.agents[0];
     }
-    return snapshot.agents[0];
+    return alive[0] ?? snapshot.agents[0];
   })();
 
-  // Cleanly isolate the background stage via smooth glide (ZERO reset!) when stepping into each new ingredient
   const enterLesson = (nextIdx: number) => {
     const clamped = Math.max(0, Math.min(LESSONS.length - 1, nextIdx));
     setStepIdx(clamped);
@@ -182,6 +200,7 @@ export function LearnAifPanel({
         target: {
           certaintyFeedback: 0,
           bmsSelectivity: 0.16,
+          binaryPrior: 0,
           conformityCost: 0.12,
           realityExposure: 0.62,
           beaconActive: true,
@@ -196,13 +215,14 @@ export function LearnAifPanel({
         id: "lesson-tension",
         label: "Ingredient 2: Competing Priors",
         target: {
-          certaintyFeedback: 0.85,
+          certaintyFeedback: 0.86,
           bmsSelectivity: 0.34,
+          binaryPrior: 0,
           conformityCost: 0.35,
           realityExposure: 0.68,
           beaconActive: true,
           beaconMode: "reality",
-          beaconRadius: 0.13,
+          beaconRadius: 0.14,
         },
         trackBeacon: "edgeLeaf",
         duration: 2.2,
@@ -214,11 +234,12 @@ export function LearnAifPanel({
         target: {
           certaintyFeedback: 0.90,
           bmsSelectivity: 0.36,
+          binaryPrior: 0,
           conformityCost: 0.94,
           realityExposure: 0.72,
           beaconActive: true,
           beaconMode: "reality",
-          beaconRadius: 0.12,
+          beaconRadius: 0.135,
         },
         trackBeacon: "edgeLeaf",
         duration: 2.2,
@@ -231,8 +252,24 @@ export function LearnAifPanel({
         target: {
           certaintyFeedback: 0,
           bmsSelectivity: 0.86,
+          binaryPrior: 0,
           conformityCost: 0.30,
           realityExposure: 0.08,
+          beaconActive: false,
+        },
+        duration: 2.2,
+      });
+    } else if (next.id === "plural") {
+      onSelectAgent(null);
+      onTransitionTo({
+        id: "lesson-plural",
+        label: "Ingredient 5: 2D Millipus",
+        target: {
+          certaintyFeedback: 0.02,
+          bmsSelectivity: 0.88,
+          binaryPrior: 0,
+          conformityCost: 0.30,
+          realityExposure: 0.06,
           beaconActive: false,
         },
         duration: 2.2,
@@ -241,11 +278,12 @@ export function LearnAifPanel({
       onSelectAgent(null);
       onTransitionTo({
         id: "lesson-deferral",
-        label: "Ingredient 5: Certainty Deferral",
+        label: "Ingredient 6: Certainty Deferral",
         target: {
           certaintyFeedback: 0.92,
           bmsSelectivity: 0.34,
-          conformityCost: 0.80,
+          binaryPrior: 0,
+          conformityCost: 0.82,
           realityExposure: 0.78,
           beaconActive: false,
         },
@@ -254,19 +292,24 @@ export function LearnAifPanel({
     }
   };
 
-  // Building-block ON/OFF flags for Step 07 Composer
   const bmsOn = params.bmsSelectivity > 0.62;
+  const binaryOn = params.binaryPrior > 0.45;
   const maskOn = params.conformityCost > 0.65;
   const deferralOn = params.certaintyFeedback > 0.45;
-  const lensOn = params.authorityElevation;
+  const planOn = params.enablePlanning;
+  const lensOn = params.treeLayoutLens;
 
   return (
     <aside className="sr-sidebar sr-learn-panel">
-      <div className="sr-kicker">Interactive Guide · One Ingredient at a Time</div>
+      <div className="sr-kicker">Applications → One Ingredient at a Time</div>
       <h2 className="sr-chapter-title">Learn Active Inference</h2>
 
-      {/* 7-step progress pips */}
-      <div className="sr-chapter-pips" role="tablist" aria-label="Active Inference lessons" style={{ marginTop: 8 }}>
+      <div
+        className="sr-chapter-pips"
+        role="tablist"
+        aria-label="Active Inference lessons"
+        style={{ marginTop: 8 }}
+      >
         {LESSONS.map((item, idx) => (
           <button
             key={item.id}
@@ -282,7 +325,6 @@ export function LearnAifPanel({
         ))}
       </div>
 
-      {/* Main lesson body */}
       <div className="sr-controls-scroll sr-essay-body">
         <div className="sr-essay-head">
           <span className={`sr-seam-badge ${lesson.badgeKind}`}>{lesson.badge}</span>
@@ -292,10 +334,10 @@ export function LearnAifPanel({
 
         {lesson.formula && <div className="sr-essay-formula">{lesson.formula}</div>}
 
-        {/* STEP 01: START WITH APPLICATIONS */}
+        {/* STEP 01: APPLICATIONS FIRST */}
         {lesson.id === "apps" && (
           <div className="sr-essay-actions">
-            <div className="sr-chip-group-label">Try 3 Living Applications First</div>
+            <div className="sr-chip-group-label">Try 4 Living Collective Forms</div>
             <div className="sr-app-grid">
               <button
                 type="button"
@@ -307,13 +349,14 @@ export function LearnAifPanel({
                     target: {
                       certaintyFeedback: 0,
                       bmsSelectivity: 0.18,
-                      conformityCost: 0.15,
+                      binaryPrior: 0,
+                      conformityCost: 0.16,
                       realityExposure: 0.18,
                       beaconActive: true,
                       beaconMode: "predator",
-                      beaconX: 0.24,
-                      beaconY: 0,
-                      beaconRadius: 0.24,
+                      beaconX: 0.28,
+                      beaconY: 0.04,
+                      beaconRadius: 0.23,
                     },
                     duration: 2.3,
                   })
@@ -325,23 +368,46 @@ export function LearnAifPanel({
               <button
                 type="button"
                 className="sr-action-btn"
-                onClick={() => {
+                onClick={() =>
+                  onTransitionTo({
+                    id: "millipus",
+                    label: "Millipus Pluralism",
+                    target: {
+                      certaintyFeedback: 0.02,
+                      bmsSelectivity: 0.88,
+                      binaryPrior: 0,
+                      conformityCost: 0.30,
+                      realityExposure: 0.06,
+                      beaconActive: false,
+                    },
+                    duration: 2.3,
+                  })
+                }
+              >
+                <strong>2D Millipus</strong>
+                <span>Coherence ≠ consensus</span>
+              </button>
+              <button
+                type="button"
+                className="sr-action-btn"
+                onClick={() =>
                   onTransitionTo({
                     id: "tribes",
-                    label: "Self-Made Tribes",
+                    label: "Binary Tribes",
                     target: {
                       certaintyFeedback: 0.02,
                       bmsSelectivity: 0.86,
+                      binaryPrior: 1.0,
                       conformityCost: 0.35,
                       realityExposure: 0.06,
                       beaconActive: false,
                     },
                     duration: 2.3,
-                  });
-                }}
+                  })
+                }
               >
-                <strong>Self-Made Tribes</strong>
-                <span>Bipolar echo camps</span>
+                <strong>Binary Tribes</strong>
+                <span>Us-vs-Them collapse</span>
               </button>
               <button
                 type="button"
@@ -349,10 +415,11 @@ export function LearnAifPanel({
                 onClick={() =>
                   onTransitionTo({
                     id: "pyramid",
-                    label: "Birth of a Pyramid",
+                    label: "Self-Made Pyramid",
                     target: {
                       certaintyFeedback: 0.92,
                       bmsSelectivity: 0.34,
+                      binaryPrior: 0,
                       conformityCost: 0.82,
                       realityExposure: 0.78,
                       beaconActive: false,
@@ -361,21 +428,29 @@ export function LearnAifPanel({
                   })
                 }
               >
-                <strong>Self-Made Pyramid</strong>
-                <span>Multi-tier authority</span>
+                <strong>Self-Made Tree</strong>
+                <span>Multi-tier hierarchy</span>
               </button>
+            </div>
+            <div className="sr-inline-pair">
               <button
                 type="button"
                 className="sr-action-btn"
                 onClick={() => onTriggerEvent("edge_leak")}
               >
-                <strong>⚡ Reality Leak</strong>
-                <span>Spontaneous PIMO mask</span>
+                ⚡ Reality Leak (PIMO)
+              </button>
+              <button
+                type="button"
+                className="sr-action-btn"
+                onClick={() => onTriggerEvent("prophet")}
+              >
+                ⚡ Prophet Shock
               </button>
             </div>
             <div className="sr-essay-tip">
-              No hidden roles or scripts — click <strong>Next Ingredient →</strong> below to build
-              the exact equations behind all four, one brick at a time.
+              Zero hardcoded roles or slots — click <strong>Next Ingredient →</strong> below to
+              construct the exact equations piece by piece.
             </div>
           </div>
         )}
@@ -406,7 +481,7 @@ export function LearnAifPanel({
             <FreeEnergyBowlSvg agent={focalAgent} snapshot={snapshot} W={W} mode="competing" />
             <div className="sr-mini-legend-inline">
               <span>
-                <em style={{ color: "#34d399" }}>---</em> World Bowl
+                <em style={{ color: "#e2e8f0" }}>---</em> World Bowl
               </span>
               <span>
                 <em style={{ color: "#fb7185" }}>---</em> Peers Bowl
@@ -423,7 +498,7 @@ export function LearnAifPanel({
               ⚡ Pull Outer Leaf Against Its Mentor (Lift F_min!)
             </button>
             <div className="sr-essay-tip">
-              Click any node on the canvas to inspect its competing bowls live.
+              Click any mind on the canvas to inspect its live competing bowls.
             </div>
           </div>
         )}
@@ -460,13 +535,13 @@ export function LearnAifPanel({
           </div>
         )}
 
-        {/* STEP 05: INGREDIENT 4 — BAYESIAN MODEL SELECTION (W_ij) */}
+        {/* STEP 05: INGREDIENT 4 — MODEL SELECTION */}
         {lesson.id === "bms" && (
           <div className="sr-essay-actions">
             <BmsSigmoidCliffSvg agent={focalAgent} snapshot={snapshot} params={params} W={W} />
             <LessonSlider
               label="Intolerance of Dissent (Π_bms)"
-              hint="Sharpens the trust cliff — peers who disagree drop to W ≈ 0"
+              hint="Sharpens the trust cliff — disagreeing peers drop to W ≈ 0"
               value={params.bmsSelectivity}
               onChange={(v) => onChangeParams({ bmsSelectivity: v })}
             />
@@ -483,7 +558,7 @@ export function LearnAifPanel({
                 className="sr-action-btn"
                 onClick={() => onChangeParams({ bmsSelectivity: 0.86 })}
               >
-                Echo (86%)
+                Intolerant (86%)
               </button>
             </div>
             <button
@@ -491,18 +566,53 @@ export function LearnAifPanel({
               className="sr-action-btn primary"
               onClick={() => onTriggerEvent("wedge")}
             >
-              ⚡ Fire Wedge Issue (Heals at 18% · Splits at 86%!)
+              ⚡ Fire Divergence Shock (Heals at 18% · Splits at 86%!)
             </button>
           </div>
         )}
 
-        {/* STEP 06: INGREDIENT 5 — UNCERTAINTY & DEFERRAL */}
+        {/* STEP 06: INGREDIENT 5 — 2D MILLIPUS PLURALISM VS BINARY WORLDVIEW COLLAPSE */}
+        {lesson.id === "plural" && (
+          <div className="sr-essay-actions">
+            <BeliefCompass2DSvg snapshot={snapshot} params={params} focalId={selectedId} />
+            <LessonSlider
+              label="Binary Worldview Prior (Either-Or)"
+              hint="0% = open 360° Millipus bundles · 100% = 1D Us-vs-Them axis"
+              value={params.binaryPrior}
+              onChange={(v) => onChangeParams({ binaryPrior: v })}
+            />
+            <div className="sr-inline-pair">
+              <button
+                type="button"
+                className="sr-action-btn"
+                onClick={() => {
+                  onChangeParams({ binaryPrior: 0, bmsSelectivity: 0.88 });
+                  onTriggerEvent("wedge");
+                }}
+              >
+                2D Millipus (0%)
+              </button>
+              <button
+                type="button"
+                className="sr-action-btn primary"
+                onClick={() => {
+                  onChangeParams({ binaryPrior: 1.0, bmsSelectivity: 0.86 });
+                  onTriggerEvent("wedge");
+                }}
+              >
+                Binary Collapse (100%)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 07: INGREDIENT 6 — UNCERTAINTY & DEFERRAL */}
         {lesson.id === "deferral" && (
           <div className="sr-essay-actions">
             <PrecisionBellsSvg snapshot={snapshot} params={params} />
             <LessonSlider
               label="Trust in Certainty (α)"
-              hint="0% = symmetric flat equals · 92% = multi-tier self-made tree"
+              hint="0% = flat equals · 92% = multi-tier self-made tree"
               value={params.certaintyFeedback}
               onChange={(v) => onChangeParams({ certaintyFeedback: v })}
             />
@@ -523,18 +633,18 @@ export function LearnAifPanel({
               </button>
             </div>
             <button type="button" className="sr-action-btn" onClick={onResetFreshSeed}>
-              Reshuffle Random Seed (New Random Apex!)
+              Reshuffle Seed (New Random Apex!)
             </button>
           </div>
         )}
 
-        {/* STEP 07: LIVE BUILDING-BLOCK COMPOSER & SEAM LEDGER */}
+        {/* STEP 08: LIVE EQUATION COMPOSER + G(pi) + SEAM LEDGER */}
         {lesson.id === "compose" && (
           <div className="sr-essay-actions">
             <div className="sr-composer-list">
               <div className="sr-composer-row locked">
                 <div>
-                  <strong>1–2. Local Perception &amp; Flocking</strong>
+                  <strong>1–2. Perception &amp; Local Flocking</strong>
                   <span>db/dt, dx/dt · always on</span>
                 </div>
                 <span className="sr-prov pure">Pure F</span>
@@ -555,13 +665,25 @@ export function LearnAifPanel({
               <button
                 type="button"
                 className={`sr-composer-row${bmsOn ? " on" : ""}`}
-                onClick={() => onChangeParams({ bmsSelectivity: bmsOn ? 0.28 : 0.86 })}
+                onClick={() => onChangeParams({ bmsSelectivity: bmsOn ? 0.24 : 0.88 })}
               >
                 <div>
                   <strong>4. Dissent Pruning (BMS)</strong>
-                  <span>−½ Π_bms Δs² → unlocks Tribes</span>
+                  <span>−½ Π_bms ‖Δs‖² → Pluralism / Tribes</span>
                 </div>
                 <span className="sr-toggle-pill">{bmsOn ? "ON" : "OFF"}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sr-composer-row${binaryOn ? " on" : ""}`}
+                onClick={() => onChangeParams({ binaryPrior: binaryOn ? 0 : 1.0 })}
+              >
+                <div>
+                  <strong>5. Binary Worldview Prior</strong>
+                  <span>OFF = 2D Millipus · ON = 1D Tribes</span>
+                </div>
+                <span className="sr-toggle-pill">{binaryOn ? "1D" : "2D"}</span>
               </button>
 
               <button
@@ -570,56 +692,46 @@ export function LearnAifPanel({
                 onClick={() =>
                   onChangeParams({
                     certaintyFeedback: deferralOn ? 0 : 0.92,
-                    realityExposure: deferralOn ? 0.20 : 0.78,
+                    realityExposure: deferralOn ? 0.18 : 0.78,
                   })
                 }
               >
                 <div>
-                  <strong>5. Certainty Deferral (α)</strong>
-                  <span>+α ln(σᵢ²/σⱼ²) → unlocks Pyramids</span>
+                  <strong>6. Certainty Deferral (α)</strong>
+                  <span>+α ln(σᵢ²/σⱼ²) → Multi-Tier Tree</span>
                 </div>
                 <span className="sr-toggle-pill">{deferralOn ? "ON" : "OFF"}</span>
               </button>
 
               <button
                 type="button"
+                className={`sr-composer-row${planOn ? " on" : ""}`}
+                onClick={() => onChangeParams({ enablePlanning: !planOn })}
+              >
+                <div>
+                  <strong>7. Multi-Step G(π) Lookahead</strong>
+                  <span>Anticipatory evasion &amp; curiosity</span>
+                </div>
+                <span className="sr-toggle-pill">{planOn ? "ON" : "OFF"}</span>
+              </button>
+
+              <button
+                type="button"
                 className={`sr-composer-row lens${lensOn ? " on" : ""}`}
-                onClick={() => onChangeParams({ authorityElevation: !lensOn })}
+                onClick={() => onChangeParams({ treeLayoutLens: !lensOn })}
               >
                 <div>
                   <strong>Visual Lens: Tree Layout</strong>
-                  <span>OFF = Free Space (Hierarchy {Math.round(m.hierarchyAsymmetry * 100)}%)</span>
+                  <span>OFF = Free Space (Hier {Math.round(m.hierarchyAsymmetry * 100)}%)</span>
                 </div>
                 <span className="sr-toggle-pill">{lensOn ? "TREE" : "FREE"}</span>
               </button>
             </div>
 
-            <div className="sr-inline-pair">
-              <button
-                type="button"
-                className="sr-action-btn"
-                onClick={() => onTriggerEvent("wedge")}
-              >
-                ⚡ Wedge
-              </button>
-              <button
-                type="button"
-                className="sr-action-btn"
-                onClick={() => onTriggerEvent("prophet")}
-              >
-                ⚡ Prophet
-              </button>
-              <button
-                type="button"
-                className="sr-action-btn"
-                onClick={() => onTriggerEvent("edge_leak")}
-              >
-                ⚡ Leak
-              </button>
-            </div>
+            {planOn && <EfePolicyBars agent={focalAgent} />}
 
             <button type="button" className="sr-action-btn primary" onClick={onOpenLab}>
-              Open Full Zero-Scaffold Lab (Keep Live World) →
+              Open Full Lab (All Dials, Events &amp; X-Ray) →
             </button>
           </div>
         )}
@@ -631,7 +743,6 @@ export function LearnAifPanel({
         )}
       </div>
 
-      {/* Footer Prev / Next navigation */}
       <div className="sr-essay-nav">
         <button
           type="button"

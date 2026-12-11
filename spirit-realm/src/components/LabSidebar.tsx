@@ -1,0 +1,335 @@
+import type {
+  FieldBeaconMode,
+  FieldEventKind,
+  FieldParams,
+  FieldSnapshot,
+} from "../engine/fieldEngine";
+import type { FieldTransitionRequest } from "./LearnPanel";
+
+interface Props {
+  params: FieldParams;
+  snapshot: FieldSnapshot;
+  activePreset: string | null;
+  onSelectPreset: (id: string | null) => void;
+  onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
+  onTransitionTo: (req: FieldTransitionRequest) => void;
+  onTriggerEvent: (kind: FieldEventKind) => void;
+  onHealAll: () => void;
+}
+
+function CompactSlider({
+  label,
+  hint,
+  value,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  value: number;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div className="sr-slider">
+      <div className="sr-slider-head">
+        <span className="sr-slider-label">{label}</span>
+        <span className="sr-slider-val">{Math.round(value * 100)}%</span>
+      </div>
+      <input
+        type="range"
+        min={0}
+        max={1}
+        step={0.02}
+        value={value}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+      />
+      <div className="sr-slider-hint">{hint}</div>
+    </div>
+  );
+}
+
+export function LabSidebar({
+  params,
+  snapshot,
+  activePreset,
+  onSelectPreset,
+  onChangeParams,
+  onTransitionTo,
+  onTriggerEvent,
+  onHealAll,
+}: Props) {
+  const m = snapshot.metrics;
+  const beaconState: "off" | FieldBeaconMode = !params.beaconActive ? "off" : params.beaconMode;
+
+  return (
+    <aside className="sr-sidebar">
+      <div className="sr-kicker">24 Exchangeable Minds · ℝ² Vector Space</div>
+      <h2 className="sr-chapter-title">Full Lab</h2>
+
+      <div className="sr-lab-status" style={{ marginTop: 6 }}>
+        <span>Emergent Form</span>
+        <strong className="sr-regime-tag">
+          {m.regimeLabel}
+          {m.treeDepth >= 2 ? ` · ${m.treeDepth + 1} tiers` : ""}
+        </strong>
+      </div>
+
+      <div className="sr-chip-group-label">Glide Laws (Zero Reset)</div>
+      <div className="sr-quick-presets sr-compact-chips">
+        <button
+          type="button"
+          className={`sr-chip${activePreset === "flock" ? " active" : ""}`}
+          onClick={() =>
+            onTransitionTo({
+              id: "flock",
+              label: "Living Flock",
+              target: {
+                certaintyFeedback: 0,
+                bmsSelectivity: 0.18,
+                binaryPrior: 0,
+                conformityCost: 0.16,
+                realityExposure: 0.18,
+                beaconActive: true,
+                beaconMode: "predator",
+                beaconX: 0.28,
+                beaconY: 0.04,
+                beaconRadius: 0.23,
+              },
+              duration: 2.4,
+            })
+          }
+        >
+          Flock
+        </button>
+        <button
+          type="button"
+          className={`sr-chip${activePreset === "millipus" ? " active" : ""}`}
+          onClick={() =>
+            onTransitionTo({
+              id: "millipus",
+              label: "2D Millipus",
+              target: {
+                certaintyFeedback: 0.02,
+                bmsSelectivity: 0.88,
+                binaryPrior: 0,
+                conformityCost: 0.30,
+                realityExposure: 0.06,
+                beaconActive: false,
+              },
+              duration: 2.4,
+            })
+          }
+        >
+          Millipus
+        </button>
+        <button
+          type="button"
+          className={`sr-chip${activePreset === "tribes" ? " active" : ""}`}
+          onClick={() =>
+            onTransitionTo({
+              id: "tribes",
+              label: "Binary Tribes",
+              target: {
+                certaintyFeedback: 0.02,
+                bmsSelectivity: 0.86,
+                binaryPrior: 1.0,
+                conformityCost: 0.35,
+                realityExposure: 0.06,
+                beaconActive: false,
+              },
+              duration: 2.4,
+            })
+          }
+        >
+          Tribes
+        </button>
+        <button
+          type="button"
+          className={`sr-chip${activePreset === "pyramid" ? " active" : ""}`}
+          onClick={() =>
+            onTransitionTo({
+              id: "pyramid",
+              label: "Self-Made Tree",
+              target: {
+                certaintyFeedback: 0.92,
+                bmsSelectivity: 0.34,
+                binaryPrior: 0,
+                conformityCost: 0.82,
+                realityExposure: 0.78,
+                beaconActive: false,
+              },
+              duration: 2.6,
+            })
+          }
+        >
+          Pyramid
+        </button>
+        <button
+          type="button"
+          className={`sr-chip${activePreset === "flat" ? " active" : ""}`}
+          onClick={() =>
+            onTransitionTo({
+              id: "flat",
+              label: "Flat Equals",
+              target: {
+                certaintyFeedback: 0,
+                bmsSelectivity: 0.20,
+                binaryPrior: 0,
+                conformityCost: 0.18,
+                realityExposure: 0.65,
+                beaconActive: false,
+              },
+              duration: 2.2,
+            })
+          }
+        >
+          Flat
+        </button>
+      </div>
+
+      <div className="sr-chip-group-label">Trigger Events (Keep Sliders)</div>
+      <div className="sr-quick-presets sr-compact-chips sr-event-chips">
+        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("prophet")}>
+          ⚡ Prophet
+        </button>
+        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("wedge")}>
+          ⚡ Wedge
+        </button>
+        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("edge_leak")}>
+          ⚡ Leak
+        </button>
+        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("expose_apex")}>
+          ⚡ Expose Apex
+        </button>
+        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("predator_raid")}>
+          ⚡ Predator
+        </button>
+      </div>
+
+      <div className="sr-controls-scroll sr-lab-sliders">
+        <CompactSlider
+          label="Trust in Certainty (α)"
+          hint="0% flat equals · 100% defer to low-σ² certainty"
+          value={params.certaintyFeedback}
+          onChange={(v) => {
+            onSelectPreset(null);
+            onChangeParams({ certaintyFeedback: v });
+          }}
+        />
+        <CompactSlider
+          label="Intolerance of Dissent (Π_bms)"
+          hint="How sharply disagreement severs local trust"
+          value={params.bmsSelectivity}
+          onChange={(v) => {
+            onSelectPreset(null);
+            onChangeParams({ bmsSelectivity: v });
+          }}
+        />
+        <CompactSlider
+          label="Binary Worldview (Either-Or)"
+          hint="0% 360° Millipus pluralism · 100% 1D binary axis"
+          value={params.binaryPrior}
+          onChange={(v) => {
+            onSelectPreset(null);
+            onChangeParams({ binaryPrior: v });
+          }}
+        />
+        <CompactSlider
+          label="Pressure to Fit In (Mask)"
+          hint="Conformity cost on speech sᵢ (spawns PIMO)"
+          value={params.conformityCost}
+          onChange={(v) => {
+            onSelectPreset(null);
+            onChangeParams({ conformityCost: v });
+          }}
+        />
+        <CompactSlider
+          label="Reality Exposure"
+          hint="World noise on rim vs sheltered interior"
+          value={params.realityExposure}
+          onChange={(v) => {
+            onSelectPreset(null);
+            onChangeParams({ realityExposure: v });
+          }}
+        />
+
+        <div className="sr-beacon-box">
+          <div className="sr-slider-head">
+            <span className="sr-slider-label">Beacon &amp; Lens</span>
+            {m.aliveCount < 24 && (
+              <button type="button" className="sr-heal-btn" onClick={onHealAll}>
+                Heal ({m.aliveCount}/24)
+              </button>
+            )}
+          </div>
+          <div className="sr-segmented">
+            <button
+              type="button"
+              className={beaconState === "off" ? "active" : ""}
+              onClick={() => onChangeParams({ beaconActive: false })}
+            >
+              Off
+            </button>
+            <button
+              type="button"
+              className={beaconState === "predator" ? "active" : ""}
+              onClick={() =>
+                onChangeParams({
+                  beaconActive: true,
+                  beaconMode: "predator",
+                  beaconRadius: 0.23,
+                })
+              }
+            >
+              Predator
+            </button>
+            <button
+              type="button"
+              className={beaconState === "reality" ? "active" : ""}
+              onClick={() =>
+                onChangeParams({
+                  beaconActive: true,
+                  beaconMode: "reality",
+                  beaconRadius: 0.16,
+                })
+              }
+            >
+              Reality
+            </button>
+          </div>
+          <div className="sr-segmented" style={{ marginTop: 5 }}>
+            <button
+              type="button"
+              className={params.treeLayoutLens ? "active" : ""}
+              onClick={() => onChangeParams({ treeLayoutLens: true })}
+            >
+              Tree Lens
+            </button>
+            <button
+              type="button"
+              className={!params.treeLayoutLens ? "active" : ""}
+              onClick={() => onChangeParams({ treeLayoutLens: false })}
+            >
+              Free Space
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="sr-color-strip" aria-label="Unified color semantics">
+        <div className="sr-color-strip-row">
+          <span className="dot hue-wheel" />
+          <span>
+            <strong>360° Hue</strong> = 2D stance (core <em>b</em>, rim <em>s</em>)
+          </span>
+        </div>
+        <div className="sr-color-strip-row">
+          <span className="dot amber" />
+          <span>
+            <strong>Gold</strong> Apex · <strong style={{ color: "#d8b4fe" }}>Violet</strong> PIMO ·{" "}
+            <strong style={{ color: "#f8fafc" }}>White</strong> Reality
+          </span>
+        </div>
+      </div>
+    </aside>
+  );
+}

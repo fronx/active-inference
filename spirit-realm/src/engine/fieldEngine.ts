@@ -1,0 +1,1848 @@
+/**
+ * Spirit Realm 2.0 — Unified 2D-Vector Zero-Scaffold Active Inference Engine.
+ *
+ * ONE engine for the entire studio. ZERO pre-assigned unitId, ZERO treeSlotX/Y,
+ * ZERO hardcoded Crown, ZERO hidden index privilege, ZERO preset-specific resets.
+ *
+ * Every one of the 24 identical, 100%-exchangeable minds holds:
+ *   - Private belief vector       b_i = (bx_i, by_i) in R^2  (angle = belief direction, |b| = conviction)
+ *   - Public speech / mask vector s_i = (sx_i, sy_i) in R^2  (split |s_i - b_i| = spontaneous PIMO mask!)
+ *   - Posterior variance          sigma_i^2 in [0.012, 0.92]
+ *   - Live geometric / filter-bubble exposure in [0, 1]
+ *   - Local k = 8 topological trust matrix W_ij = sigmoid(ell_ij)
+ *
+ * Explicit, honest generative-model ingredients (each toggleable / glideable continuously):
+ *   1. Variational perception & flocking  : db_i/dt = -k_b * dF_i/db_i, dx_i/dt = v_i
+ *   2. Active public speech (conformity)  : ds_i/dt = -k_s * dF_i/ds_i  (spontaneous PIMO when b_i != s_i)
+ *   3. Local Bayesian Model Selection     : ell_ij* = C_0 - 0.5 * Pi_bms * ||s_i - s_j||^2
+ *   4. Explicit Binary Worldview Prior    : collapses 360° 2D pluralism (Millipus) onto a 1D binary axis (+/- e_1)!
+ *   5. Bayesian Certainty Deferral (alpha): + alpha * ln(sigma_i^2 / sigma_j^2)  (breaks symmetry -> N-tier tree!)
+ *   6. Multi-Step Expected Free Energy    : G(pi) = Pragmatic Risk - Epistemic Info Gain (spatial & social rollouts)
+ */
+
+import { planSpatialAndSocialEFE, type AgentPlan } from "./efePlanner";
+
+export const FIELD_N = 24;
+const LOCAL_K = 8;
+const TRAIL_LEN = 12;
+
+export type TransparencyLayer = 0 | 1 | 2 | 3;
+export type FieldBeaconMode = "reality" | "predator";
+export type FieldEventKind = "prophet" | "wedge" | "edge_leak" | "expose_apex" | "predator_raid";
+
+export interface FieldParams {
+  /** 0 = flat symmetric equals · 1 = uncertain minds defer to sharp low-sigma^2 certainty via ln(sigma_i^2/sigma_j^2) */
+  certaintyFeedback: number;
+  /** 0 = open trusting web · 1 = sharp disagreement severs pairwise trust W_ij (creates pluralism/tribes/shunning) */
+  bmsSelectivity: number;
+  /** 0 = open 360° 2D semantic space (Millipus pluralism) · 1 = strict either-or 2-pole axis (Binary Tribes) */
+  binaryPrior: number;
+  /** Social conformity cost on public speech s_i (creates spontaneous PIMO masks when reality opposes mentors) */
+  conformityCost: number;
+  /** Strength of unbiased noisy external world contact on exposed minds (drives the Insulation Paradox) */
+  realityExposure: number;
+  /** Multi-step Expected Free Energy G(pi) lookahead planning (anticipatory evasion + curiosity vs strategic PIMO) */
+  enablePlanning: boolean;
+  /** Visualization lens ONLY: fan nodes vertically by emergent parentId/tierDepth (OFF = Free Space) */
+  treeLayoutLens: boolean;
+  /** Interactive canvas beacon: Counter-Reality or autonomous Hunting Predator */
+  beaconActive: boolean;
+  beaconMode: FieldBeaconMode;
+  beaconX: number;
+  beaconY: number;
+  beaconRadius: number;
+}
+
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+export interface AgentDecomposition {
+  /** Precision-weighted belief gradient forces in R^2 */
+  fWorld: Vec2;
+  fPeers: Vec2;
+  fPrior: Vec2;
+  fBinary: Vec2;
+  /** Precision-weighted error magnitudes xi = Pi * |eps| (for Layer 2 Error Pipes) */
+  xiWorld: number;
+  xiPeers: number;
+  xiMask: number;
+  /** Kinetic acceleration vectors in 2D canvas space (for Layer 1 Force Arrows) */
+  kinFlock: Vec2;
+  kinBeacon: Vec2;
+  kinTree: Vec2;
+}
+
+export interface FieldAgent {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  trail: Vec2[];
+  /** Private belief vector in R^2 */
+  bx: number;
+  by: number;
+  /** Public expression / mask vector in R^2 */
+  sx: number;
+  sy: number;
+  /** Posterior epistemic variance sigma_i^2 in [0.012, 0.92] */
+  sigma2: number;
+  /** Emergent live exposure to outside world in [0, 1] (0 = sheltered interior/bubble, 1 = exposed rim) */
+  exposure: number;
+  /** Total external sensory precision currently hitting agent i */
+  piExt: number;
+  /** External empirical evidence vector y_i in R^2 */
+  targetBx: number;
+  targetBy: number;
+  /** Instantaneous surprise & variational Free Energy F_i */
+  surprise: number;
+  freeEnergy: number;
+  /** Mean incoming & outgoing local trust */
+  inTrust: number;
+  outTrust: number;
+  /** Directed PageRank authority score in [0, 1] */
+  authority: number;
+  /** Emergent primary mentor ID (-1 if root, equal peer, or shunned) — NEVER pre-assigned! */
+  parentId: number;
+  /** Emergent tier depth (0 = root/Apex, 1 = mid-tier, 2+ = leaves) */
+  tierDepth: number;
+  /** Emergent BFS cluster ID */
+  clusterId: number;
+  /** PIMO mask split 0.5 * ||s_i - b_i|| in [0, 1] */
+  maskGap: number;
+  /** Physical integrity in [0, 1] (real Predator survival stakes!) */
+  integrity: number;
+  alive: boolean;
+  hitFlash: number;
+  /** Continuous visual state (zero binary mode snaps!) */
+  treeAnchor: number;
+  wingMorph: number;
+  heading: number;
+  /** Live X-Ray force/error decomposition */
+  decomp: AgentDecomposition;
+  /** Multi-step Expected Free Energy G(pi) plan (when enablePlanning is ON) */
+  plan: AgentPlan | null;
+}
+
+export interface FieldEdge {
+  from: number;
+  to: number;
+  weight: number;
+  asymmetry: number;
+  isPrimaryBranch: boolean;
+  /** Precision-weighted disagreement signal xi = W_ij * ||s_i - s_j|| (for Layer 2 Error Pipes) */
+  errorFlux: number;
+}
+
+export interface FieldClusterHull {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  meanBx: number;
+  meanBy: number;
+  size: number;
+}
+
+export interface FieldRipple {
+  x: number;
+  y: number;
+  age: number;
+  duration: number;
+  color: string;
+  label: string;
+}
+
+export interface FieldTimelineEvent {
+  t: number;
+  step: number;
+  label: string;
+  kind: "calm" | "policing" | "excommunication" | "schism";
+}
+
+export interface FieldMetrics {
+  hierarchyAsymmetry: number;
+  authorityGini: number;
+  treeDepth: number;
+  clusterCount: number;
+  isolatedCount: number;
+  pimoCount: number;
+  aliveCount: number;
+  /** Local coherence inside trusted neighborhoods (high in Flock, Millipus, Tribes & Pyramid!) */
+  localCoherence: number;
+  /** Global uniformity across all 24 minds (low in Millipus & Tribes, high in Flock & Pyramid!) */
+  globalConsensus: number;
+  /** Angular diversity across clusters in [0, 1] (high in 2D Pluralistic Millipus, collapsed in Binary Tribes!) */
+  dimensionality: number;
+  apexId: number;
+  regimeLabel: string;
+}
+
+export interface FieldSnapshot {
+  t: number;
+  step: number;
+  agents: FieldAgent[];
+  edges: FieldEdge[];
+  clusters: FieldClusterHull[];
+  ripples: FieldRipple[];
+  metrics: FieldMetrics;
+  beacon: {
+    active: boolean;
+    strength: number;
+    mode: FieldBeaconMode;
+    targetBx: number;
+    targetBy: number;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    radius: number;
+    strikes: number;
+  };
+}
+
+export function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Smooth 2D belief vector (bx, by) -> luminous RGB color (360° hue wheel, pearl-slate at origin!). */
+export function beliefVecRGB(bx: number, by: number): [number, number, number] {
+  const mag = Math.hypot(bx, by);
+  const sat = Math.pow(clamp(mag / 0.95, 0, 1), 0.68);
+  // Map angle smoothly: 0 rad (+x) = Coral-Crimson (#f43f5e -> ~350°), pi (-x) = Electric Cyan (#22d3ee -> ~188°),
+  // +pi/2 (+y) = Amber-Gold (#f59e0b -> ~45°), -pi/2 (-y) = Mint-Indigo (~150° / ~255°)
+  // Custom perceptually vivid 360° color wheel anchored so +/-x matches iconic Coral vs Cyan while +/-y gives vibrant Emerald & Violet-Gold!
+  const ang = Math.atan2(by, bx); // [-pi, pi]
+  // Shift angle so 0 -> 352° (coral-red), +pi/2 -> 148° (emerald-mint), pi/-pi -> 192° (cyan), -pi/2 -> 42° (warm gold)
+  let hueDeg: number;
+  if (ang >= 0) {
+    // 0 -> 352° down through 280°? Let's traverse smoothly: 0 -> 352° (red), pi/3 -> 48° (gold), 2pi/3 -> 150° (mint), pi -> 192° (cyan)
+    const u = ang / Math.PI; // [0, 1]
+    hueDeg = (352 + u * 200) % 360;
+  } else {
+    // 0 -> 352° (red), -pi/2 -> 274° (indigo-violet), -pi -> 192° (cyan)
+    const u = -ang / Math.PI; // [0, 1]
+    hueDeg = (352 - u * 160 + 360) % 360;
+  }
+
+  // HSL (hueDeg, S=86%, L=60%) -> RGB, blended from pearl-slate (148, 163, 184) by `sat`
+  const h = hueDeg / 60;
+  const c = 0.86 * (1 - Math.abs(2 * 0.59 - 1));
+  const x = c * (1 - Math.abs((h % 2) - 1));
+  const m = 0.59 - c / 2;
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (h < 1) {
+    r1 = c;
+    g1 = x;
+  } else if (h < 2) {
+    r1 = x;
+    g1 = c;
+  } else if (h < 3) {
+    g1 = c;
+    b1 = x;
+  } else if (h < 4) {
+    g1 = x;
+    b1 = c;
+  } else if (h < 5) {
+    r1 = x;
+    b1 = c;
+  } else {
+    r1 = c;
+    b1 = x;
+  }
+  const hr = (r1 + m) * 255;
+  const hg = (g1 + m) * 255;
+  const hb = (b1 + m) * 255;
+  return [
+    Math.round(148 + (hr - 148) * sat),
+    Math.round(163 + (hg - 163) * sat),
+    Math.round(184 + (hb - 184) * sat),
+  ];
+}
+
+export function beliefVecColor(bx: number, by: number, alpha = 1): string {
+  const [r, g, b] = beliefVecRGB(bx, by);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export const DEFAULT_FIELD_PARAMS: FieldParams = {
+  certaintyFeedback: 0,
+  bmsSelectivity: 0.18,
+  binaryPrior: 0,
+  conformityCost: 0.16,
+  realityExposure: 0.18,
+  enablePlanning: false,
+  treeLayoutLens: true,
+  beaconActive: true,
+  beaconMode: "predator",
+  beaconX: 0.28,
+  beaconY: 0.04,
+  beaconRadius: 0.23,
+};
+
+function emptyDecomp(): AgentDecomposition {
+  return {
+    fWorld: { x: 0, y: 0 },
+    fPeers: { x: 0, y: 0 },
+    fPrior: { x: 0, y: 0 },
+    fBinary: { x: 0, y: 0 },
+    xiWorld: 0,
+    xiPeers: 0,
+    xiMask: 0,
+    kinFlock: { x: 0, y: 0 },
+    kinBeacon: { x: 0, y: 0 },
+    kinTree: { x: 0, y: 0 },
+  };
+}
+
+export class UnifiedFieldEngine {
+  public params: FieldParams;
+  public t = 0;
+  public stepCount = 0;
+  public agents: FieldAgent[] = [];
+  public ell = new Float64Array(FIELD_N * FIELD_N);
+  public W = new Float64Array(FIELD_N * FIELD_N);
+  public localMask = new Uint8Array(FIELD_N * FIELD_N);
+  public metrics: FieldMetrics;
+  public events: FieldTimelineEvent[] = [];
+  public ripples: FieldRipple[] = [];
+  public predatorStrikes = 0;
+
+  private priorBx = new Float64Array(FIELD_N);
+  private priorBy = new Float64Array(FIELD_N);
+  private noiseRand = mulberry32(101);
+  private predX = 0.28;
+  private predY = 0.04;
+  private predVx = -0.22;
+  private predVy = 0.09;
+  private beaconDragged = false;
+  private beaconStrength = 0;
+  private beaconTargetBx = -1;
+  private beaconTargetBy = 0;
+  private prophetBoost = new Float64Array(FIELD_N);
+  private predCooldown = 0;
+
+  // Emergent event edge detectors
+  private lastApexId = -1;
+  private lastClusters = 1;
+  private lastIsolated = 0;
+  private lastTreeDepth = 0;
+  private lastAliveCount = FIELD_N;
+
+  // Pre-allocated typed scratch buffers (zero GC churn at 60fps!)
+  private nextBx = new Float64Array(FIELD_N);
+  private nextBy = new Float64Array(FIELD_N);
+  private nextSx = new Float64Array(FIELD_N);
+  private nextSy = new Float64Array(FIELD_N);
+  private nextSig2 = new Float64Array(FIELD_N);
+  private nextVx = new Float64Array(FIELD_N);
+  private nextVy = new Float64Array(FIELD_N);
+  private nextX = new Float64Array(FIELD_N);
+  private nextY = new Float64Array(FIELD_N);
+  private pageRank = new Float64Array(FIELD_N);
+  private pageRankTmp = new Float64Array(FIELD_N);
+  private layoutTargetX = new Float64Array(FIELD_N);
+  private layoutTargetY = new Float64Array(FIELD_N);
+  private cachedEdges: FieldEdge[] = [];
+  private cachedClusters: FieldClusterHull[] = [];
+
+  constructor(initialParams: FieldParams = DEFAULT_FIELD_PARAMS, seed = 42) {
+    this.params = { ...initialParams };
+    this.metrics = this.emptyMetrics();
+    this.reset(initialParams, seed);
+  }
+
+  private emptyMetrics(): FieldMetrics {
+    return {
+      hierarchyAsymmetry: 0,
+      authorityGini: 0,
+      treeDepth: 0,
+      clusterCount: 1,
+      isolatedCount: 0,
+      pimoCount: 0,
+      aliveCount: FIELD_N,
+      localCoherence: 0.85,
+      globalConsensus: 0.85,
+      dimensionality: 0.5,
+      apexId: -1,
+      regimeLabel: "Living Flock",
+    };
+  }
+
+  private nextGaussian(): number {
+    const u1 = Math.max(1e-7, this.noiseRand());
+    const u2 = this.noiseRand();
+    return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+  }
+
+  public setBeaconDragged(dragging: boolean, x?: number, y?: number): void {
+    this.beaconDragged = dragging;
+    if (x !== undefined && y !== undefined) {
+      this.predVx = clamp((x - this.predX) * 10, -0.7, 0.7);
+      this.predVy = clamp((y - this.predY) * 10, -0.7, 0.7);
+      this.predX = x;
+      this.predY = y;
+      this.params.beaconX = x;
+      this.params.beaconY = y;
+    }
+  }
+
+  public setParams(patch: Partial<FieldParams>): void {
+    this.params = { ...this.params, ...patch };
+    if (patch.beaconX !== undefined) this.predX = patch.beaconX;
+    if (patch.beaconY !== undefined) this.predY = patch.beaconY;
+  }
+
+  public healAll(): void {
+    this.predatorStrikes = 0;
+    for (const a of this.agents) {
+      a.integrity = 1;
+      a.alive = true;
+      a.hitFlash = 0;
+    }
+    this.lastAliveCount = FIELD_N;
+    this.pushEvent("All Minds Healed", "calm");
+  }
+
+  public reset(params: FieldParams, seed = 42): void {
+    this.params = { ...params };
+    this.t = 0;
+    this.stepCount = 0;
+    const rand = mulberry32(seed);
+    this.noiseRand = mulberry32(seed + 4219);
+    this.predX = params.beaconX;
+    this.predY = params.beaconY;
+    this.predVx = -0.22;
+    this.predVy = 0.08;
+    this.beaconDragged = false;
+    this.beaconStrength = params.beaconActive ? 1 : 0;
+    this.beaconTargetBx = -1;
+    this.beaconTargetBy = 0;
+    this.prophetBoost.fill(0);
+    this.predatorStrikes = 0;
+    this.predCooldown = 0;
+    this.events = [];
+    this.ripples = [];
+    this.lastApexId = -1;
+    this.lastClusters = 1;
+    this.lastIsolated = 0;
+    this.lastTreeDepth = 0;
+    this.lastAliveCount = FIELD_N;
+    this.agents = [];
+
+    // ONE universal, 100%-exchangeable initial state (ZERO index privilege, ZERO preset-specific branches!):
+    // Fisher-Yates shuffled disk positions + balanced 3-sector 360° belief orientations in R^2!
+    const perm = Array.from({ length: FIELD_N }, (_, idx) => idx);
+    for (let k = FIELD_N - 1; k > 0; k--) {
+      const swap = Math.floor(rand() * (k + 1));
+      const tmp = perm[k];
+      perm[k] = perm[swap];
+      perm[swap] = tmp;
+    }
+
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < FIELD_N; i++) {
+      const slot = perm[i];
+      const rad = 0.05 + 0.35 * Math.sqrt((slot + 0.4) / FIELD_N) + (rand() - 0.5) * 0.03;
+      const ang = slot * goldenAngle + (rand() - 0.5) * 0.22;
+      const x = Math.cos(ang) * rad * 1.35;
+      const y = Math.sin(ang) * rad * 0.78;
+      const heading = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.35;
+      const initSp = 0.18;
+
+      // Balanced 360° innate temperaments in R^2 (supports BOTH 3-way Millipus pluralism AND 2-pole Binary collapse!)
+      const bAng = (slot / FIELD_N) * Math.PI * 2 + (rand() - 0.5) * 0.28;
+      const bMag = 0.55 + 0.32 * rand();
+      const bx0 = Math.cos(bAng) * bMag;
+      const by0 = Math.sin(bAng) * bMag;
+      this.priorBx[i] = bx0;
+      this.priorBy[i] = by0;
+
+      const initExp = clamp(rad / 0.40, 0.04, 1.0);
+      this.agents.push({
+        id: i,
+        x,
+        y,
+        vx: Math.cos(heading) * initSp,
+        vy: Math.sin(heading) * initSp,
+        trail: [{ x, y }],
+        bx: bx0,
+        by: by0,
+        sx: bx0,
+        sy: by0,
+        sigma2: 0.25,
+        exposure: initExp,
+        piExt: 0,
+        targetBx: 0,
+        targetBy: 0,
+        surprise: 0,
+        freeEnergy: 0,
+        inTrust: 0.5,
+        outTrust: 0.5,
+        authority: 1 / FIELD_N,
+        parentId: -1,
+        tierDepth: 0,
+        clusterId: 0,
+        maskGap: 0,
+        integrity: 1,
+        alive: true,
+        hitFlash: 0,
+        treeAnchor: 0,
+        wingMorph: 0.35,
+        heading,
+        decomp: emptyDecomp(),
+        plan: null,
+      });
+    }
+
+    // Initialize pairwise trust matrix 100% symmetrically on local k=8 peers
+    this.ell.fill(-1.5);
+    this.W.fill(0);
+    this.rebuildLocalMask();
+    for (let i = 0; i < FIELD_N; i++) {
+      for (let j = 0; j < FIELD_N; j++) {
+        if (i === j) continue;
+        const local = this.localMask[i * FIELD_N + j] === 1;
+        this.ell[i * FIELD_N + j] = local ? 0.35 : -2.2;
+        this.W[i * FIELD_N + j] = 1 / (1 + Math.exp(-this.ell[i * FIELD_N + j]));
+      }
+    }
+
+    this.recomputeGraphMetrics();
+  }
+
+  private pushEvent(label: string, kind: FieldTimelineEvent["kind"]): void {
+    const prev = this.events[this.events.length - 1];
+    if (prev && prev.label === label && this.t - prev.t < 1.2) return;
+    this.events.push({ t: this.t, step: this.stepCount, label, kind });
+    if (this.events.length > 24) this.events.shift();
+  }
+
+  /**
+   * Inject a live CATALYST EVENT without touching the user's sliders and without reset().
+   */
+  public triggerEvent(kind: FieldEventKind): {
+    focalId: number | null;
+    beaconPatch?: Partial<FieldParams>;
+  } {
+    const N = FIELD_N;
+    if (kind === "prophet") {
+      const curApex = this.metrics.apexId;
+      const candidates = this.agents.filter((a) => a.alive && a.id !== curApex);
+      const chosen =
+        candidates[Math.floor(this.noiseRand() * candidates.length)] ?? this.agents[0];
+      // If an apex exists, the Prophet challenges it with the ANTIPODAL vector in R^2!
+      let px: number;
+      let py: number;
+      if (curApex >= 0) {
+        const ax = this.agents[curApex].bx;
+        const ay = this.agents[curApex].by;
+        const am = Math.hypot(ax, ay) + 1e-4;
+        px = (-ax / am) * 0.96;
+        py = (-ay / am) * 0.96;
+      } else {
+        const m0 = Math.hypot(chosen.bx, chosen.by);
+        const ang = m0 > 0.15 ? Math.atan2(chosen.by, chosen.bx) : this.noiseRand() * Math.PI * 2;
+        px = Math.cos(ang) * 0.96;
+        py = Math.sin(ang) * 0.96;
+      }
+      chosen.bx = px;
+      chosen.by = py;
+      chosen.sx = px;
+      chosen.sy = py;
+      chosen.sigma2 = 0.012;
+      chosen.exposure = 0.02;
+      this.priorBx[chosen.id] = px;
+      this.priorBy[chosen.id] = py;
+      this.prophetBoost[chosen.id] = 5.5;
+      const rowOff = chosen.id * N;
+      for (let j = 0; j < N; j++) {
+        if (j !== chosen.id && this.localMask[rowOff + j] === 1) {
+          this.agents[j].sigma2 = clamp(this.agents[j].sigma2 + 0.14, 0.03, 0.90);
+        }
+      }
+      this.ripples.push({
+        x: chosen.x,
+        y: chosen.y,
+        age: 0,
+        duration: 1.9,
+        color: "251, 191, 36",
+        label: `PROPHET · #${chosen.id}`,
+      });
+      this.pushEvent(`Event: Prophet #${chosen.id}`, "policing");
+      return { focalId: chosen.id };
+    }
+
+    if (kind === "wedge") {
+      // Pure epistemic shock (zero spatial velocity kick!):
+      // - When Binary Worldview is high (>0.45): splits along the 2-pole axis (+/- e_1)!
+      // - When Binary Worldview is low (open 2D space): sparks 3 complementary 120° orientations (Millipus pluralism)!
+      let cx = 0;
+      let cy = 0;
+      let aliveN = 0;
+      for (const a of this.agents) {
+        if (!a.alive) continue;
+        cx += a.x;
+        cy += a.y;
+        aliveN += 1;
+      }
+      if (aliveN > 0) {
+        cx /= aliveN;
+        cy /= aliveN;
+      }
+      const isBinary = this.params.binaryPrior > 0.45;
+      for (let i = 0; i < N; i++) {
+        const a = this.agents[i];
+        if (!a.alive) continue;
+        let tx: number;
+        let ty: number;
+        if (isBinary) {
+          const side = a.x >= cx ? 1 : -1;
+          tx = side * 0.88;
+          ty = 0;
+        } else {
+          // 3 balanced 120° sectors based on angular position around group centroid -> pure 2D pluralism!
+          const ang = Math.atan2(a.y - cy, a.x - cx);
+          const sector = Math.floor(((ang + Math.PI) / (2 * Math.PI)) * 3) % 3;
+          const sAng = sector * ((2 * Math.PI) / 3);
+          tx = Math.cos(sAng) * 0.86;
+          ty = Math.sin(sAng) * 0.86;
+        }
+        a.bx = clamp(a.bx * 0.25 + tx * 0.78, -1.05, 1.05);
+        a.by = clamp(a.by * 0.25 + ty * 0.78, -1.05, 1.05);
+        a.sx = clamp(a.sx * 0.25 + tx * 0.78, -1.05, 1.05);
+        a.sy = clamp(a.sy * 0.25 + ty * 0.78, -1.05, 1.05);
+        // Salient event shifts minds along the new fault line; open flocks (low piSelf) still heal via social trust, while intolerant flocks lock in!
+        this.priorBx[i] = this.priorBx[i] * 0.28 + tx * 0.72;
+        this.priorBy[i] = this.priorBy[i] * 0.28 + ty * 0.72;
+      }
+      this.ripples.push({
+        x: cx,
+        y: cy,
+        age: 0,
+        duration: 1.8,
+        color: isBinary ? "244, 63, 94" : "56, 189, 248",
+        label: isBinary ? "BINARY WEDGE" : "3-WAY DIVERGENCE",
+      });
+      this.pushEvent(isBinary ? "Event: Binary Wedge Shock" : "Event: 2D Divergence Shock", "schism");
+      return { focalId: null };
+    }
+
+    if (kind === "edge_leak") {
+      const leaf =
+        [...this.agents]
+          .filter((a) => a.alive && a.parentId >= 0)
+          .sort((a, b) => b.tierDepth - a.tierDepth || b.exposure - a.exposure)[0] ??
+        [...this.agents].filter((a) => a.alive).sort((a, b) => b.exposure - a.exposure)[0] ??
+        this.agents[0];
+      // Immediately aim Counter-Reality antipodal to the leaf's sheltered root mentor!
+      let root = leaf.id;
+      for (let g = 0; g < 8; g++) {
+        const p = this.agents[root].parentId;
+        if (p < 0 || !this.agents[p].alive) break;
+        root = p;
+      }
+      const rmag = Math.hypot(this.agents[root].sx, this.agents[root].sy);
+      if (rmag > 0.12) {
+        this.beaconTargetBx = -this.agents[root].sx / rmag;
+        this.beaconTargetBy = -this.agents[root].sy / rmag;
+      }
+      const beaconPatch: Partial<FieldParams> = {
+        beaconActive: true,
+        beaconMode: "reality",
+        beaconX: leaf.x,
+        beaconY: leaf.y,
+        beaconRadius: 0.145,
+      };
+      this.setParams(beaconPatch);
+      this.ripples.push({
+        x: leaf.x,
+        y: leaf.y,
+        age: 0,
+        duration: 1.8,
+        color: "226, 232, 240",
+        label: `REALITY LEAK · #${leaf.id}`,
+      });
+      this.pushEvent(`Event: Reality Leak on #${leaf.id}`, "policing");
+      return { focalId: leaf.id, beaconPatch };
+    }
+
+    if (kind === "expose_apex") {
+      const targetId =
+        this.metrics.apexId >= 0
+          ? this.metrics.apexId
+          : [...this.agents].filter((a) => a.alive).sort((a, b) => b.authority - a.authority)[0]
+              ?.id ?? 0;
+      const target = this.agents[targetId];
+      target.sigma2 = Math.max(target.sigma2, 0.45);
+      target.exposure = Math.max(target.exposure, 0.65);
+      this.prophetBoost[targetId] = 0;
+      const beaconPatch: Partial<FieldParams> = {
+        beaconActive: true,
+        beaconMode: "reality",
+        beaconX: target.x,
+        beaconY: target.y,
+        beaconRadius: 0.22,
+      };
+      this.setParams(beaconPatch);
+      this.ripples.push({
+        x: target.x,
+        y: target.y,
+        age: 0,
+        duration: 2.0,
+        color: "226, 232, 240",
+        label: `APEX EXPOSED · #${targetId}`,
+      });
+      this.pushEvent(`Event: Apex #${targetId} Exposed`, "excommunication");
+      return { focalId: targetId, beaconPatch };
+    }
+
+    // predator_raid
+    const enterX = this.predX >= 0 ? -0.64 : 0.64;
+    const enterY = (this.noiseRand() - 0.5) * 0.34;
+    this.predX = enterX;
+    this.predY = enterY;
+    this.predVx = -Math.sign(enterX) * 0.38;
+    this.predVy = (this.noiseRand() - 0.5) * 0.14;
+    const beaconPatch: Partial<FieldParams> = {
+      beaconActive: true,
+      beaconMode: "predator",
+      beaconX: enterX,
+      beaconY: enterY,
+      beaconRadius: 0.23,
+    };
+    this.setParams(beaconPatch);
+    this.ripples.push({
+      x: enterX,
+      y: enterY,
+      age: 0,
+      duration: 1.7,
+      color: "251, 146, 60",
+      label: "PREDATOR RAID",
+    });
+    this.pushEvent("Event: Predator Raid", "excommunication");
+    return { focalId: null, beaconPatch };
+  }
+
+  private rebuildLocalMask(): void {
+    const N = FIELD_N;
+    const isElevated = this.params.treeLayoutLens && this.metrics.hierarchyAsymmetry > 0.22;
+    const sel = clamp(this.params.bmsSelectivity, 0, 1);
+    const dbWeight = 0.14 + 0.72 * sel * sel;
+    this.localMask.fill(0);
+    const dists: Array<{ j: number; d2: number }> = [];
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (!a.alive) continue;
+      dists.length = 0;
+      for (let j = 0; j < N; j++) {
+        if (j === i || !this.agents[j].alive) continue;
+        const b = this.agents[j];
+        const dx = b.x - a.x;
+        const dy = (b.y - a.y) * (isElevated ? 0.62 : 1.0);
+        const dsx = (b.sx - a.sx) * dbWeight;
+        const dsy = (b.sy - a.sy) * dbWeight;
+        dists.push({ j, d2: dx * dx + dy * dy + dsx * dsx + dsy * dsy });
+      }
+      dists.sort((p1, p2) => p1.d2 - p2.d2);
+      for (let k = 0; k < Math.min(LOCAL_K, dists.length); k++) {
+        const j = dists[k].j;
+        this.localMask[i * N + j] = 1;
+        this.localMask[j * N + i] = 1;
+      }
+    }
+  }
+
+  public step(dt: number): void {
+    const safeDt = clamp(dt, 0.001, 0.05);
+    const subSteps = 2;
+    const h = safeDt / subSteps;
+    for (let s = 0; s < subSteps; s++) {
+      this.integrateStep(h);
+    }
+    for (let k = this.ripples.length - 1; k >= 0; k--) {
+      this.ripples[k].age += safeDt;
+      if (this.ripples[k].age >= this.ripples[k].duration) {
+        this.ripples.splice(k, 1);
+      }
+    }
+    this.stepCount += 1;
+    if (this.stepCount % 2 === 0) {
+      for (let i = 0; i < FIELD_N; i++) {
+        const a = this.agents[i];
+        if (!a.alive) continue;
+        a.trail.push({ x: a.x, y: a.y });
+        if (a.trail.length > TRAIL_LEN) a.trail.shift();
+      }
+    }
+    if (this.stepCount % 3 === 0) {
+      this.rebuildLocalMask();
+    }
+    this.recomputeGraphMetrics();
+  }
+
+  private integrateStep(dt: number): void {
+    this.t += dt;
+    const N = FIELD_N;
+    const P = this.params;
+    const certAmt = clamp(P.certaintyFeedback, 0, 1);
+    const selAmt = clamp(P.bmsSelectivity, 0, 1);
+    const binAmt = clamp(P.binaryPrior, 0, 1);
+    const confAmt = clamp(P.conformityCost, 0, 1);
+    const expAmt = clamp(P.realityExposure, 0, 1);
+
+    const beaconTarget = P.beaconActive ? 1 : 0;
+    this.beaconStrength = clamp(
+      this.beaconStrength + dt * 2.5 * (beaconTarget - this.beaconStrength),
+      0,
+      1,
+    );
+    const bStrength = this.beaconStrength;
+    const predActive = bStrength > 0.02 && P.beaconMode === "predator";
+    if (this.predCooldown > 0) this.predCooldown = Math.max(0, this.predCooldown - dt);
+
+    // 0. Autonomous Hunting Predator with real lethality & confusion-effect evasion!
+    if (predActive && !this.beaconDragged) {
+      let bestId = -1;
+      let bestDist = Infinity;
+      let nearFlockCount = 0;
+      for (let i = 0; i < N; i++) {
+        const a = this.agents[i];
+        if (!a.alive) continue;
+        const d = Math.hypot(a.x - this.predX, a.y - this.predY);
+        if (d < 0.22 && Math.hypot(a.vx, a.vy) > 0.14) nearFlockCount += 1;
+        if (d < bestDist) {
+          bestDist = d;
+          bestId = i;
+        }
+      }
+      if (bestId >= 0) {
+        const tgt = this.agents[bestId];
+        const dx = tgt.x - this.predX;
+        const dy = tgt.y - this.predY;
+        const d = Math.hypot(dx, dy) + 1e-4;
+        // Biological confusion effect: fast evasive murmuration confuses the falcon's strike speed!
+        const confusion = clamp(1 - nearFlockCount * 0.08, 0.58, 1.0);
+        const maxSp = 0.42 * confusion * (0.45 + 0.55 * bStrength);
+        this.predVx += dt * 2.3 * ((dx / d) * maxSp - this.predVx);
+        this.predVy += dt * 2.3 * ((dy / d) * maxSp - this.predVy);
+        const sp = Math.hypot(this.predVx, this.predVy) + 1e-4;
+        if (sp > maxSp) {
+          this.predVx = (this.predVx / sp) * maxSp;
+          this.predVy = (this.predVy / sp) * maxSp;
+        }
+        this.predX = clamp(this.predX + dt * this.predVx, -0.72, 0.72);
+        this.predY = clamp(this.predY + dt * this.predVy, -0.37, 0.37);
+        this.params.beaconX = this.predX;
+        this.params.beaconY = this.predY;
+
+        // Real strike lethality: rigid slow targets suffer real integrity damage; nimble flying birds evade!
+        if (bestDist < 0.068 && this.predCooldown <= 0 && bStrength > 0.6) {
+          const tgtSp = Math.hypot(tgt.vx, tgt.vy);
+          const vulnerability = clamp(1.1 - tgtSp * 3.4, 0.15, 1.0);
+          tgt.integrity = clamp(tgt.integrity - 0.58 * vulnerability, 0, 1);
+          tgt.hitFlash = 1.0;
+          this.predatorStrikes += 1;
+          this.predCooldown = 0.55;
+          if (tgt.integrity <= 0.05) {
+            tgt.alive = false;
+            this.ripples.push({
+              x: tgt.x,
+              y: tgt.y,
+              age: 0,
+              duration: 1.5,
+              color: "244, 63, 94",
+              label: `STRUCK · #${tgt.id}`,
+            });
+          }
+          // Falcon banks off cleanly after a strike
+          const bAng = Math.atan2(this.predVy, this.predVx) + 1.4;
+          this.predVx = Math.cos(bAng) * 0.30;
+          this.predVy = Math.sin(bAng) * 0.30;
+        }
+      }
+    }
+
+    // 0B. Determine Counter-Reality Beacon's empirical vector (antipodal to the sheltered root of nearest branch!)
+    if (bStrength > 0.02 && !predActive) {
+      let nearId = 0;
+      let nearD2 = Infinity;
+      for (let i = 0; i < N; i++) {
+        const a = this.agents[i];
+        if (!a.alive) continue;
+        const dx = a.x - P.beaconX;
+        const dy = a.y - P.beaconY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < nearD2) {
+          nearD2 = d2;
+          nearId = i;
+        }
+      }
+      let root = nearId;
+      for (let g = 0; g < 8; g++) {
+        const p = this.agents[root].parentId;
+        if (p < 0 || !this.agents[p].alive) break;
+        root = p;
+      }
+      const rx = this.agents[root].sx;
+      const ry = this.agents[root].sy;
+      const rm = Math.hypot(rx, ry);
+      if (rm > 0.16) {
+        const tx = -rx / rm;
+        const ty = -ry / rm;
+        this.beaconTargetBx += dt * 3.0 * (tx - this.beaconTargetBx);
+        this.beaconTargetBy += dt * 3.0 * (ty - this.beaconTargetBy);
+        const bm = Math.hypot(this.beaconTargetBx, this.beaconTargetBy) + 1e-4;
+        this.beaconTargetBx /= bm;
+        this.beaconTargetBy /= bm;
+      }
+    }
+
+    // Optional Multi-Step Expected Free Energy G(pi) Planning (runs at ~15Hz every 4 substeps for ultra-low CPU!)
+    if (P.enablePlanning && this.stepCount % 2 === 0) {
+      for (let i = 0; i < N; i++) {
+        const a = this.agents[i];
+        if (!a.alive) {
+          a.plan = null;
+          continue;
+        }
+        a.plan = planSpatialAndSocialEFE(
+          a,
+          this.agents,
+          this.W,
+          this.localMask,
+          P,
+          {
+            active: bStrength > 0.05,
+            mode: P.beaconMode,
+            x: predActive ? this.predX : P.beaconX,
+            y: predActive ? this.predY : P.beaconY,
+            vx: this.predVx,
+            vy: this.predVy,
+            targetBx: this.beaconTargetBx,
+            targetBy: this.beaconTargetBy,
+          },
+          this.metrics.hierarchyAsymmetry,
+        );
+      }
+    } else if (!P.enablePlanning) {
+      for (let i = 0; i < N; i++) this.agents[i].plan = null;
+    }
+
+    // Group centroid for 100%-exchangeable Hamilton boundary geometry
+    let flockCx = 0;
+    let flockCy = 0;
+    let aliveCount = 0;
+    for (let i = 0; i < N; i++) {
+      if (!this.agents[i].alive) continue;
+      flockCx += this.agents[i].x;
+      flockCy += this.agents[i].y;
+      aliveCount += 1;
+    }
+    if (aliveCount > 0) {
+      flockCx /= aliveCount;
+      flockCy /= aliveCount;
+    }
+
+    const piSocTotal = 2.4;
+    const piAuth = 1.55;
+    const piConfTotal = 9.2 * confAmt * (0.35 + 0.65 * Math.max(selAmt, certAmt));
+    const basePiSelf = 0.16 + 1.35 * selAmt * selAmt;
+
+    // 1. 2D Variational Belief Descent, Active Mask Expression, and Bayesian Variance Update
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (a.hitFlash > 0) a.hitFlash = Math.max(0, a.hitFlash - dt * 2.4);
+      if (!a.alive) {
+        this.nextBx[i] = a.bx;
+        this.nextBy[i] = a.by;
+        this.nextSx[i] = a.sx;
+        this.nextSy[i] = a.sy;
+        this.nextSig2[i] = a.sigma2;
+        this.nextVx[i] = 0;
+        this.nextVy[i] = 0;
+        this.nextX[i] = a.x;
+        this.nextY[i] = a.y;
+        continue;
+      }
+
+      // 100%-Exchangeable Exposure: Hamilton boundary geometry (free flight) <-> recursive filter-bubble attenuation (tree)
+      let uxSum = 0;
+      let uySum = 0;
+      let uWeight = 0;
+      let subExpNum = 0;
+      let subExpDen = 0;
+      const rowOff = i * N;
+      for (let j = 0; j < N; j++) {
+        if (j === i || !this.agents[j].alive || this.localMask[rowOff + j] === 0) continue;
+        const wij = this.W[rowOff + j];
+        const wji = this.W[j * N + i];
+        const bond = 0.5 * (wij + wji);
+        if (bond > 0.15) {
+          const dx = this.agents[j].x - a.x;
+          const dy = this.agents[j].y - a.y;
+          const dist = Math.hypot(dx, dy) + 1e-4;
+          uxSum += bond * (dx / dist);
+          uySum += bond * (dy / dist);
+          uWeight += bond;
+        }
+        const defIn = Math.max(0, wji - wij);
+        if (defIn > 0.04) {
+          subExpNum += defIn * this.agents[j].exposure;
+          subExpDen += defIn;
+        }
+      }
+      const boundaryVec = uWeight > 0.05 ? Math.hypot(uxSum, uySum) / uWeight : 0.9;
+      const radialDist = Math.hypot((a.x - flockCx) / 1.35, (a.y - flockCy) / 0.85);
+      const geoExposure = clamp(0.62 * boundaryVec + 0.55 * clamp(radialDist / 0.38, 0, 1), 0.02, 1.0);
+      const filteredSubExp = subExpDen > 0.05 ? (subExpNum / subExpDen) * 0.40 : 0.88;
+      const filterWeight = clamp(subExpDen / 0.45, 0, 1);
+      const bubbleExposure = clamp(
+        (1 - filterWeight) * 0.88 + filterWeight * filteredSubExp - 0.55 * Math.max(0, a.authority - 1 / N),
+        0.02,
+        1.0,
+      );
+      const targetExposure = (1 - a.treeAnchor) * geoExposure + a.treeAnchor * bubbleExposure;
+      a.exposure = clamp(a.exposure + dt * 1.9 * (targetExposure - a.exposure), 0.02, 1.0);
+
+      // Unbiased isotropic noisy world contact (centered at origin (0,0) -> 100% 360° belief-symmetric!)
+      const ambientSense = expAmt * Math.max(0, a.exposure - 0.14) * 0.95;
+      const piAmbient = 0.01 + 0.52 * ambientSense;
+      const ambTx = 0.18 * Math.cos(this.t * 0.78 + i * 1.41);
+      const ambTy = 0.18 * Math.sin(this.t * 0.83 + i * 1.73);
+      let piBeacon = 0;
+      let beaconHit = 0;
+      let predAvoidX = 0;
+      let predAvoidY = 0;
+
+      if (bStrength > 0.02) {
+        const bx = predActive ? this.predX : P.beaconX;
+        const by = predActive ? this.predY : P.beaconY;
+        const dxB = a.x - bx;
+        const dyB = a.y - by;
+        const distSq = dxB * dxB + dyB * dyB;
+        const r = Math.max(0.08, P.beaconRadius);
+        const prox = Math.exp(-distSq / (2 * r * r)) * bStrength;
+        if (prox > 0.02) {
+          beaconHit = prox;
+          if (predActive) {
+            const dist = Math.sqrt(distSq) + 1e-4;
+            const rx = dxB / dist;
+            const ry = dyB / dist;
+            // Rigid high-certainty cults freeze in place; open flocks & G(pi) planners evade sharply!
+            const rigidFreeze = 1 - 0.76 * clamp(this.metrics.hierarchyAsymmetry * confAmt, 0, 1);
+            const gain = 5.2 * prox * (P.enablePlanning ? Math.max(0.45, rigidFreeze) : rigidFreeze);
+            predAvoidX = (0.76 * rx - 0.56 * ry) * gain;
+            predAvoidY = (0.76 * ry + 0.56 * rx) * gain;
+            piBeacon += 3.0 * prox;
+          } else {
+            // Epistemic Curiosity boost from G(pi) planner modulates willingness to absorb counter-reality!
+            const curiosityScale = a.plan ? a.plan.curiosityGain : 1.0;
+            piBeacon += 16.5 * prox * curiosityScale;
+          }
+        }
+      }
+
+      const piExt = piAmbient + piBeacon;
+      const targetBx = piBeacon > 0.05 ? this.beaconTargetBx : ambTx;
+      const targetBy = piBeacon > 0.05 ? this.beaconTargetBy : ambTy;
+      a.piExt = piExt;
+      a.targetBx = targetBx;
+      a.targetBy = targetBy;
+
+      let wRowSum = 0;
+      let confRowSum = 0;
+      for (let j = 0; j < N; j++) {
+        if (j === i || !this.agents[j].alive || this.localMask[rowOff + j] === 0) continue;
+        const wij = this.W[rowOff + j];
+        const wji = this.W[j * N + i];
+        wRowSum += wij;
+        confRowSum += 0.25 * wij * wji + 0.75 * wij * wij;
+      }
+
+      const socNorm = piSocTotal / (wRowSum + 0.9);
+      const strategicConfBoost = a.plan ? a.plan.strategicMaskBoost : 1.0;
+      const confNorm = (piConfTotal * strategicConfBoost) / (confRowSum + 0.55);
+
+      let socPullBx = 0;
+      let socPullBy = 0;
+      let socSurprise = 0;
+      let confPullSx = 0;
+      let confPullSy = 0;
+
+      for (let j = 0; j < N; j++) {
+        if (j === i || !this.agents[j].alive || this.localMask[rowOff + j] === 0) continue;
+        const wij = this.W[rowOff + j];
+        const wji = this.W[j * N + i];
+        const sjx = this.agents[j].sx;
+        const sjy = this.agents[j].sy;
+
+        const pij = socNorm * wij;
+        const dbx = a.bx - sjx;
+        const dby = a.by - sjy;
+        socPullBx += -pij * dbx;
+        socPullBy += -pij * dby;
+        socSurprise += pij * (dbx * dbx + dby * dby);
+
+        const cWeight = confNorm * (0.25 * wij * wji + 0.75 * wij * wij);
+        confPullSx += -cWeight * (a.sx - sjx);
+        confPullSy += -cWeight * (a.sy - sjy);
+      }
+
+      const piSelf = basePiSelf * (1 - 0.72 * certAmt * clamp(a.sigma2 / 0.25, 0, 1));
+      const fWorldX = -piAmbient * (a.bx - ambTx) - piBeacon * (a.bx - this.beaconTargetBx);
+      const fWorldY = -piAmbient * (a.by - ambTy) - piBeacon * (a.by - this.beaconTargetBy);
+      const fPriorX = -piSelf * (a.bx - this.priorBx[i]);
+      const fPriorY = -piSelf * (a.by - this.priorBy[i]);
+
+      // EXPLICIT Ingredient: Binary Worldview Prior (collapses 360° 2D space onto the +/- e_1 binary axis!)
+      // Plus gentle radial conviction crystallizer ONLY for deeply sheltered low-sigma^2 core minds (isotropic in 2D!)
+      let fBinX = 0;
+      let fBinY = 0;
+      if (binAmt > 0.01) {
+        const gBin = 2.4 * binAmt;
+        // Pulls x toward +/- 0.88 (2-component Gaussian mixture score) AND flattens y toward 0!
+        fBinX += -gBin * (a.bx - 0.88 * Math.tanh(4.2 * a.bx));
+        fBinY += -gBin * 1.45 * a.by;
+      }
+      // Isotropic 2D shell crystallizer (preserves 360° symmetry — supports Millipus pluralism AND vivid Apex hues!)
+      const bMag = Math.hypot(a.bx, a.by);
+      const coreCryst = 1.65 * certAmt * clamp((0.12 - a.sigma2) / 0.08, 0, 1);
+      const pluralCryst = 1.15 * Math.pow(selAmt, 3) * (1 - binAmt) * (1 - 0.7 * certAmt);
+      const shellGain = coreCryst + pluralCryst;
+      if (shellGain > 0.005) {
+        if (bMag > 0.03) {
+          const radPull = shellGain * (0.86 - bMag);
+          fBinX += (a.bx / bMag) * radPull;
+          fBinY += (a.by / bMag) * radPull;
+        } else {
+          // Tiny symmetry break along innate prior direction if sitting right at (0,0)
+          const pMag = Math.hypot(this.priorBx[i], this.priorBy[i]) + 1e-4;
+          fBinX += (this.priorBx[i] / pMag) * shellGain * 0.25;
+          fBinY += (this.priorBy[i] / pMag) * shellGain * 0.25;
+        }
+      }
+
+      const dFdbx = -(fWorldX + fPriorX + fBinX + socPullBx) + 0.03 * a.bx;
+      const dFdby = -(fWorldY + fPriorY + fBinY + socPullBy) + 0.03 * a.by;
+      const nScale = 0.018 * Math.sqrt(dt);
+      let bxNext = a.bx - dt * 1.18 * dFdbx + nScale * this.nextGaussian();
+      let byNext = a.by - dt * 1.18 * dFdby + nScale * this.nextGaussian();
+      const nextMag = Math.hypot(bxNext, byNext);
+      if (nextMag > 1.12) {
+        bxNext = (bxNext / nextMag) * 1.12;
+        byNext = (byNext / nextMag) * 1.12;
+      }
+
+      const fAuthX = -piAuth * (a.sx - bxNext);
+      const fAuthY = -piAuth * (a.sy - byNext);
+      const dFdsx = -(fAuthX + confPullSx);
+      const dFdsy = -(fAuthY + confPullSy);
+      let sxNext = a.sx - dt * 1.75 * dFdsx;
+      let syNext = a.sy - dt * 1.75 * dFdsy;
+      const sMag = Math.hypot(sxNext, syNext);
+      if (sMag > 1.12) {
+        sxNext = (sxNext / sMag) * 1.12;
+        syNext = (syNext / sMag) * 1.12;
+      }
+
+      // Isotropic Insulation Paradox (exact belief-symmetric variance dynamics!)
+      const extErr =
+        piAmbient * ((bxNext - ambTx) ** 2 + (byNext - ambTy) ** 2) +
+        piBeacon * ((bxNext - this.beaconTargetBx) ** 2 + (byNext - this.beaconTargetBy) ** 2);
+      const envVol =
+        1.18 * expAmt * a.exposure +
+        2.5 * beaconHit * (0.55 + 0.45 * Math.min(2.2, extErr * 0.22 + 0.35));
+      const socialErr = socSurprise / Math.max(0.5, piSocTotal);
+      const endorsement = 0.85 + certAmt * (4.9 * a.inTrust + 0.55 * Math.min(1, wRowSum / 4));
+      const varEq = clamp((0.044 + 1.28 * envVol + 0.42 * socialErr) / endorsement, 0.012, 0.92);
+      let targetSig2 = varEq;
+      if (this.prophetBoost[i] > 0) {
+        this.prophetBoost[i] = Math.max(0, this.prophetBoost[i] - dt);
+        const hold = clamp(this.prophetBoost[i] / 2.0, 0, 1);
+        targetSig2 = varEq * (1 - hold) + 0.012 * hold;
+      }
+      const sig2Next = clamp(a.sigma2 + dt * 1.9 * (targetSig2 - a.sigma2), 0.012, 0.92);
+
+      a.surprise = extErr + socialErr;
+      a.freeEnergy =
+        0.5 * extErr +
+        0.5 * piSelf * ((bxNext - this.priorBx[i]) ** 2 + (byNext - this.priorBy[i]) ** 2) +
+        0.5 * socSurprise +
+        0.5 * piAuth * ((sxNext - bxNext) ** 2 + (syNext - byNext) ** 2);
+
+      // Record live X-Ray decomposition (Layer 1 Forces & Layer 2 Error Pipes)
+      a.decomp.fWorld.x = fWorldX;
+      a.decomp.fWorld.y = fWorldY;
+      a.decomp.fPeers.x = socPullBx;
+      a.decomp.fPeers.y = socPullBy;
+      a.decomp.fPrior.x = fPriorX;
+      a.decomp.fPrior.y = fPriorY;
+      a.decomp.fBinary.x = fBinX;
+      a.decomp.fBinary.y = fBinY;
+      a.decomp.xiWorld = Math.hypot(fWorldX, fWorldY);
+      a.decomp.xiPeers = Math.hypot(socPullBx, socPullBy);
+      a.decomp.xiMask = piAuth * Math.hypot(sxNext - bxNext, syNext - byNext);
+
+      this.nextBx[i] = bxNext;
+      this.nextBy[i] = byNext;
+      this.nextSx[i] = sxNext;
+      this.nextSy[i] = syNext;
+      this.nextSig2[i] = sig2Next;
+      this.nextVx[i] = predAvoidX;
+      this.nextVy[i] = predAvoidY;
+    }
+
+    // 2. Local Pairwise Trust W_ij: Exact 2D BMS + Exact Gaussian Log-Precision Ratio ln(sigma_i^2 / sigma_j^2)
+    const piBms = 0.55 + 36.0 * selAmt * selAmt * selAmt;
+    const cPrior = 1.28 - 0.96 * selAmt;
+    const asymScale = 2.10 * certAmt;
+
+    for (let i = 0; i < N; i++) {
+      if (!this.agents[i].alive) continue;
+      const six = this.nextSx[i];
+      const siy = this.nextSy[i];
+      const vI = this.nextSig2[i];
+      const rowOff = i * N;
+      for (let j = 0; j < N; j++) {
+        if (i === j) continue;
+        const idx = rowOff + j;
+        if (!this.agents[j].alive || this.localMask[idx] === 0) {
+          this.ell[idx] = clamp(this.ell[idx] + dt * 2.2 * (-3.2 - this.ell[idx]), -5.0, 5.0);
+          this.W[idx] = 1 / (1 + Math.exp(-this.ell[idx]));
+          continue;
+        }
+        const dsx = six - this.nextSx[j];
+        const dsy = siy - this.nextSy[j];
+        const fIn = 0.5 * piBms * (dsx * dsx + dsy * dsy);
+        const logPrecRatio = Math.log(vI / this.nextSig2[j]);
+        const targetEll = clamp(cPrior - fIn + asymScale * logPrecRatio, -5.0, 5.0);
+        const nextEll = clamp(this.ell[idx] + dt * 3.0 * (targetEll - this.ell[idx]), -5.0, 5.0);
+        this.ell[idx] = nextEll;
+        this.W[idx] = 1 / (1 + Math.exp(-nextEll));
+      }
+    }
+
+    // 3. Unified Living Flight + Multi-Step G(pi) Steering + Optional Tree Layout Lens
+    const hierAnchor = P.treeLayoutLens
+      ? clamp((this.metrics.hierarchyAsymmetry - 0.16) / 0.42, 0, 1)
+      : 0;
+
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (!a.alive) continue;
+      const predAx = this.nextVx[i];
+      const predAy = this.nextVy[i];
+      const rowOff = i * N;
+
+      const connectedFrac = clamp((a.inTrust + a.outTrust) * 2.4, 0, 1);
+      const anchor = hierAnchor * connectedFrac;
+      const flyFrac = (1 - anchor) * (1 - anchor);
+      a.treeAnchor = clamp(a.treeAnchor + dt * 3.8 * (anchor - a.treeAnchor), 0, 1);
+
+      let nbW = 0;
+      let nbVx = 0;
+      let nbVy = 0;
+      let nbX = 0;
+      let nbY = 0;
+      let sepX = 0;
+      let sepY = 0;
+
+      for (let j = 0; j < N; j++) {
+        if (i === j || !this.agents[j].alive) continue;
+        const b = this.agents[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d2 = dx * dx + dy * dy + 1e-4;
+        const d = Math.sqrt(d2);
+        const ux = dx / d;
+        const uy = dy / d;
+
+        const bond = 0.5 * (this.W[rowOff + j] + this.W[j * N + i]);
+        if (this.localMask[rowOff + j] === 1 && bond > 0.24) {
+          nbW += bond;
+          nbVx += bond * b.vx;
+          nbVy += bond * b.vy;
+          nbX += bond * b.x;
+          nbY += bond * b.y;
+        } else if (selAmt > 0.55 && bond < 0.18 && d < 0.62) {
+          const rep = 0.34 * selAmt * (0.62 - d);
+          sepX -= rep * ux;
+          sepY -= rep * uy;
+        }
+
+        const rMin = 0.10 + 0.055 * anchor;
+        if (d < rMin) {
+          const push = (rMin - d) * 6.0;
+          sepX -= push * ux;
+          sepY -= push * uy;
+        }
+      }
+
+      let flockAx = sepX;
+      let flockAy = sepY;
+      if (nbW > 0.05 && flyFrac > 0.05) {
+        const avgVx = nbVx / nbW;
+        const avgVy = nbVy / nbW;
+        const avgX = nbX / nbW;
+        const avgY = nbY / nbW;
+        flockAx += flyFrac * (3.6 * (avgVx - a.vx) + 1.45 * (avgX - a.x));
+        flockAy += flyFrac * (3.6 * (avgVy - a.vy) + 1.45 * (avgY - a.y));
+      }
+
+      const reunitePull = flyFrac * clamp((0.55 - selAmt) / 0.55, 0, 1) * 0.42;
+      if (reunitePull > 0.01) {
+        flockAx += -reunitePull * a.x;
+        flockAy += -reunitePull * a.y;
+      }
+
+      let treeAx = 0;
+      let treeAy = 0;
+      if (anchor > 0.02) {
+        const kTree = 5.6 * anchor;
+        treeAx = kTree * (this.layoutTargetX[i] - a.x) - 4.6 * anchor * a.vx;
+        treeAy = kTree * (this.layoutTargetY[i] - a.y) - 4.6 * anchor * a.vy;
+      }
+
+      // Anticipatory G(pi) spatial steering (adds lookahead evasion BEFORE the falcon arrives!)
+      let beaconAx = predAx;
+      let beaconAy = predAy;
+      if (a.plan && (a.plan.steerX !== 0 || a.plan.steerY !== 0)) {
+        const steerScale = 0.35 + 0.65 * flyFrac;
+        beaconAx += a.plan.steerX * steerScale;
+        beaconAy += a.plan.steerY * steerScale;
+      }
+
+      let ax = flockAx + treeAx + beaconAx;
+      let ay = flockAy + treeAy + beaconAy;
+
+      if (flyFrac > 0.18) {
+        const sp = Math.hypot(a.vx, a.vy);
+        const targetSp = (selAmt > 0.7 ? 0.17 : 0.30) * flyFrac;
+        if (sp < 0.04) {
+          const launchAng = a.heading + 0.35;
+          ax += Math.cos(launchAng) * 1.1 * flyFrac;
+          ay += Math.sin(launchAng) * 1.1 * flyFrac;
+        } else {
+          const corr = 2.8 * (targetSp - sp);
+          ax += (a.vx / sp) * corr;
+          ay += (a.vy / sp) * corr;
+        }
+        ax += 0.10 * flyFrac * this.nextGaussian();
+        ay += 0.10 * flyFrac * this.nextGaussian();
+      }
+
+      // Gentle arena containment walls keeping all hulls & birds 100% unclipped
+      if (a.x > 0.68) ax -= 6.5 * (a.x - 0.68);
+      if (a.x < -0.68) ax -= 6.5 * (a.x + 0.68);
+      if (a.y > 0.34) ay -= 6.5 * (a.y - 0.34);
+      if (a.y < -0.34) ay -= 6.5 * (a.y + 0.34);
+
+      a.decomp.kinFlock.x = flockAx;
+      a.decomp.kinFlock.y = flockAy;
+      a.decomp.kinBeacon.x = beaconAx;
+      a.decomp.kinBeacon.y = beaconAy;
+      a.decomp.kinTree.x = treeAx;
+      a.decomp.kinTree.y = treeAy;
+
+      const vxNew = clamp(a.vx + dt * ax, -0.68, 0.68);
+      const vyNew = clamp(a.vy + dt * ay, -0.68, 0.68);
+      this.nextVx[i] = vxNew;
+      this.nextVy[i] = vyNew;
+      this.nextX[i] = clamp(a.x + dt * vxNew, -0.78, 0.78);
+      this.nextY[i] = clamp(a.y + dt * vyNew, -0.40, 0.40);
+    }
+
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (!a.alive) continue;
+      a.bx = this.nextBx[i];
+      a.by = this.nextBy[i];
+      a.sx = this.nextSx[i];
+      a.sy = this.nextSy[i];
+      a.sigma2 = this.nextSig2[i];
+      a.vx = this.nextVx[i];
+      a.vy = this.nextVy[i];
+      a.x = this.nextX[i];
+      a.y = this.nextY[i];
+      a.maskGap = clamp(Math.hypot(a.sx - a.bx, a.sy - a.by) / 2, 0, 1);
+
+      const sp = Math.hypot(a.vx, a.vy);
+      if (sp > 0.025) {
+        const targetAng = Math.atan2(a.vy, a.vx);
+        let diffAng = targetAng - a.heading;
+        while (diffAng > Math.PI) diffAng -= Math.PI * 2;
+        while (diffAng < -Math.PI) diffAng += Math.PI * 2;
+        a.heading += diffAng * Math.min(1, dt * 10);
+      }
+      const isIso = a.inTrust < 0.14 && a.outTrust < 0.22;
+      const freeFactor = isIso ? 1 : 1 - a.treeAnchor;
+      const targetWing = clamp(freeFactor * clamp((sp - 0.035) / 0.11, 0, 1), 0, 1);
+      a.wingMorph = clamp(a.wingMorph + dt * 4.5 * (targetWing - a.wingMorph), 0, 1);
+    }
+  }
+
+  private recomputeGraphMetrics(): void {
+    const N = FIELD_N;
+    let asymSum = 0;
+    let activePairs = 0;
+    let meanBx = 0;
+    let meanBy = 0;
+    let aliveCount = 0;
+    let localAlignNum = 0;
+    let localAlignDen = 0;
+
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (!a.alive) {
+        a.inTrust = 0;
+        a.outTrust = 0;
+        a.parentId = -1;
+        a.tierDepth = 0;
+        continue;
+      }
+      aliveCount += 1;
+      meanBx += a.bx;
+      meanBy += a.by;
+      let inS = 0;
+      let outS = 0;
+      let deg = 0;
+      const rowOff = i * N;
+      for (let j = 0; j < N; j++) {
+        if (i === j || !this.agents[j].alive || this.localMask[rowOff + j] === 0) continue;
+        const wij = this.W[rowOff + j];
+        const wji = this.W[j * N + i];
+        outS += wij;
+        inS += wji;
+        deg += 1;
+        if (j > i) {
+          asymSum += Math.abs(wij - wji);
+          activePairs += 1;
+          const bond = 0.5 * (wij + wji);
+          if (bond > 0.30) {
+            const d2 = (a.bx - this.agents[j].bx) ** 2 + (a.by - this.agents[j].by) ** 2;
+            localAlignNum += bond * Math.exp(-0.9 * d2);
+            localAlignDen += bond;
+          }
+        }
+      }
+      a.inTrust = deg > 0 ? inS / deg : 0;
+      a.outTrust = deg > 0 ? outS / deg : 0;
+    }
+    if (aliveCount > 0) {
+      meanBx /= aliveCount;
+      meanBy /= aliveCount;
+    }
+
+    // 2. Directed PageRank authority on W
+    const pr = this.pageRank.fill(1 / Math.max(1, aliveCount));
+    const tmp = this.pageRankTmp;
+    const damp = 0.84;
+    for (let iter = 0; iter < 12; iter++) {
+      tmp.fill((1 - damp) / Math.max(1, aliveCount));
+      for (let i = 0; i < N; i++) {
+        if (!this.agents[i].alive) {
+          tmp[i] = 0;
+          continue;
+        }
+        let rowSum = 0;
+        const rowOff = i * N;
+        for (let j = 0; j < N; j++) {
+          if (i !== j && this.agents[j].alive && this.localMask[rowOff + j] === 1) {
+            rowSum += this.W[rowOff + j];
+          }
+        }
+        if (rowSum > 1e-5) {
+          const share = (damp * pr[i]) / rowSum;
+          for (let j = 0; j < N; j++) {
+            if (i !== j && this.agents[j].alive && this.localMask[rowOff + j] === 1) {
+              tmp[j] += share * this.W[rowOff + j];
+            }
+          }
+        } else {
+          const share = (damp * pr[i]) / Math.max(1, aliveCount);
+          for (let j = 0; j < N; j++) {
+            if (this.agents[j].alive) tmp[j] += share;
+          }
+        }
+      }
+      for (let i = 0; i < N; i++) pr[i] = tmp[i];
+    }
+
+    let maxAuth = 0;
+    let apexId = -1;
+    let giniNum = 0;
+    let sumAuth = 0;
+    for (let i = 0; i < N; i++) {
+      if (!this.agents[i].alive) {
+        this.agents[i].authority = 0;
+        continue;
+      }
+      this.agents[i].authority = pr[i];
+      sumAuth += pr[i];
+      if (pr[i] > maxAuth) {
+        maxAuth = pr[i];
+        apexId = i;
+      }
+      for (let j = 0; j < N; j++) {
+        if (this.agents[j].alive) giniNum += Math.abs(pr[i] - pr[j]);
+      }
+    }
+    const authorityGini = clamp(giniNum / (2 * Math.max(1, aliveCount) * Math.max(1e-5, sumAuth)), 0, 1);
+    const meanAsym = asymSum / Math.max(1, activePairs);
+    const dirGate = clamp(meanAsym / 0.08, 0, 1);
+    const hierarchyAsymmetry = clamp(meanAsym * 1.9 + dirGate * authorityGini * 0.85, 0, 1);
+
+    // 3. Extract EMERGENT DIRECTED SPANNING TREE purely from live W_ij (acyclic by sigma^2/authority!)
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (!a.alive) continue;
+      let bestParent = -1;
+      let bestScore = 0;
+      const rowOff = i * N;
+      for (let j = 0; j < N; j++) {
+        if (j === i || !this.agents[j].alive || this.localMask[rowOff + j] === 0) continue;
+        const wij = this.W[rowOff + j];
+        const wji = this.W[j * N + i];
+        const asym = wij - wji;
+        const jHigher =
+          this.agents[j].sigma2 < a.sigma2 - 0.003 ||
+          (Math.abs(this.agents[j].sigma2 - a.sigma2) <= 0.003 &&
+            this.agents[j].authority > a.authority);
+        if (wij > 0.40 && asym > 0.06 && jHigher) {
+          const score =
+            wij + 0.65 * asym + 0.35 * this.agents[j].authority - 0.18 * Math.abs(a.sigma2 - this.agents[j].sigma2);
+          if (score > bestScore) {
+            bestScore = score;
+            bestParent = j;
+          }
+        }
+      }
+      a.parentId = bestParent;
+    }
+
+    let maxDepth = 0;
+    const byDepth: number[][] = [];
+    for (let i = 0; i < N; i++) {
+      if (!this.agents[i].alive) continue;
+      let depth = 0;
+      let cur = this.agents[i].parentId;
+      let guard = 0;
+      while (cur >= 0 && guard < 8) {
+        depth += 1;
+        cur = this.agents[cur].parentId;
+        guard += 1;
+      }
+      this.agents[i].tierDepth = depth;
+      if (depth > maxDepth) maxDepth = depth;
+      while (byDepth.length <= depth) byDepth.push([]);
+      byDepth[depth].push(i);
+    }
+
+    const totalLevels = Math.max(1, maxDepth);
+    for (let d = 0; d <= maxDepth; d++) {
+      const row = byDepth[d] ?? [];
+      row.sort((ia, ib) => {
+        const pa = this.agents[ia].parentId;
+        const pb = this.agents[ib].parentId;
+        const xa = pa >= 0 ? this.layoutTargetX[pa] : this.agents[ia].x;
+        const xb = pb >= 0 ? this.layoutTargetX[pb] : this.agents[ib].x;
+        return Math.abs(xa - xb) > 0.02 ? xa - xb : ia - ib;
+      });
+      const count = row.length;
+      const width = d === 0 ? Math.min(0.36, (count - 1) * 0.20) : Math.min(1.26, (count - 1) * 0.18);
+      const yLevel = -0.33 + (d / Math.max(1, totalLevels)) * 0.64;
+      for (let idx = 0; idx < count; idx++) {
+        const id = row[idx];
+        const pa = this.agents[id].parentId;
+        const frac = count === 1 ? 0 : idx / (count - 1) - 0.5;
+        const arch = d > 0 ? (0.25 - frac * frac) * 0.05 : 0;
+        // If a deep tier has only 1-2 leaves, keep each leaf anchored gracefully beneath its own parent
+        // instead of pulling it all the way to x = 0 across the canvas!
+        if (d >= 2 && count <= 2 && pa >= 0) {
+          const offset = count === 1 ? 0 : (idx === 0 ? -0.09 : 0.09);
+          this.layoutTargetX[id] = clamp(this.layoutTargetX[pa] + offset, -0.66, 0.66);
+        } else {
+          this.layoutTargetX[id] = frac * width;
+        }
+        this.layoutTargetY[id] = clamp(yLevel - arch, -0.35, 0.33);
+      }
+    }
+
+    // 4. Emergent Clusters purely via BFS on mutual trust W_ij > 0.38 + 2D Covariance Dimensionality
+    const visited = new Uint8Array(N);
+    let nextCluster = 0;
+    let multiNodeClusters = 0;
+    let isolatedCount = 0;
+    let pimoCount = 0;
+    let varB = 0;
+    let covXX = 0;
+    let covYY = 0;
+    let covXY = 0;
+    const hulls: FieldClusterHull[] = [];
+
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (!a.alive) continue;
+      const dbx = a.bx - meanBx;
+      const dby = a.by - meanBy;
+      varB += dbx * dbx + dby * dby;
+      covXX += dbx * dbx;
+      covYY += dby * dby;
+      covXY += dbx * dby;
+      if (a.inTrust < 0.14 && a.outTrust < 0.22) isolatedCount += 1;
+      if (a.maskGap > 0.18) pimoCount += 1;
+
+      if (visited[i]) continue;
+      const queue = [i];
+      const members: number[] = [];
+      visited[i] = 1;
+      while (queue.length > 0) {
+        const cur = queue.pop()!;
+        this.agents[cur].clusterId = nextCluster;
+        members.push(cur);
+        for (let nb = 0; nb < N; nb++) {
+          if (visited[nb] || nb === cur || !this.agents[nb].alive || this.localMask[cur * N + nb] === 0) continue;
+          const bond = Math.max(this.W[cur * N + nb], this.W[nb * N + cur]);
+          if (bond > 0.38) {
+            visited[nb] = 1;
+            queue.push(nb);
+          }
+        }
+      }
+      if (members.length >= 2) {
+        multiNodeClusters += 1;
+        let cx = 0;
+        let cy = 0;
+        let mbx = 0;
+        let mby = 0;
+        for (const id of members) {
+          cx += this.agents[id].x;
+          cy += this.agents[id].y;
+          mbx += this.agents[id].bx;
+          mby += this.agents[id].by;
+        }
+        cx /= members.length;
+        cy /= members.length;
+        mbx /= members.length;
+        mby /= members.length;
+        let maxR = 0.09;
+        for (const id of members) {
+          const d = Math.hypot(this.agents[id].x - cx, this.agents[id].y - cy);
+          if (d > maxR) maxR = d;
+        }
+        hulls.push({
+          id: nextCluster,
+          x: cx,
+          y: cy,
+          radius: Math.min(0.28, maxR + 0.055),
+          meanBx: mbx,
+          meanBy: mby,
+          size: members.length,
+        });
+      }
+      nextCluster += 1;
+    }
+    this.cachedClusters = hulls;
+
+    // 2D Dimensionality = ratio of smaller to larger eigenvalue of belief covariance (0 = 1D binary line, 1 = full 2D Millipus circle!)
+    const tr = covXX + covYY;
+    const disc = Math.sqrt(Math.max(0, (covXX - covYY) ** 2 + 4 * covXY * covXY));
+    const lam1 = 0.5 * (tr + disc);
+    const lam2 = 0.5 * Math.max(0, tr - disc);
+    const dimensionality = lam1 > 0.05 ? clamp(lam2 / lam1, 0, 1) : 0;
+
+    // 5. Visual edge list (primary tree branches + subtle symmetric peer links + errorFlux for Layer 2!)
+    const edges: FieldEdge[] = [];
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (!a.alive) continue;
+      if (a.parentId >= 0 && this.agents[a.parentId].alive) {
+        const p = a.parentId;
+        const pa = this.agents[p];
+        const w = this.W[i * N + p];
+        edges.push({
+          from: i,
+          to: p,
+          weight: w,
+          asymmetry: w - this.W[p * N + i],
+          isPrimaryBranch: true,
+          errorFlux: w * Math.hypot(a.sx - pa.sx, a.sy - pa.sy),
+        });
+      }
+      const rowOff = i * N;
+      for (let j = i + 1; j < N; j++) {
+        if (!this.agents[j].alive || this.localMask[rowOff + j] === 0) continue;
+        if (a.parentId === j || this.agents[j].parentId === i) continue;
+        const w = 0.5 * (this.W[rowOff + j] + this.W[j * N + i]);
+        if (w > 0.34) {
+          const b = this.agents[j];
+          edges.push({
+            from: i,
+            to: j,
+            weight: w,
+            asymmetry: Math.abs(this.W[rowOff + j] - this.W[j * N + i]),
+            isPrimaryBranch: false,
+            errorFlux: w * Math.hypot(a.sx - b.sx, a.sy - b.sy),
+          });
+        }
+      }
+    }
+    this.cachedEdges = edges;
+
+    const globalConsensus = Math.exp(-1.2 * (varB / Math.max(1, aliveCount)));
+    const localCoherence = localAlignDen > 0.05 ? clamp(localAlignNum / localAlignDen, 0, 1) : globalConsensus;
+
+    let regimeLabel = "Living Flock";
+    if (hierarchyAsymmetry > 0.34 && maxDepth >= 1) {
+      regimeLabel = pimoCount > 0 || isolatedCount > 0 ? "Cult Pyramid" : "Self-Made Tree";
+    } else if (multiNodeClusters >= 2) {
+      regimeLabel =
+        dimensionality > 0.28 || multiNodeClusters >= 3
+          ? "Millipus Pluralism"
+          : "Binary Tribes";
+    } else if (isolatedCount >= 4) {
+      regimeLabel = "Fragmented / Shunned";
+    }
+
+    let rootedApex = apexId;
+    if (hierarchyAsymmetry > 0.22 && maxDepth >= 1) {
+      let bestRootScore = -1;
+      for (let i = 0; i < N; i++) {
+        if (!this.agents[i].alive || this.agents[i].tierDepth !== 0) continue;
+        let childCount = 0;
+        for (let k = 0; k < N; k++) {
+          if (this.agents[k].alive && this.agents[k].parentId === i) childCount += 1;
+        }
+        const s = this.agents[i].authority * (childCount > 0 ? 2.5 : 0.6) + childCount * 0.04;
+        if (s > bestRootScore) {
+          bestRootScore = s;
+          rootedApex = i;
+        }
+      }
+    }
+
+    const finalApex = hierarchyAsymmetry > 0.22 ? rootedApex : -1;
+    if (this.t > 1.5) {
+      if (finalApex >= 0 && this.lastApexId >= 0 && finalApex !== this.lastApexId) {
+        this.pushEvent(`Coup: #${finalApex} Replaced #${this.lastApexId}`, "policing");
+      } else if (this.lastTreeDepth < 2 && maxDepth >= 2 && hierarchyAsymmetry > 0.35) {
+        this.pushEvent(`Pyramid Emerged (${maxDepth + 1} tiers)`, "calm");
+      }
+      if (this.lastClusters < 2 && multiNodeClusters >= 2 && hierarchyAsymmetry < 0.25) {
+        this.pushEvent(
+          dimensionality > 0.28 || multiNodeClusters >= 3
+            ? `Millipus Split (${multiNodeClusters} bundles)`
+            : `Binary Tribes Split (${multiNodeClusters} camps)`,
+          "schism",
+        );
+      }
+      if (isolatedCount > this.lastIsolated) {
+        this.pushEvent(`Mind Shunned (${isolatedCount} out)`, "excommunication");
+      }
+      if (aliveCount < this.lastAliveCount) {
+        this.pushEvent(`Predator Casualty (${aliveCount}/${FIELD_N} alive)`, "excommunication");
+      }
+    }
+    this.lastApexId = finalApex;
+    this.lastClusters = multiNodeClusters;
+    this.lastIsolated = isolatedCount;
+    this.lastTreeDepth = maxDepth;
+    this.lastAliveCount = aliveCount;
+
+    this.metrics = {
+      hierarchyAsymmetry,
+      authorityGini,
+      treeDepth: maxDepth,
+      clusterCount: multiNodeClusters,
+      isolatedCount,
+      pimoCount,
+      aliveCount,
+      localCoherence,
+      globalConsensus,
+      dimensionality,
+      apexId: finalApex,
+      regimeLabel,
+    };
+  }
+
+  public liveView(): FieldSnapshot {
+    return {
+      t: this.t,
+      step: this.stepCount,
+      agents: this.agents,
+      edges: this.cachedEdges,
+      clusters: this.cachedClusters,
+      ripples: this.ripples,
+      metrics: this.metrics,
+      beacon: {
+        active: this.params.beaconActive || this.beaconStrength > 0.02,
+        strength: this.beaconStrength,
+        mode: this.params.beaconMode,
+        targetBx: this.beaconTargetBx,
+        targetBy: this.beaconTargetBy,
+        x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
+        y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
+        vx: this.predVx,
+        vy: this.predVy,
+        radius: this.params.beaconRadius,
+        strikes: this.predatorStrikes,
+      },
+    };
+  }
+
+  public snapshot(): FieldSnapshot {
+    return {
+      t: this.t,
+      step: this.stepCount,
+      agents: this.agents.map((a) => ({
+        ...a,
+        trail: [...a.trail],
+        decomp: {
+          fWorld: { ...a.decomp.fWorld },
+          fPeers: { ...a.decomp.fPeers },
+          fPrior: { ...a.decomp.fPrior },
+          fBinary: { ...a.decomp.fBinary },
+          xiWorld: a.decomp.xiWorld,
+          xiPeers: a.decomp.xiPeers,
+          xiMask: a.decomp.xiMask,
+          kinFlock: { ...a.decomp.kinFlock },
+          kinBeacon: { ...a.decomp.kinBeacon },
+          kinTree: { ...a.decomp.kinTree },
+        },
+      })),
+      edges: this.cachedEdges,
+      clusters: this.cachedClusters,
+      ripples: this.ripples.map((r) => ({ ...r })),
+      metrics: { ...this.metrics },
+      beacon: {
+        active: this.params.beaconActive || this.beaconStrength > 0.02,
+        strength: this.beaconStrength,
+        mode: this.params.beaconMode,
+        targetBx: this.beaconTargetBx,
+        targetBy: this.beaconTargetBy,
+        x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
+        y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
+        vx: this.predVx,
+        vy: this.predVy,
+        radius: this.params.beaconRadius,
+        strikes: this.predatorStrikes,
+      },
+    };
+  }
+}

@@ -1,0 +1,302 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_FIELD_PARAMS,
+  UnifiedFieldEngine,
+  type FieldParams,
+} from "./fieldEngine";
+
+function runSec(eng: UnifiedFieldEngine, seconds: number, dt = 1 / 60): void {
+  const steps = Math.round(seconds / dt);
+  for (let i = 0; i < steps; i++) eng.step(dt);
+}
+
+function glideParams(
+  eng: UnifiedFieldEngine,
+  target: Partial<FieldParams>,
+  glideSec = 2.4,
+  settleSec = 4.5,
+  dt = 1 / 60,
+): void {
+  const start = { ...eng.params };
+  const keys = [
+    "certaintyFeedback",
+    "bmsSelectivity",
+    "binaryPrior",
+    "conformityCost",
+    "realityExposure",
+  ] as const;
+  if (target.beaconActive !== undefined) eng.setParams({ beaconActive: target.beaconActive });
+  if (target.beaconMode !== undefined) eng.setParams({ beaconMode: target.beaconMode });
+  const gSteps = Math.round(glideSec / dt);
+  for (let i = 1; i <= gSteps; i++) {
+    const u = i / gSteps;
+    const s = u * u * (3 - 2 * u);
+    const patch: Partial<FieldParams> = {};
+    for (const k of keys) {
+      if (target[k] !== undefined) patch[k] = start[k] + (target[k]! - start[k]) * s;
+    }
+    eng.setParams(patch);
+    eng.step(dt);
+  }
+  runSec(eng, settleSec, dt);
+}
+
+describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => {
+  it("Living Flock & Symmetry Wall: with alpha=0, trust stays symmetric, hierarchy=0, and agents fly coherently", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0,
+        bmsSelectivity: 0.18,
+        binaryPrior: 0,
+        conformityCost: 0.15,
+        realityExposure: 0.25,
+        beaconActive: true,
+        beaconMode: "predator",
+      },
+      42,
+    );
+    runSec(eng, 4.5);
+    const meanSpeed =
+      eng.agents.reduce((acc, a) => acc + Math.hypot(a.vx, a.vy), 0) / eng.agents.length;
+    expect(meanSpeed).toBeGreaterThan(0.14);
+    expect(eng.metrics.hierarchyAsymmetry).toBeLessThan(0.06);
+    expect(eng.metrics.treeDepth).toBe(0);
+    expect(eng.metrics.apexId).toBe(-1);
+  });
+
+  it("Emergent 2D Millipus Pluralism vs Explicit Binary Worldview Collapse", () => {
+    // 1. Open 2D space (binaryPrior=0) + high dissent selectivity -> 2D Millipus pluralism (high local coherence, low global consensus, high 2D dimensionality!)
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.02,
+        bmsSelectivity: 0.88,
+        binaryPrior: 0,
+        conformityCost: 0.30,
+        realityExposure: 0.06,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 5.5);
+    expect(eng.metrics.clusterCount).toBeGreaterThanOrEqual(2);
+    expect(eng.metrics.localCoherence).toBeGreaterThan(0.65);
+    expect(eng.metrics.globalConsensus).toBeLessThan(0.62);
+    expect(eng.metrics.dimensionality).toBeGreaterThan(0.22);
+
+    // 2. Turn ON explicit Binary Worldview (ZERO reset!) -> collapses 2D pluralism onto a 1D binary axis (+/- x)!
+    const pluralDim = eng.metrics.dimensionality;
+    glideParams(eng, { binaryPrior: 1.0 }, 2.2, 4.5);
+    expect(eng.metrics.dimensionality).toBeLessThan(0.16);
+    expect(eng.metrics.dimensionality).toBeLessThan(pluralDim * 0.5);
+    const xs = eng.liveView().clusters.map((c) => c.meanBx);
+    expect(Math.max(...xs)).toBeGreaterThan(0.30);
+    expect(Math.min(...xs)).toBeLessThan(-0.30);
+  });
+
+  it("100% Exchangeable Multi-Tier Pyramid: local k-NN + Bayes deferral builds depth>=2 trees and crowns different random Apexes across seeds", () => {
+    const pyramidParams: FieldParams = {
+      ...DEFAULT_FIELD_PARAMS,
+      certaintyFeedback: 0.92,
+      bmsSelectivity: 0.34,
+      binaryPrior: 0,
+      conformityCost: 0.82,
+      realityExposure: 0.78,
+      beaconActive: false,
+    };
+    const apexes = new Set<number>();
+    for (const seed of [42, 101, 303, 777]) {
+      const eng = new UnifiedFieldEngine(pyramidParams, seed);
+      runSec(eng, 6.5);
+      expect(eng.metrics.hierarchyAsymmetry).toBeGreaterThan(0.35);
+      expect(eng.metrics.treeDepth).toBeGreaterThanOrEqual(2);
+      expect(eng.metrics.apexId).toBeGreaterThanOrEqual(0);
+      const apex = eng.agents[eng.metrics.apexId];
+      expect(Math.hypot(apex.bx, apex.by)).toBeGreaterThan(0.30);
+      apexes.add(eng.metrics.apexId);
+    }
+    expect(apexes.size).toBeGreaterThanOrEqual(3);
+  });
+
+  it("Spontaneous PIMO Mask & Permanent Coup Hysteresis (new Apex keeps crown after Counter-Reality turns OFF)", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.36,
+        binaryPrior: 0,
+        conformityCost: 0.92,
+        realityExposure: 0.76,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 6.5);
+
+    // 1. Edge Reality Leak -> spontaneous opposite-hue PIMO mask!
+    const { focalId } = eng.triggerEvent("edge_leak");
+    expect(focalId).not.toBeNull();
+    runSec(eng, 3.5);
+    expect(eng.agents[focalId!].maskGap).toBeGreaterThan(0.16);
+
+    // 2. Expose Apex -> dethrones leader and transfers filter bubble permanently!
+    const oldApexId = eng.metrics.apexId;
+    expect(oldApexId).toBeGreaterThanOrEqual(0);
+    eng.triggerEvent("expose_apex");
+    runSec(eng, 6.5);
+    expect(eng.metrics.apexId).not.toBe(oldApexId);
+
+    // 3. Turn Counter-Reality OFF -> overthrown former leader does NOT reclaim crown!
+    eng.setParams({ beaconActive: false });
+    runSec(eng, 5.5);
+    expect(eng.metrics.apexId).not.toBe(oldApexId);
+    expect(eng.agents[eng.metrics.apexId].exposure).toBeLessThan(eng.agents[oldApexId].exposure);
+  });
+
+  it("Continuous Zero-Reset Transitions: ONE unbroken run glides Flock -> Millipus -> Binary Tribes -> Pyramid -> Flat Equals", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0,
+        bmsSelectivity: 0.18,
+        binaryPrior: 0,
+        conformityCost: 0.16,
+        realityExposure: 0.18,
+        beaconActive: false,
+      },
+      42,
+    );
+    // 1. Living Flock
+    runSec(eng, 3.5);
+    expect(eng.metrics.hierarchyAsymmetry).toBeLessThan(0.06);
+
+    // 2. 2D Millipus Pluralism
+    glideParams(eng, { bmsSelectivity: 0.88, binaryPrior: 0, realityExposure: 0.06 }, 2.2, 4.5);
+    eng.triggerEvent("wedge");
+    runSec(eng, 4.0);
+    expect(eng.metrics.clusterCount).toBeGreaterThanOrEqual(2);
+    expect(eng.metrics.dimensionality).toBeGreaterThan(0.22);
+
+    // 3. Binary Tribes collapse
+    glideParams(eng, { binaryPrior: 1.0 }, 2.0, 4.0);
+    expect(eng.metrics.dimensionality).toBeLessThan(0.16);
+
+    // 4. Multi-Tier Pyramid
+    glideParams(
+      eng,
+      {
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.34,
+        binaryPrior: 0,
+        conformityCost: 0.82,
+        realityExposure: 0.78,
+      },
+      2.6,
+      6.5,
+    );
+    expect(eng.metrics.hierarchyAsymmetry).toBeGreaterThan(0.38);
+    expect(eng.metrics.treeDepth).toBeGreaterThanOrEqual(2);
+
+    // 5. Flat Equals dissolution
+    glideParams(
+      eng,
+      { certaintyFeedback: 0, bmsSelectivity: 0.20, conformityCost: 0.18, realityExposure: 0.65 },
+      2.2,
+      4.5,
+    );
+    expect(eng.metrics.hierarchyAsymmetry).toBeLessThan(0.06);
+    expect(eng.metrics.treeDepth).toBe(0);
+  });
+
+  it("Regime-Dependent Catalyst Events: exact same Wedge heals in open flock (18%) and splits high-intolerance flock (86%)", () => {
+    const open = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0,
+        bmsSelectivity: 0.18,
+        binaryPrior: 0,
+        conformityCost: 0.15,
+        realityExposure: 0.12,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(open, 2.0);
+    open.triggerEvent("wedge");
+    runSec(open, 6.0);
+    expect(open.metrics.globalConsensus).toBeGreaterThan(0.70);
+
+    const tense = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.02,
+        bmsSelectivity: 0.86,
+        binaryPrior: 0,
+        conformityCost: 0.35,
+        realityExposure: 0.06,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(tense, 1.5);
+    tense.triggerEvent("wedge");
+    runSec(tense, 4.5);
+    expect(tense.metrics.clusterCount).toBeGreaterThanOrEqual(2);
+    expect(tense.metrics.globalConsensus).toBeLessThan(0.60);
+  });
+
+  it("Predator Survival Stakes & Multi-Step G(pi) Planning: open flock & G(pi) evade, while rigid frozen pyramid suffers casualties", () => {
+    // 1. Rigid blind pyramid under Predator
+    const cult = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.95,
+        bmsSelectivity: 0.55,
+        binaryPrior: 0.8,
+        conformityCost: 0.95,
+        realityExposure: 0.78,
+        enablePlanning: false,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(cult, 4.5);
+    cult.setParams({
+      beaconActive: true,
+      beaconMode: "predator",
+      beaconX: 0.0,
+      beaconY: 0.0,
+      beaconRadius: 0.24,
+    });
+    runSec(cult, 7.0);
+
+    // 2. Nimble G(pi) Murmuration under exact same Predator
+    const flock = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0,
+        bmsSelectivity: 0.18,
+        binaryPrior: 0,
+        conformityCost: 0.15,
+        realityExposure: 0.20,
+        enablePlanning: true,
+        beaconActive: true,
+        beaconMode: "predator",
+        beaconX: 0.0,
+        beaconY: 0.0,
+        beaconRadius: 0.24,
+      },
+      42,
+    );
+    runSec(flock, 7.0);
+
+    // Verify G(pi) generated real rollouts + intercept predictions AND nimble flock survives better than frozen cult!
+    const activePlans = flock.agents.filter((a) => a.plan && a.plan.spatialRollouts.length === 5);
+    expect(activePlans.length).toBeGreaterThan(0);
+    expect(flock.metrics.aliveCount).toBeGreaterThanOrEqual(cult.metrics.aliveCount);
+    const flockIntegrity = flock.agents.reduce((s, a) => s + a.integrity, 0);
+    const cultIntegrity = cult.agents.reduce((s, a) => s + a.integrity, 0);
+    expect(flockIntegrity).toBeGreaterThan(cultIntegrity);
+  });
+});

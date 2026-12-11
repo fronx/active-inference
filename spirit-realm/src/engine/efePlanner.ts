@@ -1,356 +1,229 @@
-import type {
-  AgentPlanSummary,
-  NavPolicyRollout,
-  RealmParams,
-  SocialPolicyEval,
-  Vec2,
-} from "./types";
+/**
+ * Multi-Step Expected Free Energy G(pi) Planner for UnifiedFieldEngine (Zero-Scaffold 2D Vector Space).
+ *
+ * Evaluates explicit future trajectories over H = 5 steps:
+ *   G(pi) = Pragmatic Risk (expected future threat / shunning / incoherence)
+ *           - Epistemic Value (expected Bayesian information gain 0.5 * ln(1 + sigma_i^2 * Pi_src))
+ *
+ * 1. Spatial Rollouts (5 turn-arc policies x 5 steps):
+ *    Extrapolates the Predator's future intercept (x_pred + tau * v_pred), scores 5 candidate arcs,
+ *    and returns smooth anticipatory steering + imagined-future ghost trajectories for rendering.
+ *
+ * 2. Social / Epistemic Rollouts (4 policies: Conform / Mask, Speak Truth, Explore Reality, Detach):
+ *    Predicts whether speaking honestly will drop local neighbors' BMS trust W_ji next step
+ *    -> unlocks forward-looking STRATEGIC PIMO and genuine Epistemic Curiosity vs. Dogmatic Ignorance!
+ */
 
-const NAV_HORIZON = 6;
-const NAV_DT = 0.14; // 6 * 0.14s = 0.84s lookahead
-const SOC_HORIZON = 5;
-const SOC_DT = 0.25; // 5 * 0.25s = 1.25s lookahead
+import type { FieldAgent, FieldBeaconMode, FieldParams, Vec2 } from "./fieldEngine";
 
-const FLY_OMGS = [0, -1.65, 1.65, -3.25, 3.25] as const;
-const FLY_LABELS = ["Cruise", "Bank L", "Bank R", "Hard L", "Hard R"] as const;
-const SETTLED_ANGLES = [0, -1.05, 1.05, -2.35, 2.35] as const;
-const SETTLED_LABELS = ["Toward", "Flank L", "Flank R", "Evade L", "Evade R"] as const;
+export interface SpatialRollout {
+  id: string;
+  G: number;
+  risk: number;
+  points: Vec2[];
+  chosen: boolean;
+}
+
+export interface SocialPolicyEval {
+  id: "conform" | "speak" | "explore" | "detach";
+  label: string;
+  G: number;
+  risk: number;
+  infoGain: number;
+  prob: number;
+}
+
+export interface AgentPlan {
+  /** Anticipatory spatial steering acceleration from winning spatial policy */
+  steerX: number;
+  steerY: number;
+  /** Predicted predator position at t + 0.6s (for canvas intercept reticle) */
+  predFuture: Vec2 | null;
+  spatialRollouts: SpatialRollout[];
+  /** Social policy winner + full softmax distribution */
+  socialPolicies: SocialPolicyEval[];
+  winningSocial: SocialPolicyEval["id"];
+  /** Modulates reality absorption (> 1 when Curious/Explore wins, < 1 when Dogmatic/Conform wins) */
+  curiosityGain: number;
+  /** Modulates conformity pressure (> 1 when Strategic PIMO predicts shunning risk!) */
+  strategicMaskBoost: number;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function emptyPlan(): AgentPlanSummary {
-  return {
-    beliefVar: 0.35,
-    predFuture: null,
-    navPolicies: [],
-    socialPolicies: [
-      { id: "mask", label: "Conform / Mask", risk: 0, infoGain: 0, efe: 0, prob: 0.25 },
-      { id: "truth", label: "Speak Truth", risk: 0, infoGain: 0, efe: 0, prob: 0.25 },
-      { id: "investigate", label: "Investigate", risk: 0, infoGain: 0, efe: 0, prob: 0.25 },
-      { id: "exit", label: "Detach / Exit", risk: 0, infoGain: 0, efe: 0, prob: 0.25 },
-    ],
-    topSocialId: "truth",
-  };
-}
+const TURN_OFFSETS = [0, 0.55, -0.55, 1.15, -1.15];
+const TURN_IDS = ["straight", "left", "right", "hard_left", "hard_right"];
 
-export interface PlanInputs {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  belief: number;
-  expression: number;
-  standing: number;
-  unitStanding: number;
-  policingPeer: number;
-  beliefVar: number;
-  avgVx: number;
-  avgVy: number;
-  slotX: number;
-  slotY: number;
-  tauEff: number;
-  flockFactor: number;
-  indivEvadeScale: number;
-  sUnitLoo: number;
-  conformTarget: number;
-  piAuth: number;
-  piMem: number;
-  piExt: number;
-  realityVal: number;
-  predActive: boolean;
-  predX: number;
-  predY: number;
-  predVx: number;
-  predVy: number;
-  strikeRadius: number;
-  params: RealmParams;
-}
+export function planSpatialAndSocialEFE(
+  agent: FieldAgent,
+  agents: FieldAgent[],
+  W: Float64Array,
+  localMask: Uint8Array,
+  params: FieldParams,
+  beacon: {
+    active: boolean;
+    mode: FieldBeaconMode;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    targetBx: number;
+    targetBy: number;
+  },
+  hierarchyAsymmetry: number,
+): AgentPlan {
+  const N = agents.length;
+  const rowOff = agent.id * N;
 
-export interface PlanResult {
-  summary: AgentPlanSummary;
-  /** Anticipatory spatial steering acceleration from winning G(pi_nav) */
-  steerX: number;
-  steerY: number;
-  /** Social policy probabilities for active modulation */
-  qMask: number;
-  qTruth: number;
-  qInvestigate: number;
-  qExit: number;
-}
+  // --- 1. Spatial 5x5 Rollouts (Anticipatory Predator Evasion) ---
+  let steerX = 0;
+  let steerY = 0;
+  let predFuture: Vec2 | null = null;
+  const spatialRollouts: SpatialRollout[] = [];
 
-/**
- * Exact Multi-Step Expected Free Energy G(pi) = Pragmatic Risk - Epistemic Info Gain.
- * Evaluates 5 spatial lookahead maneuvers (H=6) and 4 social/epistemic policies (H=5).
- */
-export function evaluateAgentEFE(inp: PlanInputs): PlanResult {
-  const P = inp.params;
-  const sp = Math.hypot(inp.vx, inp.vy);
-  const isMoving = sp > 0.09 && inp.flockFactor > 0.22;
-  const baseSpeed = isMoving ? clamp(sp, 0.16, 0.42) : 0.20;
-  const beaconActive = P.beaconActive;
-  const realityBeacon = beaconActive && P.beaconMode === "reality";
-  const predActive = inp.predActive;
-  const rDet = Math.max(0.08, P.beaconRadius);
-  const rStrikeEff = inp.strikeRadius * 1.48;
+  const isPred = beacon.active && beacon.mode === "predator";
+  const distToPred = Math.hypot(agent.x - beacon.x, agent.y - beacon.y);
 
-  // Base heading: velocity angle when flying; toward beacon (or outward) when settled
-  let baseTheta: number;
-  if (isMoving) {
-    baseTheta = Math.atan2(inp.vy, inp.vx);
-  } else if (beaconActive) {
-    const bx = predActive ? inp.predX : P.beaconX;
-    const by = predActive ? inp.predY : P.beaconY;
-    baseTheta = Math.atan2(by - inp.y, bx - inp.x);
-  } else {
-    baseTheta = inp.x >= 0 ? 0 : Math.PI;
-  }
+  if (isPred && distToPred < 0.72) {
+    const dtH = 0.12;
+    const steps = 5;
+    predFuture = {
+      x: clamp(beacon.x + beacon.vx * 0.6, -0.78, 0.78),
+      y: clamp(beacon.y + beacon.vy * 0.6, -0.40, 0.40),
+    };
 
-  const avgSp = Math.hypot(inp.avgVx, inp.avgVy);
-  const avgHx = avgSp > 0.02 ? inp.avgVx / avgSp : Math.cos(baseTheta);
-  const avgHy = avgSp > 0.02 ? inp.avgVy / avgSp : Math.sin(baseTheta);
+    const sp0 = Math.max(0.22, Math.hypot(agent.vx, agent.vy));
+    const head0 = sp0 > 0.05 ? Math.atan2(agent.vy, agent.vx) : agent.heading;
 
-  // Predicted Predator position at horizon (generalized velocity extrapolation!)
-  const predFuture: Vec2 | null = predActive
-    ? {
-        x: clamp(inp.predX + inp.predVx * (NAV_HORIZON * NAV_DT * 0.72), -0.92, 0.92),
-        y: clamp(inp.predY + inp.predVy * (NAV_HORIZON * NAV_DT * 0.72), -0.54, 0.54),
+    let bestG = Infinity;
+    let bestIdx = 0;
+
+    for (let k = 0; k < TURN_OFFSETS.length; k++) {
+      const ang = head0 + TURN_OFFSETS[k];
+      const vx = Math.cos(ang) * sp0;
+      const vy = Math.sin(ang) * sp0;
+      let px = agent.x;
+      let py = agent.y;
+      let risk = 0;
+      const pts: Vec2[] = [{ x: px, y: py }];
+
+      for (let h = 1; h <= steps; h++) {
+        px = clamp(px + vx * dtH, -0.78, 0.78);
+        py = clamp(py + vy * dtH, -0.40, 0.40);
+        pts.push({ x: px, y: py });
+        const fx = beacon.x + beacon.vx * dtH * h;
+        const fy = beacon.y + beacon.vy * dtH * h;
+        const d = Math.hypot(px - fx, py - fy);
+        // High pragmatic risk near predicted intercept + soft arena boundary risk
+        risk += 4.2 * Math.exp(-(d * d) / (2 * 0.16 * 0.16));
+        if (Math.abs(px) > 0.68) risk += (Math.abs(px) - 0.68) * 3.0;
+        if (Math.abs(py) > 0.34) risk += (Math.abs(py) - 0.34) * 3.0;
       }
-    : null;
-
-  // --- 1. Spatial Navigation Policy Rollouts (P=5 x H=6) ---
-  const navPolicies: NavPolicyRollout[] = [];
-  const firstStepVx: number[] = [];
-  const firstStepVy: number[] = [];
-  let minNavG = Infinity;
-
-  for (let k = 0; k < 5; k++) {
-    const pts: Vec2[] = [];
-    let px = inp.x;
-    let py = inp.y;
-    let theta = isMoving ? baseTheta : baseTheta + SETTLED_ANGLES[k];
-    const omega = isMoving ? FLY_OMGS[k] : 0;
-
-    let risk = 0;
-    let infoGain = 0;
-
-    for (let h = 1; h <= NAV_HORIZON; h++) {
-      theta += omega * NAV_DT;
-      const vxStep = Math.cos(theta) * baseSpeed;
-      const vyStep = Math.sin(theta) * baseSpeed;
-      if (h === 1) {
-        firstStepVx.push(vxStep);
-        firstStepVy.push(vyStep);
+      // Small effort prior for sharp turns
+      const effort = 0.18 * TURN_OFFSETS[k] * TURN_OFFSETS[k];
+      const G = risk + effort;
+      spatialRollouts.push({ id: TURN_IDS[k], G, risk, points: pts, chosen: false });
+      if (G < bestG) {
+        bestG = G;
+        bestIdx = k;
       }
-      px = clamp(px + vxStep * NAV_DT, -0.95, 0.95);
-      py = clamp(py + vyStep * NAV_DT, -0.57, 0.57);
-      pts.push({ x: px, y: py });
-
-      const disc = 1.0 - 0.07 * (h - 1);
-
-      // A) Pragmatic Predator Intercept Risk (extrapolated along predator's velocity!)
-      if (predActive) {
-        const tAhead = h * NAV_DT;
-        const ptx = clamp(inp.predX + inp.predVx * tAhead, -0.92, 0.92);
-        const pty = clamp(inp.predY + inp.predVy * tAhead, -0.54, 0.54);
-        const d2 = (px - ptx) * (px - ptx) + (py - pty) * (py - pty);
-        const strikeRisk = 15.0 * Math.exp(-d2 / (2 * rStrikeEff * rStrikeEff));
-        const proxRisk = 2.6 * Math.exp(-d2 / (2 * rDet * rDet));
-        risk += disc * (strikeRisk + proxRisk) * inp.indivEvadeScale;
-      }
-
-      // B) Flock Heading / Morphogenetic Slot Pragmatic Risk
-      if (inp.tauEff > 0.08) {
-        const ds2 = (px - inp.slotX) ** 2 + (py - inp.slotY) ** 2;
-        risk += disc * 4.5 * inp.tauEff * ds2;
-      } else if (isMoving && avgSp > 0.04) {
-        const cosAlign = Math.cos(theta) * avgHx + Math.sin(theta) * avgHy;
-        risk += disc * (0.45 + 0.85 * P.socialAlignment) * (1 - cosAlign) * 0.55;
-      }
-
-      // C) Reality Beacon: Epistemic Information Gain (Curiosity!) vs Taboo Membrane Risk (Active Ignorance!)
-      if (realityBeacon) {
-        const d2b = (px - P.beaconX) ** 2 + (py - P.beaconY) ** 2;
-        const proxB = Math.exp(-d2b / (2 * rDet * rDet));
-        const piObs = 14.0 * P.beaconStrength * proxB;
-        // Exact Gaussian Mutual Information: 0.5 * ln(1 + sigma_b^2 * Pi_obs)
-        infoGain += disc * 2.6 * 0.5 * Math.log(1 + inp.beliefVar * piObs);
-        // Pragmatic social taboo risk inside a policed cult membrane
-        if (P.policing > 0.15 && inp.standing > 0.35) {
-          const taboo =
-            3.8 *
-            P.policing *
-            (inp.standing * inp.standing) *
-            (0.35 + 0.65 * P.exclusivity) *
-            proxB;
-          risk += disc * taboo;
-        }
-      }
-
-      // D) Soft arena boundary penalty
-      if (Math.abs(px) > 0.84) risk += 3.0 * (Math.abs(px) - 0.84);
-      if (Math.abs(py) > 0.48) risk += 3.0 * (Math.abs(py) - 0.48);
     }
 
-    // Small turn-effort preference for cruising smoothly when all else is equal
-    if (isMoving) {
-      risk += 0.04 * omega * omega;
+    spatialRollouts[bestIdx].chosen = true;
+    const winAng = head0 + TURN_OFFSETS[bestIdx];
+    const urgency = clamp(1 - distToPred / 0.70, 0.1, 1.0);
+    // Rigid cults damp individual initiative slightly less when G(pi) planning is active
+    const agility = 1 - 0.45 * clamp(hierarchyAsymmetry * params.conformityCost, 0, 1);
+    steerX = (Math.cos(winAng) * 0.36 - agent.vx) * 4.5 * urgency * agility;
+    steerY = (Math.sin(winAng) * 0.36 - agent.vy) * 4.5 * urgency * agility;
+  }
+
+  // --- 2. Social / Epistemic 4-Policy G(pi) Rollouts ---
+  // Compute trusted local mentors' mean speech & current shunning sensitivity
+  let mentorSx = 0;
+  let mentorSy = 0;
+  let wSum = 0;
+  for (let j = 0; j < N; j++) {
+    if (j === agent.id || !agents[j].alive || localMask[rowOff + j] === 0) continue;
+    const wij = W[rowOff + j];
+    if (wij > 0.20) {
+      mentorSx += wij * agents[j].sx;
+      mentorSy += wij * agents[j].sy;
+      wSum += wij;
     }
-
-    const efe = risk - infoGain;
-    if (efe < minNavG) minNavG = efe;
-    navPolicies.push({
-      label: isMoving ? FLY_LABELS[k] : SETTLED_LABELS[k],
-      points: pts,
-      risk,
-      infoGain,
-      efe,
-      prob: 0.2,
-    });
   }
+  const hasPeers = wSum > 0.15;
+  const meanMx = hasPeers ? mentorSx / wSum : agent.sx;
+  const meanMy = hasPeers ? mentorSy / wSum : agent.sy;
 
-  // Softmax posterior q(pi_nav) = softmax(-gamma * G)
-  const gammaNav = 1.65;
-  let sumNavExp = 0;
-  for (let k = 0; k < navPolicies.length; k++) {
-    const w = Math.exp(clamp(-gammaNav * (navPolicies[k].efe - minNavG), -25, 0));
-    navPolicies[k].prob = w;
-    sumNavExp += w;
-  }
-  let desVx = 0;
-  let desVy = 0;
-  for (let k = 0; k < navPolicies.length; k++) {
-    navPolicies[k].prob /= sumNavExp + 1e-9;
-    desVx += navPolicies[k].prob * firstStepVx[k];
-    desVy += navPolicies[k].prob * firstStepVy[k];
-  }
+  const diffBeliefPeerSq = (agent.bx - meanMx) ** 2 + (agent.by - meanMy) ** 2;
+  const sel = clamp(params.bmsSelectivity, 0, 1);
+  const conf = clamp(params.conformityCost, 0, 1);
+  const piBms = 0.55 + 36.0 * sel * sel * sel;
 
-  // Only steer actively when policies meaningfully differentiate (predator threat OR curiosity/taboo gradient!)
-  const maxNavP = Math.max(...navPolicies.map((p) => p.prob));
-  const navConfidence = clamp((maxNavP - 0.22) / 0.45, 0, 1);
-  const steerGain = (isMoving ? 3.2 : 1.35 * (1 - 0.8 * inp.tauEff)) * navConfidence;
-  const steerX = steerGain * (desVx - inp.vx);
-  const steerY = steerGain * (desVy - inp.vy);
+  // Expected Bayesian Information Gain from exploring external reality: 0.5 * ln(1 + sigma^2 * Pi_world)
+  const nearReality =
+    beacon.active && beacon.mode === "reality"
+      ? Math.exp(-((agent.x - beacon.x) ** 2 + (agent.y - beacon.y) ** 2) / (2 * 0.24 * 0.24))
+      : 0;
+  const worldPi = 0.6 + 6.5 * params.realityExposure + 12.0 * nearReality;
+  const rawInfoGain = 0.5 * Math.log(1 + agent.sigma2 * worldPi);
 
-  // --- 2. Social / Epistemic Policy Rollouts (P=4 x H=5) ---
-  const socialDefs: Array<{ id: SocialPolicyEval["id"]; label: string }> = [
-    { id: "mask", label: "Conform / Mask" },
-    { id: "truth", label: "Speak Truth" },
-    { id: "investigate", label: "Investigate" },
-    { id: "exit", label: "Detach / Exit" },
+  // Policy A: Conform / Strategic Mask (speak mentor's speech s -> meanM; avoids BMS shunning, pays authenticity cost)
+  const riskConform = 0.65 * diffBeliefPeerSq + 0.12 * (1 - conf);
+  const infoConform = 0.05 * rawInfoGain;
+  const gConform = riskConform - infoConform;
+
+  // Policy B: Speak Truth (speak own belief s -> b; pays projected future BMS shunning risk!)
+  const projectedShunCost = hasPeers ? (0.35 + 1.8 * conf + 0.12 * piBms) * diffBeliefPeerSq : 0.05;
+  const riskSpeak = projectedShunCost;
+  const infoSpeak = 0.28 * rawInfoGain;
+  const gSpeak = riskSpeak - infoSpeak;
+
+  // Policy C: Investigate Reality (high epistemic value when uncertain sigma^2 is high; suppressed in dogmatic low-sigma^2 cores!)
+  const dogmatismPenalty = 1.6 * clamp((0.18 - agent.sigma2) / 0.16, 0, 1) * (0.4 + 0.6 * conf);
+  const riskExplore = 0.32 + dogmatismPenalty + 0.30 * conf * diffBeliefPeerSq;
+  const infoExplore = 1.35 * rawInfoGain;
+  const gExplore = riskExplore - infoExplore;
+
+  // Policy D: Break Away / Detach (only attractive when both mask strain & social conflict are extreme)
+  const riskDetach = 1.45 - 0.55 * clamp(diffBeliefPeerSq, 0, 1.8) + 0.5 * (1 - sel);
+  const infoDetach = 0.55 * rawInfoGain;
+  const gDetach = riskDetach - infoDetach;
+
+  const raw: Array<Omit<SocialPolicyEval, "prob">> = [
+    { id: "conform", label: "Conform / Mask", G: gConform, risk: riskConform, infoGain: infoConform },
+    { id: "speak", label: "Speak Truth", G: gSpeak, risk: riskSpeak, infoGain: infoSpeak },
+    { id: "explore", label: "Explore Reality", G: gExplore, risk: riskExplore, infoGain: infoExplore },
+    { id: "detach", label: "Detach / Exit", G: gDetach, risk: riskDetach, infoGain: infoDetach },
   ];
 
-  const socialPolicies: SocialPolicyEval[] = [];
-  let minSocG = Infinity;
-  // Belonging preference weight (strong inside hierarchical/policed collectives, low in flat flocks)
-  const belongPref =
-    0.45 + 3.4 * Math.max(P.normativeSpirit * 0.85, P.policing * (0.45 + 0.55 * P.exclusivity));
-  const piBmsSim =
-    1.2 +
-    18.5 *
-      P.policing *
-      (0.35 + 0.65 * P.exclusivity) *
-      (0.50 + inp.policingPeer);
-  const fOutSim = 3.0 - 0.85 * P.exclusivity;
+  // Precision-weighted softmax over -gamma * G(pi)
+  const gamma = 2.6;
+  const minG = Math.min(...raw.map((r) => r.G));
+  const exps = raw.map((r) => Math.exp(-gamma * (r.G - minG)));
+  const expSum = exps.reduce((a, b) => a + b, 0) + 1e-9;
+  const socialPolicies: SocialPolicyEval[] = raw.map((r, idx) => ({
+    ...r,
+    prob: exps[idx] / expSum,
+  }));
+  const winner = socialPolicies.reduce((best, cur) => (cur.prob > best.prob ? cur : best), socialPolicies[0]);
 
-  for (const def of socialDefs) {
-    let bSim = inp.belief;
-    let sSim = inp.expression;
-    let wSim = clamp(inp.standing, 0.01, 0.99);
-    let varSim = inp.beliefVar;
-    let risk = 0;
-    let infoGain = 0;
-
-    for (let h = 1; h <= SOC_HORIZON; h++) {
-      const disc = 1.0 - 0.08 * (h - 1);
-
-      if (def.id === "mask") {
-        // Actively perform group conformity
-        sSim += SOC_DT * 2.4 * (inp.conformTarget - sSim);
-      } else if (def.id === "truth") {
-        // Drop mask -> express private belief honestly
-        sSim += SOC_DT * 2.6 * (bSim - sSim);
-      } else if (def.id === "investigate") {
-        // Epistemic foraging: open sensory channel to external reality (+5.5 precision!)
-        const piBoost = 5.5;
-        infoGain += disc * 2.4 * 0.5 * Math.log(1 + varSim * piBoost);
-        varSim = varSim / (1 + varSim * piBoost * SOC_DT * 1.4);
-        bSim = clamp(bSim - SOC_DT * 0.85 * piBoost * (bSim - inp.realityVal) * 0.25, -1.1, 1.1);
-        // Investigating exposes partial curiosity on public expression if mask isn't held
-        sSim += SOC_DT * 1.2 * (0.55 * bSim + 0.45 * inp.conformTarget - sSim);
-      } else if (def.id === "exit") {
-        // Voluntarily detach Markov blanket w -> 0.02 and speak honestly
-        wSim = clamp(wSim - SOC_DT * 1.8 * wSim, 0.01, 0.99);
-        sSim += SOC_DT * 2.6 * (bSim - sSim);
-      }
-
-      // Simulate Bayesian Model Selection membership trajectory under this policy
-      const devSim = sSim - inp.sUnitLoo;
-      const fInSim = 0.5 * piBmsSim * devSim * devSim;
-      if (def.id !== "exit") {
-        const ell = Math.log(wSim / (1 - wSim));
-        const targetEll = clamp(fOutSim - fInSim, -5.0, 5.0);
-        const ellNext = clamp(ell + SOC_DT * 1.8 * (targetEll - ell), -5.0, 5.0);
-        wSim = 1 / (1 + Math.exp(-ellNext));
-      }
-
-      // Pragmatic risks at step h:
-      // 1) Authenticity dissonance cost |s - b|^2
-      const authCost = 0.5 * inp.piAuth * (sSim - bSim) ** 2;
-      // 2) Expected social policing & conformity surprise while still coupled
-      const memCost = 0.5 * inp.piMem * (wSim * wSim) * (sSim - inp.conformTarget) ** 2 * 0.35;
-      // 3) Belonging-loss pragmatic penalty (only relevant if agent currently belongs: inp.standing > 0.3!)
-      const lossFromStanding = Math.max(0, inp.standing - wSim);
-      const belongLossCost = belongPref * lossFromStanding * 1.45;
-      // 4) Small ongoing alienation cost if currently attached & choosing exit
-      const exitPenalty = def.id === "exit" && inp.standing > 0.3 ? belongPref * 0.38 : 0;
-
-      risk += disc * (authCost + memCost + belongLossCost + exitPenalty) * SOC_DT * 1.6;
-    }
-
-    const efe = risk - infoGain;
-    if (efe < minSocG) minSocG = efe;
-    socialPolicies.push({
-      id: def.id,
-      label: def.label,
-      risk,
-      infoGain,
-      efe,
-      prob: 0.25,
-    });
-  }
-
-  const gammaSoc = 1.45;
-  let sumSocExp = 0;
-  let topSocialId: SocialPolicyEval["id"] = "truth";
-  let topProb = -1;
-  for (let k = 0; k < socialPolicies.length; k++) {
-    const w = Math.exp(clamp(-gammaSoc * (socialPolicies[k].efe - minSocG), -25, 0));
-    socialPolicies[k].prob = w;
-    sumSocExp += w;
-  }
-  for (let k = 0; k < socialPolicies.length; k++) {
-    socialPolicies[k].prob /= sumSocExp + 1e-9;
-    if (socialPolicies[k].prob > topProb) {
-      topProb = socialPolicies[k].prob;
-      topSocialId = socialPolicies[k].id;
-    }
-  }
+  const pExplore = socialPolicies[2].prob;
+  const pConform = socialPolicies[0].prob;
+  const curiosityGain = clamp(0.65 + 1.15 * pExplore, 0.55, 1.65);
+  const strategicMaskBoost = clamp(0.82 + 0.78 * pConform, 0.75, 1.60);
 
   return {
-    summary: {
-      beliefVar: inp.beliefVar,
-      predFuture,
-      navPolicies,
-      socialPolicies,
-      topSocialId,
-    },
     steerX,
     steerY,
-    qMask: socialPolicies[0].prob,
-    qTruth: socialPolicies[1].prob,
-    qInvestigate: socialPolicies[2].prob,
-    qExit: socialPolicies[3].prob,
+    predFuture,
+    spatialRollouts,
+    socialPolicies,
+    winningSocial: winner.id,
+    curiosityGain,
+    strategicMaskBoost,
   };
 }

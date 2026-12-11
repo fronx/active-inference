@@ -364,4 +364,63 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     expect(apostate).toBeDefined();
     expect(apostate!.hostility).toBeGreaterThan(0.42);
   });
+
+  it("Editable Belief Space (Leader Leaving Followers Behind): dragging an Apex far under high intolerance strands the leader and crowns a successor", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.34,
+        binaryPrior: 0,
+        conformityCost: 0.82,
+        realityExposure: 0.78,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 5.5);
+    const oldApexId = eng.metrics.apexId;
+    expect(oldApexId).toBeGreaterThanOrEqual(0);
+    const oldApex = eng.agents[oldApexId];
+    const mag = Math.hypot(oldApex.bx, oldApex.by) + 1e-4;
+    const antiX = (-oldApex.bx / mag) * 0.98;
+    const antiY = (-oldApex.by / mag) * 0.98;
+
+    // Under high intolerance, jump the Apex into antipodal belief territory -> followers cannot follow past BMS cliff!
+    eng.setParams({ bmsSelectivity: 0.82 });
+    eng.setDraggedBelief(oldApexId, antiX, antiY);
+    runSec(eng, 5.0);
+    eng.setDraggedBelief(null);
+    runSec(eng, 2.0);
+
+    expect(eng.agents[oldApexId].inTrust).toBeLessThan(0.28);
+    expect(eng.metrics.apexId).not.toBe(oldApexId);
+  });
+
+  it("Epistemic Predator (Rival Recruiter vs Humble Liberator): high Predator Confidence recruits followers, while low Confidence frees without capturing", () => {
+    const basePyramid: FieldParams = {
+      ...DEFAULT_FIELD_PARAMS,
+      certaintyFeedback: 0.90,
+      bmsSelectivity: 0.74,
+      binaryPrior: 0,
+      conformityCost: 0.58,
+      realityExposure: 0.76,
+      predatorSusceptibility: 0,
+      beaconActive: false,
+    };
+
+    // 1. Charismatic Rival Leader (low sigma_p^2): pulls leaves off cult AND recruits them as followers!
+    const recruiter = new UnifiedFieldEngine({ ...basePyramid, predatorConfidence: 0.96 }, 42);
+    runSec(recruiter, 5.0);
+    recruiter.triggerEvent("predator_raid");
+    runSec(recruiter, 6.5);
+    expect(recruiter.metrics.predFollowersCount).toBeGreaterThanOrEqual(2);
+
+    // 2. Humble Liberator (high sigma_p^2): pulls targets off orthodoxy WITHOUT capturing followers!
+    const liberator = new UnifiedFieldEngine({ ...basePyramid, predatorConfidence: 0.06 }, 42);
+    runSec(liberator, 5.0);
+    liberator.triggerEvent("predator_raid");
+    runSec(liberator, 6.5);
+    expect(liberator.metrics.predFollowersCount).toBe(0);
+  });
 });

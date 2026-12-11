@@ -296,13 +296,13 @@ export function LabSidebar({
               Reality
             </button>
           </div>
-          <div className="sr-micro-slider-pair">
+          <div className="sr-micro-slider-trio">
             <label
               className="sr-micro-slider"
-              title="How strongly the group's Active Inference pull converts an external Predator's belief and pacifies it"
+              title="Predator Susceptibility (χ): how strongly the group pulls the Predator's belief & converts it"
             >
               <span className="sr-micro-slider-head">
-                <span>Pred. Suscept.</span>
+                <span>Susc.</span>
                 <strong>{Math.round(params.predatorSusceptibility * 100)}%</strong>
               </span>
               <input
@@ -319,10 +319,30 @@ export function LabSidebar({
             </label>
             <label
               className="sr-micro-slider"
-              title="How strongly a shunned POMO dissenter radicalizes into an endogenous Apostate counter-predator"
+              title="Predator Confidence (1/σₚ²): low = humble liberator (frees POMOs) · high = charismatic rival leader (recruits followers!)"
             >
               <span className="sr-micro-slider-head">
-                <span>Apostate Drive</span>
+                <span>Conf.</span>
+                <strong>{Math.round(params.predatorConfidence * 100)}%</strong>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={params.predatorConfidence}
+                onChange={(e) => {
+                  onSelectPreset(null);
+                  onChangeParams({ predatorConfidence: parseFloat(e.target.value) });
+                }}
+              />
+            </label>
+            <label
+              className="sr-micro-slider"
+              title="Apostate Drive (ρ): >42% turns a shunned POMO dissenter into a hunting Apostate counter-predator"
+            >
+              <span className="sr-micro-slider-head">
+                <span>Apost.</span>
                 <strong>{Math.round(params.apostateDrive * 100)}%</strong>
               </span>
               <input

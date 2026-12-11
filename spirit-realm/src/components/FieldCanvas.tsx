@@ -22,6 +22,7 @@ interface Props {
   onSelect: (id: number | null) => void;
   onMoveBeacon: (x: number, y: number) => void;
   onDragBeaconState?: (dragging: boolean) => void;
+  onDragBelief?: (agentId: number | null, bx?: number, by?: number) => void;
   registerDraw?: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
 }
 
@@ -310,10 +311,12 @@ export function FieldCanvas({
   onSelect,
   onMoveBeacon,
   onDragBeaconState,
+  onDragBelief,
   registerDraw,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingBeaconRef = useRef(false);
+  const draggingBeliefIdRef = useRef<number | null>(null);
   const panningRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -654,7 +657,8 @@ export function FieldCanvas({
         ctx.textAlign = "center";
         ctx.fillText("COUNTER-REALITY y", bx, by + 34);
         ctx.restore();
-      } else if (curParams.predatorSusceptibility > 0.02) {
+      } else {
+        // Active epistemic Predator stance b_p in Belief Space + recruitment links to captured followers!
         const [bx, by] = toScreen(
           beacon.predBx * BELIEF_PLANE_R,
           -beacon.predBy * BELIEF_PLANE_R,
@@ -662,8 +666,30 @@ export function FieldCanvas({
         );
         const [pr, pg, pb] = beliefVecRGB(beacon.predBx, beacon.predBy);
         const isTamed = beacon.predConverted;
+        const isRivalLeader = metrics.predFollowersCount > 0 && !isTamed;
+
+        for (const ag of agents) {
+          if (!ag.alive || !ag.followsPredator) continue;
+          const [ax, ay] = toScreen(disp.x[ag.id], disp.y[ag.id], vp);
+          ctx.save();
+          ctx.strokeStyle = "rgba(251, 146, 60, 0.72)";
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(ax, ay);
+          ctx.stroke();
+          ctx.restore();
+        }
+
         ctx.save();
         ctx.globalAlpha = bs;
+        if (isRivalLeader) {
+          ctx.strokeStyle = "rgba(251, 191, 36, 0.85)";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(bx, by, 15, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.translate(bx, by);
         ctx.beginPath();
         ctx.moveTo(12, 0);
@@ -673,13 +699,21 @@ export function FieldCanvas({
         ctx.closePath();
         ctx.fillStyle = `rgb(${pr}, ${pg}, ${pb})`;
         ctx.fill();
-        ctx.strokeStyle = isTamed ? "#6ee7b7" : "#fb923c";
+        ctx.strokeStyle = isTamed ? "#6ee7b7" : isRivalLeader ? "#fbbf24" : "#fb923c";
         ctx.lineWidth = 2;
         ctx.stroke();
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.fillStyle = isTamed ? "#6ee7b7" : "#fdba74";
+        ctx.fillStyle = isTamed ? "#6ee7b7" : isRivalLeader ? "#fde68a" : "#fdba74";
         ctx.textAlign = "center";
-        ctx.fillText(isTamed ? "PREDATOR · CONVERTED" : "PREDATOR bₚ", 0, -15);
+        ctx.fillText(
+          isTamed
+            ? "PREDATOR · CONVERTED"
+            : isRivalLeader
+              ? `RIVAL LEADER · ${metrics.predFollowersCount}`
+              : "PREDATOR bₚ",
+          0,
+          -18,
+        );
         ctx.restore();
       }
     } else if (curProj === "space" && beacon.active && beacon.strength > 0.02) {
@@ -719,7 +753,33 @@ export function FieldCanvas({
         ctx.stroke();
         ctx.setLineDash([]);
 
+        // Sleek recruitment branches connecting a charismatic Rival Predator to minds deferring to it!
+        if (!isTamed && metrics.predFollowersCount > 0) {
+          for (const ag of agents) {
+            if (!ag.alive || !ag.followsPredator) continue;
+            const [fx, fy] = toScreen(disp.x[ag.id], disp.y[ag.id], vp);
+            const mx = 0.5 * (bx + fx) - (fy - by) * 0.14;
+            const my = 0.5 * (by + fy) + (fx - bx) * 0.14;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(bx, by);
+            ctx.quadraticCurveTo(mx, my, fx, fy);
+            ctx.strokeStyle = `rgba(251, 146, 60, ${0.78 * bs})`;
+            ctx.lineWidth = 2.1;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
         const pAng = Math.hypot(beacon.vx, beacon.vy) > 0.02 ? Math.atan2(beacon.vy, beacon.vx) : 0;
+        const isRivalLeader = !isTamed && metrics.predFollowersCount > 0;
+        if (isRivalLeader) {
+          ctx.strokeStyle = "rgba(251, 191, 36, 0.85)";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(bx, by, 16, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.translate(bx, by);
         ctx.rotate(pAng);
         ctx.beginPath();
@@ -728,67 +788,20 @@ export function FieldCanvas({
         ctx.lineTo(-3, 0);
         ctx.lineTo(-8.5, 8.5);
         ctx.closePath();
-        // When susceptible, show the Predator's OWN live 2D belief color morphing toward the group!
-        ctx.fillStyle = suscOn ? `rgb(${pr}, ${pg}, ${pb})` : "#f43f5e";
+        ctx.fillStyle = suscOn || isRivalLeader ? `rgb(${pr}, ${pg}, ${pb})` : "#f43f5e";
         ctx.fill();
-        ctx.strokeStyle = isTamed ? "#6ee7b7" : h < 0.85 ? "#fdba74" : "#ffffff";
-        ctx.lineWidth = isTamed ? 2.1 : 1.7;
+        ctx.strokeStyle = isTamed
+          ? "#6ee7b7"
+          : isRivalLeader
+            ? "#fbbf24"
+            : h < 0.85
+              ? "#fdba74"
+              : "#ffffff";
+        ctx.lineWidth = isTamed || isRivalLeader ? 2.1 : 1.7;
         ctx.stroke();
         ctx.restore();
 
-        ctx.save();
-        ctx.globalAlpha = bs;
-        ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
-        const labelTxt = isTamed
-          ? "CONVERTED · JOINED"
-          : suscOn && h < 0.96
-            ? `PREDATOR · H ${Math.round(h * 100)}%`
-            : "PREDATOR · DRAG";
-        const labelY = by - effBr - 10 > vp.padTop + 14 ? by - effBr - 10 : by + effBr + 14;
-        if (isTamed) {
-          const tw = ctx.measureText(labelTxt).width + 12;
-          ctx.fillStyle = "rgba(7, 11, 20, 0.88)";
-          ctx.beginPath();
-          ctx.roundRect(bx - tw / 2, labelY - 8, tw, 16, 8);
-          ctx.fill();
-          ctx.strokeStyle = "rgba(52, 211, 153, 0.65)";
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          ctx.fillStyle = "#6ee7b7";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(labelTxt, bx, labelY);
-        } else {
-          ctx.fillStyle = h < 0.85 ? "#fdba74" : "#fb923c";
-          ctx.textAlign = "center";
-          ctx.fillText(labelTxt, bx, labelY);
-        }
-        ctx.restore();
-
-        // Multi-step G(pi) Predicted Intercept Reticle (PRED t+0.6s) while Predator is still hostile!
-        if (curParams.enablePlanning && !isTamed) {
-          const fx = clamp(beacon.x + beacon.vx * 0.6, -0.78, 0.78);
-          const fy = clamp(beacon.y + beacon.vy * 0.6, -0.40, 0.40);
-          const [sfx, sfy] = toScreen(fx, fy, vp);
-          ctx.save();
-          ctx.globalAlpha = 0.75 * bs * h;
-          ctx.setLineDash([3, 3]);
-          ctx.strokeStyle = "#fb923c";
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.moveTo(bx, by);
-          ctx.lineTo(sfx, sfy);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.beginPath();
-          ctx.arc(sfx, sfy, 8, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.font = "600 8.5px ui-monospace, SFMono-Regular, monospace";
-          ctx.fillStyle = "#fdba74";
-          ctx.textAlign = "center";
-          ctx.fillText("PRED t+0.6s", sfx, sfy - 12);
-          ctx.restore();
-        }
+        // Label pill is painted AFTER Pass 7 minds so orbiting followers never cover it!
       } else {
         // Luminous Silver-White Counter-Reality Ring (orthogonal to 360° belief hues!)
         // Inner dot shows the exact empirical vector (targetBx, targetBy) it radiates!
@@ -1273,6 +1286,75 @@ export function FieldCanvas({
       ctx.restore();
     }
 
+    // 8A. Predator Status Pill & G(pi) Intercept Reticle (drawn ON TOP of minds for 100% legibility!)
+    if (curProj === "space" && beacon.active && beacon.strength > 0.02 && beacon.mode === "predator") {
+      const [bx, by] = toScreen(beacon.x, beacon.y, vp);
+      const bs = beacon.strength;
+      const h = clamp(beacon.predHostility, 0, 1);
+      const isTamed = beacon.predConverted;
+      const suscOn = curParams.predatorSusceptibility > 0.02;
+      const isRivalLeader = !isTamed && metrics.predFollowersCount > 0;
+      const br = beacon.radius * vp.scale * (0.7 + 0.3 * bs);
+      const effBr = br * (0.56 + 0.44 * h);
+
+      ctx.save();
+      ctx.globalAlpha = bs;
+      ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
+      const labelTxt = isTamed
+        ? "CONVERTED · JOINED"
+        : isRivalLeader
+          ? `RIVAL LEADER · ${metrics.predFollowersCount} RECRUITS`
+          : curParams.predatorConfidence < 0.25
+            ? `LIBERATOR (σ² ${beacon.predSigma2.toFixed(2)}) · DRAG`
+            : suscOn && h < 0.96
+              ? `PREDATOR · H ${Math.round(h * 100)}%`
+              : "PREDATOR · DRAG";
+      const labelY = by - effBr - 10 > vp.padTop + 14 ? by - effBr - 10 : by + effBr + 14;
+      if (isTamed || isRivalLeader) {
+        const tw = ctx.measureText(labelTxt).width + 12;
+        ctx.fillStyle = "rgba(7, 11, 20, 0.92)";
+        ctx.beginPath();
+        ctx.roundRect(bx - tw / 2, labelY - 8, tw, 16, 8);
+        ctx.fill();
+        ctx.strokeStyle = isTamed ? "rgba(52, 211, 153, 0.70)" : "rgba(251, 191, 36, 0.78)";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.fillStyle = isTamed ? "#6ee7b7" : "#fde68a";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(labelTxt, bx, labelY);
+      } else {
+        ctx.fillStyle = h < 0.85 ? "#fdba74" : "#fb923c";
+        ctx.textAlign = "center";
+        ctx.fillText(labelTxt, bx, labelY);
+      }
+      ctx.restore();
+
+      if (curParams.enablePlanning && !isTamed) {
+        const fx = clamp(beacon.x + beacon.vx * 0.6, -0.78, 0.78);
+        const fy = clamp(beacon.y + beacon.vy * 0.6, -0.40, 0.40);
+        const [sfx, sfy] = toScreen(fx, fy, vp);
+        ctx.save();
+        ctx.globalAlpha = 0.75 * bs * h;
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = "#fb923c";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(sfx, sfy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(sfx, sfy, 8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.font = "600 8.5px ui-monospace, SFMono-Regular, monospace";
+        ctx.fillStyle = "#fdba74";
+        ctx.textAlign = "center";
+        ctx.fillText("PRED t+0.6s", sfx, sfy - 12);
+        ctx.restore();
+      }
+    }
+
     // 8. Expanding Catalyst Event Shockwave Ripples (Interaction Space)
     if (curProj === "space") {
       for (const rip of snap.ripples) {
@@ -1312,7 +1394,7 @@ export function FieldCanvas({
       curProj === "space"
         ? "x, y = physical & social proximity (isotropic)  ·  360° hue = private belief b"
         : curProj === "belief"
-          ? "x, y = private stance b ∈ ℝ² (read-only)  ·  dashed violet = public mask s"
+          ? "x, y = private stance b ∈ ℝ² (drag any dot to edit b!)  ·  dashed violet = public mask s"
           : "y = emergent deference tier · x = branch order (read-only · physics unchanged)";
     ctx.font = "500 10px ui-monospace, SFMono-Regular, monospace";
     ctx.fillStyle = "rgba(148, 163, 184, 0.68)";
@@ -1414,6 +1496,12 @@ export function FieldCanvas({
       const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
       if (Math.hypot(px - ax, py - ay) <= 20) {
         onSelect(a.id);
+        if (curProj === "belief" && onDragBelief) {
+          draggingBeliefIdRef.current = a.id;
+          const [wx, wy] = toWorld(px, py, vp);
+          onDragBelief(a.id, wx / BELIEF_PLANE_R, -wy / BELIEF_PLANE_R);
+          canvas.setPointerCapture(e.pointerId);
+        }
         return;
       }
     }
@@ -1437,6 +1525,12 @@ export function FieldCanvas({
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
 
+    if (draggingBeliefIdRef.current !== null && onDragBelief) {
+      const [wx, wy] = toWorld(px, py, vpRef.current);
+      onDragBelief(draggingBeliefIdRef.current, wx / BELIEF_PLANE_R, -wy / BELIEF_PLANE_R);
+      return;
+    }
+
     if (draggingBeaconRef.current) {
       const [wx, wy] = toWorld(px, py, vpRef.current);
       onMoveBeacon(clamp(wx, -0.82, 0.82), clamp(wy, -0.48, 0.48));
@@ -1458,6 +1552,10 @@ export function FieldCanvas({
   };
 
   const handlePointerUp = () => {
+    if (draggingBeliefIdRef.current !== null) {
+      draggingBeliefIdRef.current = null;
+      onDragBelief?.(null);
+    }
     if (draggingBeaconRef.current) {
       draggingBeaconRef.current = false;
       onDragBeaconState?.(false);

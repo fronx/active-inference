@@ -44,6 +44,8 @@ export interface FieldParams {
   enablePlanning: boolean;
   /** 0 = exogenous immune Predator · 1 = Predator is susceptible to the group's belief pull & can be converted! */
   predatorSusceptibility: number;
+  /** 0 = humble liberator (high σ_p², frees minds into independent POMOs) · 1 = charismatic rival leader (low σ_p², recruits followers!) */
+  predatorConfidence: number;
   /** 0 = shunned POMO minds drift peacefully · 1 = shunned dissenters radicalize into hunting Apostate Predators! */
   apostateDrive: number;
   /** Interactive canvas beacon: Counter-Reality or autonomous Hunting Predator */
@@ -121,6 +123,9 @@ export interface FieldAgent {
   hostility: number;
   /** Emergent social lifecycle stage */
   stage: "member" | "pimo" | "pomo" | "apostate";
+  /** Bayesian trust W_{i -> p} in an active epistemic Predator & whether this mind defers to it as a leader! */
+  predTrust: number;
+  followsPredator: boolean;
   /** Continuous visual state derived strictly from live kinematics (zero binary mode snaps!) */
   wingMorph: number;
   heading: number;
@@ -174,6 +179,7 @@ export interface FieldMetrics {
   isolatedCount: number;
   pimoCount: number;
   apostateCount: number;
+  predFollowersCount: number;
   aliveCount: number;
   /** Local coherence inside trusted neighborhoods (high in Flock, Millipus, Tribes & Pyramid!) */
   localCoherence: number;
@@ -299,6 +305,7 @@ export const DEFAULT_FIELD_PARAMS: FieldParams = {
   realityExposure: 0.18,
   enablePlanning: false,
   predatorSusceptibility: 0,
+  predatorConfidence: 0.45,
   apostateDrive: 0,
   beaconActive: true,
   beaconMode: "predator",
@@ -349,6 +356,9 @@ export class UnifiedFieldEngine {
   private predHostility = 1.0;
   private predConvertedLogged = false;
   private beaconDragged = false;
+  private draggedBeliefId = -1;
+  private draggedBx = 0;
+  private draggedBy = 0;
   private beaconStrength = 0;
   private beaconTargetBx = -1;
   private beaconTargetBy = 0;
@@ -393,6 +403,7 @@ export class UnifiedFieldEngine {
       isolatedCount: 0,
       pimoCount: 0,
       apostateCount: 0,
+      predFollowersCount: 0,
       aliveCount: FIELD_N,
       localCoherence: 0.85,
       globalConsensus: 0.85,
@@ -418,6 +429,38 @@ export class UnifiedFieldEngine {
       this.params.beaconX = x;
       this.params.beaconY = y;
     }
+  }
+
+  /**
+   * Direct Belief-Space manipulation: grab any mind in Belief Space and move its private belief b_i!
+   * Public speech s_i and neighbors' trust W_ji remain 100% live Active Inference — so dragging an Apex
+   * slowly brings followers along, while dragging past the BMS cliff leaves the leader stranded!
+   */
+  public setDraggedBelief(agentId: number | null, bx?: number, by?: number): void {
+    if (agentId === null || agentId < 0 || agentId >= FIELD_N) {
+      this.draggedBeliefId = -1;
+      return;
+    }
+    const a = this.agents[agentId];
+    if (!a || !a.alive) {
+      this.draggedBeliefId = -1;
+      return;
+    }
+    let nx = bx ?? a.bx;
+    let ny = by ?? a.by;
+    const mag = Math.hypot(nx, ny);
+    if (mag > 1.08) {
+      nx = (nx / mag) * 1.08;
+      ny = (ny / mag) * 1.08;
+    }
+    this.draggedBeliefId = agentId;
+    this.draggedBx = nx;
+    this.draggedBy = ny;
+    a.bx = nx;
+    a.by = ny;
+    this.priorBx[agentId] = nx;
+    this.priorBy[agentId] = ny;
+    a.maskGap = clamp(Math.hypot(a.sx - a.bx, a.sy - a.by) / 2, 0, 1);
   }
 
   public setParams(patch: Partial<FieldParams>): void {
@@ -453,6 +496,7 @@ export class UnifiedFieldEngine {
     this.predHostility = 1.0;
     this.predConvertedLogged = false;
     this.beaconDragged = false;
+    this.draggedBeliefId = -1;
     this.beaconStrength = params.beaconActive ? 1 : 0;
     this.beaconTargetBx = -1;
     this.beaconTargetBy = 0;
@@ -528,6 +572,8 @@ export class UnifiedFieldEngine {
         hitFlash: 0,
         hostility: 0,
         stage: "member",
+        predTrust: 0,
+        followsPredator: false,
         wingMorph: 0.35,
         heading,
         decomp: emptyDecomp(),
@@ -851,7 +897,9 @@ export class UnifiedFieldEngine {
     const confAmt = clamp(P.conformityCost, 0, 1);
     const expAmt = clamp(P.realityExposure, 0, 1);
     const predSusc = clamp(P.predatorSusceptibility, 0, 1);
+    const predConf = clamp(P.predatorConfidence, 0, 1);
     const aposDrive = clamp(P.apostateDrive, 0, 1);
+    const predBaseSig2 = 0.014 + (1 - predConf) * (1 - predConf) * 0.72;
 
     const beaconTarget = P.beaconActive ? 1 : 0;
     this.beaconStrength = clamp(
@@ -880,7 +928,8 @@ export class UnifiedFieldEngine {
         if (!a.alive) continue;
         const d = Math.hypot(a.x - this.predX, a.y - this.predY);
         if (d < 0.22 && Math.hypot(a.vx, a.vy) > 0.14) nearFlockCount += 1;
-        if (d < bestDist) {
+        // Hunt un-recruited minds first (don't attack your own recruits!)
+        if (!a.followsPredator && d < bestDist) {
           bestDist = d;
           bestId = i;
         }
@@ -901,15 +950,17 @@ export class UnifiedFieldEngine {
         }
       }
 
-      // Predator belief & hostility update under group Active Inference pull!
+      // Predator belief, variance & hostility update under group Active Inference pull!
       if (predSusc > 0.01 && pullW > 0.05) {
         const grpSx = pullSx / pullW;
         const grpSy = pullSy / pullW;
-        const rate = 2.6 * predSusc * clamp(pullW / 1.4, 0.25, 1.4);
+        // High predatorConfidence resists conversion unless group certainty beats predSigma2!
+        const resist = clamp(0.35 + 0.65 * (this.predSigma2 / (this.predSigma2 + 0.05)), 0.35, 1.0);
+        const rate = 2.6 * predSusc * resist * clamp(pullW / 1.4, 0.25, 1.4);
         this.predBx = clamp(this.predBx + dt * rate * (grpSx - this.predBx), -1.08, 1.08);
         this.predBy = clamp(this.predBy + dt * rate * (grpSy - this.predBy), -1.08, 1.08);
         const mismatch = Math.hypot(this.predBx - grpSx, this.predBy - grpSy);
-        const targetSig = clamp(0.14 + 0.32 * mismatch, 0.06, 0.65);
+        const targetSig = clamp(0.55 * predBaseSig2 + 0.45 * (0.14 + 0.32 * mismatch), 0.014, 0.72);
         this.predSigma2 += dt * 1.4 * (targetSig - this.predSigma2);
         const targetH = clamp(
           1 - predSusc * 1.42 * clamp(1 - mismatch / 1.45, 0, 1) - 0.16 * predSusc,
@@ -932,7 +983,8 @@ export class UnifiedFieldEngine {
           this.predConvertedLogged = false;
         }
       } else {
-        // With susceptibility = 0%, predator stays pure exogenous aggressor (hostility -> 1.0)
+        // Track Predator's configured confidence (low sigma_p^2 = charismatic rival, high = humble liberator)
+        this.predSigma2 += dt * 2.4 * (predBaseSig2 - this.predSigma2);
         this.predHostility = clamp(this.predHostility + dt * 1.8 * (1 - this.predHostility), 0, 1);
         if (this.predHostility > 0.55) this.predConvertedLogged = false;
       }
@@ -1174,6 +1226,9 @@ export class UnifiedFieldEngine {
       let aposForceBy = 0;
       let aposHit = 0;
 
+      let predInfluenceBx = 0;
+      let predInfluenceBy = 0;
+
       if (bStrength > 0.02) {
         const bx = predActive ? this.predX : P.beaconX;
         const by = predActive ? this.predY : P.beaconY;
@@ -1185,18 +1240,31 @@ export class UnifiedFieldEngine {
         if (prox > 0.02) {
           beaconHit = prox * (predActive ? this.predHostility : 1.0);
           if (predActive) {
-            // Hostility scales evasion & shock: a CONVERTED predator stops scaring the flock!
+            // Epistemic Predator influence: pulls targets in Belief Space toward b_p!
+            // Whether freed targets FOLLOW the Predator depends on Bayesian leadership qualification W_{i->p}!
+            const inflGain = (5.5 + 8.5 * predConf + 5.0 * a.predTrust) * prox * this.predHostility;
+            predInfluenceBx = -inflGain * (a.bx - this.predBx);
+            predInfluenceBy = -inflGain * (a.by - this.predBy);
+
+            // Recruited followers rally around their new leader instead of fleeing!
             const dist = Math.sqrt(distSq) + 1e-4;
             const rx = dxB / dist;
             const ry = dyB / dist;
-            const rigidFreeze = 1 - 0.76 * clamp(this.metrics.hierarchyAsymmetry * confAmt, 0, 1);
-            const gain =
-              5.2 *
-              prox *
-              this.predHostility *
-              (P.enablePlanning ? Math.max(0.45, rigidFreeze) : rigidFreeze);
-            predAvoidX = (0.76 * rx - 0.56 * ry) * gain;
-            predAvoidY = (0.76 * ry + 0.56 * rx) * gain;
+            if (a.followsPredator) {
+              const rOrbitP = 0.17;
+              const pullP = (rOrbitP - dist) * 3.2;
+              predAvoidX = rx * pullP + (this.predVx - a.vx) * 1.4;
+              predAvoidY = ry * pullP + (this.predVy - a.vy) * 1.4;
+            } else {
+              const rigidFreeze = 1 - 0.76 * clamp(this.metrics.hierarchyAsymmetry * confAmt, 0, 1);
+              const gain =
+                5.2 *
+                prox *
+                this.predHostility *
+                (P.enablePlanning ? Math.max(0.45, rigidFreeze) : rigidFreeze);
+              predAvoidX = (0.76 * rx - 0.56 * ry) * gain;
+              predAvoidY = (0.76 * ry + 0.56 * rx) * gain;
+            }
             piBeacon += 3.0 * prox * this.predHostility;
           } else {
             const curiosityScale = a.plan ? a.plan.curiosityGain : 1.0;
@@ -1277,9 +1345,15 @@ export class UnifiedFieldEngine {
 
       const piSelf = basePiSelf * (1 - 0.72 * certAmt * clamp(a.sigma2 / 0.25, 0, 1));
       const fWorldX =
-        -piAmbient * (a.bx - ambTx) - piBeacon * (a.bx - this.beaconTargetBx) + aposForceBx;
+        -piAmbient * (a.bx - ambTx) -
+        (predActive ? 0 : piBeacon * (a.bx - this.beaconTargetBx)) +
+        predInfluenceBx +
+        aposForceBx;
       const fWorldY =
-        -piAmbient * (a.by - ambTy) - piBeacon * (a.by - this.beaconTargetBy) + aposForceBy;
+        -piAmbient * (a.by - ambTy) -
+        (predActive ? 0 : piBeacon * (a.by - this.beaconTargetBy)) +
+        predInfluenceBy +
+        aposForceBy;
       const fPriorX = -piSelf * (a.bx - this.priorBx[i]);
       const fPriorY = -piSelf * (a.by - this.priorBy[i]);
 
@@ -1320,6 +1394,14 @@ export class UnifiedFieldEngine {
       if (nextMag > 1.12) {
         bxNext = (bxNext / nextMag) * 1.12;
         byNext = (byNext / nextMag) * 1.12;
+      }
+      // Direct Belief-Space editing: while the user drags a dot in Belief Space, pin its private belief b_i
+      // while letting public speech s_i and neighbors' trust W_ji respond strictly via Active Inference!
+      if (i === this.draggedBeliefId) {
+        bxNext = this.draggedBx;
+        byNext = this.draggedBy;
+        this.priorBx[i] = bxNext;
+        this.priorBy[i] = byNext;
       }
 
       const fAuthX = -piAuth * (a.sx - bxNext);
@@ -1410,6 +1492,33 @@ export class UnifiedFieldEngine {
         const nextEll = clamp(this.ell[idx] + dt * 3.0 * (targetEll - this.ell[idx]), -5.0, 5.0);
         this.ell[idx] = nextEll;
         this.W[idx] = 1 / (1 + Math.exp(-nextEll));
+      }
+
+      // Exact same Bayesian leadership qualification W_{i -> p} for an active epistemic Predator!
+      // Sharp low-sigma_p^2 Predator recruits followers; wide high-sigma_p^2 liberator frees independent POMOs!
+      const ag = this.agents[i];
+      if (predActive && this.predHostility > 0.26) {
+        const dPred = Math.hypot(ag.x - this.predX, ag.y - this.predY);
+        const dbp = (bix - this.predBx) ** 2 + (biy - this.predBy) ** 2;
+        const logPredRatio = Math.log(vI / Math.max(0.012, this.predSigma2));
+        const ellPred = clamp(
+          0.45 -
+            0.55 * selAmt -
+            0.5 * (1.8 + 14.0 * selAmt * selAmt) * dbp +
+            (1.45 + 1.15 * certAmt) * logPredRatio -
+            Math.max(0, dPred - 0.45) * 3.2,
+          -5,
+          5,
+        );
+        const targetPredW = 1 / (1 + Math.exp(-ellPred));
+        ag.predTrust = clamp(ag.predTrust + dt * 3.2 * (targetPredW - ag.predTrust), 0, 1);
+        ag.followsPredator =
+          ag.predTrust > 0.58 &&
+          Math.sqrt(dbp) < 0.72 &&
+          this.predSigma2 < vI * 0.65;
+      } else {
+        ag.predTrust = clamp(ag.predTrust - dt * 2.5 * ag.predTrust, 0, 1);
+        ag.followsPredator = false;
       }
     }
 
@@ -1832,6 +1941,7 @@ export class UnifiedFieldEngine {
     let isolatedCount = 0;
     let pimoCount = 0;
     let apostateCount = 0;
+    let predFollowersCount = 0;
     let varB = 0;
     let covXX = 0;
     let covYY = 0;
@@ -1850,6 +1960,7 @@ export class UnifiedFieldEngine {
       if (a.inTrust < 0.14 && a.outTrust < 0.22) isolatedCount += 1;
       if (a.maskGap > 0.18) pimoCount += 1;
       if (a.stage === "apostate") apostateCount += 1;
+      if (a.followsPredator) predFollowersCount += 1;
 
       if (visited[i]) continue;
       const queue = [i];
@@ -2016,6 +2127,7 @@ export class UnifiedFieldEngine {
       isolatedCount,
       pimoCount,
       apostateCount,
+      predFollowersCount,
       aliveCount,
       localCoherence,
       globalConsensus,

@@ -32,6 +32,7 @@ const SMOOTH_KEYS: Array<keyof FieldParams> = [
   "conformityCost",
   "realityExposure",
   "predatorSusceptibility",
+  "predatorConfidence",
   "apostateDrive",
   "beaconRadius",
 ];
@@ -324,6 +325,15 @@ export default function App() {
     engineRef.current?.setBeaconDragged(dragging);
   }, []);
 
+  const handleDragBelief = useCallback((agentId: number | null, bx?: number, by?: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.setDraggedBelief(agentId, bx, by);
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
   const handleSelectAgent = useCallback((id: number | null) => {
     setSelectedId(id);
     if (id !== null) {
@@ -401,6 +411,7 @@ export default function App() {
         onSelect={handleSelectAgent}
         onMoveBeacon={handleMoveBeacon}
         onDragBeaconState={handleDragBeaconState}
+        onDragBelief={handleDragBelief}
         registerDraw={registerCanvasDraw}
       />
 
@@ -483,6 +494,12 @@ export default function App() {
               </strong>
             </div>
           )}
+          {m.predFollowersCount > 0 && (
+            <div className="sr-hud-pill" title="Minds recruited as followers by a high-confidence Rival Predator">
+              <span>Recruits</span>
+              <strong className="amber">{m.predFollowersCount}</strong>
+            </div>
+          )}
           {m.apostateCount > 0 && (
             <div className="sr-hud-pill" title="Endogenous Apostates (PIMO → POMO → Counter-Predator)">
               <span>Apostates</span>
@@ -561,6 +578,7 @@ export default function App() {
         openSections={rightDock}
         onToggleSection={handleToggleDockSection}
         onSelectAgent={handleSelectAgent}
+        onDragBelief={handleDragBelief}
         onExpandToMain={setProjection}
         registerPipDraw={registerPipDraw}
       />

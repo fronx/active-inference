@@ -28,8 +28,9 @@ export function VisualKey({ open, onClose }: Props) {
         <li>
           <span className="dot hue-wheel" />
           <span>
-            <strong>Belief Space</strong> = read-only plot of private stance <strong>b</strong> ∈
-            ℝ²; dashed violet cords link private core <em>b</em> to public mask <em>s</em>.
+            <strong>Belief Space</strong> = live 2D plot of private stance <strong>b</strong> ∈ ℝ²
+            (<strong>drag any dot</strong> to pull a mind or leader into new territory!); dashed
+            violet cords link private core <em>b</em> to public mask <em>s</em>.
           </span>
         </li>
         <li>
@@ -89,10 +90,10 @@ export function VisualKey({ open, onClose }: Props) {
         <li>
           <span className="dot rose" />
           <span>
-            <strong>Predator / Apostate</strong> = Fiery red-orange falcon or node aura. With{" "}
-            <em>Susceptibility</em> &gt; 0, the group pulls a Predator’s hue into alignment and
-            converts it (mint border). With <em>Apostate Drive</em> &gt; 0, a shunned{" "}
-            <strong>PIMO → POMO</strong> turns back into an endogenous counter-predator.
+            <strong>Epistemic Predator / Apostate</strong> = pulls minds off their cult in Belief
+            Space. High <em>Confidence</em> (low σₚ²) recruits followers as a <strong>Rival Leader</strong>;
+            low <em>Confidence</em> frees independent POMOs; <em>Susceptibility</em> lets the group
+            convert it (mint); <em>Apostate Drive</em> &gt; 42% turns shunned POMOs militant.
           </span>
         </li>
         <li>

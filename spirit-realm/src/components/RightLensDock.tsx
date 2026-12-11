@@ -32,6 +32,7 @@ interface Props {
   openSections: RightDockState;
   onToggleSection: (key: keyof RightDockState) => void;
   onSelectAgent: (id: number | null) => void;
+  onDragBelief: (agentId: number | null, bx?: number, by?: number) => void;
   onExpandToMain: (proj: ViewProjection) => void;
   registerPipDraw: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
 }
@@ -155,10 +156,20 @@ function drawBeliefPip(
       ctx.lineWidth = 1.4;
       ctx.stroke();
       ctx.restore();
-    } else if (params.predatorSusceptibility > 0.02) {
+    } else {
       const px = clamp(cx + beacon.predBx * unitR, 12, w - 12);
       const py = clamp(cy - beacon.predBy * unitR, 12, h - 12);
       const [pr, pg, pb] = beliefVecRGB(beacon.predBx, beacon.predBy);
+      const isRivalLeader = metrics.predFollowersCount > 0 && !beacon.predConverted;
+      for (const ag of agents) {
+        if (!ag.alive || !ag.followsPredator) continue;
+        ctx.strokeStyle = "rgba(251, 146, 60, 0.72)";
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(hitX[ag.id], hitY[ag.id]);
+        ctx.stroke();
+      }
       ctx.save();
       ctx.translate(px, py);
       ctx.beginPath();
@@ -169,7 +180,7 @@ function drawBeliefPip(
       ctx.closePath();
       ctx.fillStyle = `rgb(${pr}, ${pg}, ${pb})`;
       ctx.fill();
-      ctx.strokeStyle = beacon.predConverted ? "#6ee7b7" : "#fb923c";
+      ctx.strokeStyle = beacon.predConverted ? "#6ee7b7" : isRivalLeader ? "#fbbf24" : "#fb923c";
       ctx.lineWidth = 1.4;
       ctx.stroke();
       ctx.restore();
@@ -450,6 +461,7 @@ export function RightLensDock({
   openSections,
   onToggleSection,
   onSelectAgent,
+  onDragBelief,
   onExpandToMain,
   registerPipDraw,
 }: Props) {
@@ -459,6 +471,7 @@ export function RightLensDock({
   const beliefHitY = useRef(new Float64Array(FIELD_N));
   const treeHitX = useRef(new Float64Array(FIELD_N));
   const treeHitY = useRef(new Float64Array(FIELD_N));
+  const draggingPipIdRef = useRef<number | null>(null);
   const frameModRef = useRef(0);
   const uiRef = useRef({
     selectedId,
@@ -519,6 +532,54 @@ export function RightLensDock({
     frameModRef.current = 1;
     drawPips(snapshot, params);
   }, [drawPips, snapshot, params, selectedId, openSections.belief, openSections.tree]);
+
+  const pipClientToBelief = (
+    e: React.PointerEvent<HTMLCanvasElement>,
+  ): [number, number] => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * PIP_W;
+    const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * BELIEF_H;
+    const cx = PIP_W * 0.5;
+    const cy = BELIEF_H * 0.5;
+    const unitR = Math.min(PIP_W, BELIEF_H) * 0.38;
+    return [(px - cx) / unitR, -(py - cy) / unitR];
+  };
+
+  const handleBeliefPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * PIP_W;
+    const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * BELIEF_H;
+    let bestId: number | null = null;
+    let bestD = 15;
+    for (let i = 0; i < FIELD_N; i++) {
+      if (beliefHitX.current[i] < 0) continue;
+      const d = Math.hypot(px - beliefHitX.current[i], py - beliefHitY.current[i]);
+      if (d < bestD) {
+        bestD = d;
+        bestId = i;
+      }
+    }
+    onSelectAgent(bestId);
+    if (bestId !== null) {
+      draggingPipIdRef.current = bestId;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const [bx, by] = pipClientToBelief(e);
+      onDragBelief(bestId, bx, by);
+    }
+  };
+
+  const handleBeliefPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (draggingPipIdRef.current === null) return;
+    const [bx, by] = pipClientToBelief(e);
+    onDragBelief(draggingPipIdRef.current, bx, by);
+  };
+
+  const handleBeliefPointerUp = () => {
+    if (draggingPipIdRef.current !== null) {
+      draggingPipIdRef.current = null;
+      onDragBelief(null);
+    }
+  };
 
   const handleCanvasClick = (
     e: React.MouseEvent<HTMLCanvasElement>,
@@ -587,8 +648,10 @@ export function RightLensDock({
 
   const roleSummary = !a.alive
     ? "Casualty (Struck by Predator)"
-    : isApex
-      ? "Self-Made Apex (Lowest σ² · Sheltered)"
+    : a.followsPredator
+      ? `Recruited by Rival Predator (Wₚ ${Math.round(a.predTrust * 100)}%)`
+      : isApex
+        ? "Self-Made Apex (Lowest σ² · Sheltered)"
       : a.stage === "apostate"
         ? `Endogenous Apostate (H ${Math.round(a.hostility * 100)}%)`
         : a.stage === "pomo"
@@ -639,15 +702,16 @@ export function RightLensDock({
           <div className="sr-pip-body">
             <canvas
               ref={beliefCanvasRef}
-              className="sr-pip-canvas"
+              className="sr-pip-canvas draggable-belief"
               style={{ width: "100%", height: BELIEF_H }}
-              onClick={(e) =>
-                handleCanvasClick(e, beliefHitX.current, beliefHitY.current, PIP_W, BELIEF_H)
-              }
+              onPointerDown={handleBeliefPointerDown}
+              onPointerMove={handleBeliefPointerMove}
+              onPointerUp={handleBeliefPointerUp}
+              onPointerCancel={handleBeliefPointerUp}
             />
             <div className="sr-pip-caption">
-              <span>x, y = private b</span>
-              <span>dashed violet = mask s</span>
+              <span>drag any dot to edit b</span>
+              <span>violet = mask s</span>
             </div>
           </div>
         )}

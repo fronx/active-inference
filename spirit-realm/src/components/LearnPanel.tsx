@@ -631,7 +631,10 @@ const STEP_GOALS: Record<string, GoalItem[]> = {
     { id: "error_leak", label: "Drop Counter-Reality (⚡) and slide World Precision" },
   ],
   tension: [
-    { id: "tension_floor", label: "Pull an outer leaf against its mentor so floor F_min > 0.15" },
+    {
+      id: "tension_floor",
+      label: "Pull an outer leaf in Belief Space (top-right PiP or ⚡) so F_min > 0.15",
+    },
   ],
   action: [
     { id: "action_probe", label: "Drag b or s inside the diagram to stretch the violet cord" },
@@ -1188,7 +1191,7 @@ export function LearnPanel({
               className="sr-action-btn primary"
               onClick={() => onTriggerEvent("edge_leak")}
             >
-              ⚡ Pull Outer Leaf Against Mentor (Lift F_min!)
+              ⚡ Pull Leaf in Belief Space (Lift F_min!)
             </button>
           </div>
         )}
@@ -1400,15 +1403,39 @@ export function LearnPanel({
         {/* STEP 09: INGREDIENT 8 — RECIPROCAL PREDATORS & ENDOGENOUS APOSTATES */}
         {lesson.id === "reciprocal" && (
           <div className="sr-essay-actions">
-            <LessonSlider
-              label="Predator Susceptibility (χ)"
-              hint="0% immune falcon · 90% group certainty pulls its hue & converts it"
-              value={params.predatorSusceptibility}
-              onChange={(v) => onChangeParams({ predatorSusceptibility: v })}
-            />
+            <div className="sr-micro-slider-pair" style={{ marginTop: 0, paddingTop: 0, borderTop: "none" }}>
+              <label className="sr-micro-slider" title="Group pull converts Predator's belief & drains hostility">
+                <span className="sr-micro-slider-head">
+                  <span>Pred. Susc. (χ)</span>
+                  <strong>{Math.round(params.predatorSusceptibility * 100)}%</strong>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={params.predatorSusceptibility}
+                  onChange={(e) => onChangeParams({ predatorSusceptibility: parseFloat(e.target.value) })}
+                />
+              </label>
+              <label className="sr-micro-slider" title="Low = humble liberator (frees POMOs) · High = rival cult leader (recruits followers)">
+                <span className="sr-micro-slider-head">
+                  <span>Pred. Conf.</span>
+                  <strong>{Math.round(params.predatorConfidence * 100)}%</strong>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={params.predatorConfidence}
+                  onChange={(e) => onChangeParams({ predatorConfidence: parseFloat(e.target.value) })}
+                />
+              </label>
+            </div>
             <LessonSlider
               label="Apostate Drive (ρ)"
-              hint="Shunned PIMO → POMO radicalizes & swoops back into the canopy"
+              hint=">42% turns a shunned PIMO → POMO into a counter-predator"
               value={params.apostateDrive}
               onChange={(v) => onChangeParams({ apostateDrive: v })}
             />
@@ -1423,12 +1450,31 @@ export function LearnPanel({
                     conformityCost: 0.84,
                     realityExposure: 0.76,
                     predatorSusceptibility: 0.90,
+                    predatorConfidence: 0.35,
                     apostateDrive: 0,
                   });
                   onTriggerEvent("predator_raid");
                 }}
               >
-                1. Convert Aggressor
+                1. Convert
+              </button>
+              <button
+                type="button"
+                className="sr-action-btn primary"
+                onClick={() => {
+                  onChangeParams({
+                    certaintyFeedback: 0.90,
+                    bmsSelectivity: 0.74,
+                    conformityCost: 0.56,
+                    realityExposure: 0.76,
+                    predatorSusceptibility: 0,
+                    predatorConfidence: 0.96,
+                    apostateDrive: 0,
+                  });
+                  onTriggerEvent("predator_raid");
+                }}
+              >
+                2. Rival Leader
               </button>
               <button
                 type="button"
@@ -1440,12 +1486,13 @@ export function LearnPanel({
                     conformityCost: 0.56,
                     realityExposure: 0.76,
                     predatorSusceptibility: 0,
+                    predatorConfidence: 0.45,
                     apostateDrive: 0.92,
                   });
                   onTriggerEvent("edge_leak");
                 }}
               >
-                2. Birth Apostate
+                3. Apostate
               </button>
             </div>
           </div>

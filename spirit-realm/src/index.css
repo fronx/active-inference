@@ -308,10 +308,10 @@ body,
   color: #e0f2fe;
 }
 
-/* Compact Canvas Zoom & Pan Reset Pill */
+/* Compact Canvas Zoom & Pan Reset Pill (top-left of open canvas, clear of bottom caption!) */
 .sr-zoom-pill {
   position: absolute;
-  bottom: 76px;
+  top: 76px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -1073,6 +1073,15 @@ body,
   border-top: 1px solid rgba(148, 163, 184, 0.12);
 }
 
+.sr-micro-slider-trio {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
 .sr-micro-slider {
   display: flex;
   flex-direction: column;
@@ -1664,6 +1673,15 @@ body,
   border-radius: 7px;
   border: 1px solid rgba(148, 163, 184, 0.14);
   cursor: pointer;
+}
+
+.sr-pip-canvas.draggable-belief {
+  cursor: grab;
+  touch-action: none;
+}
+
+.sr-pip-canvas.draggable-belief:active {
+  cursor: grabbing;
 }
 
 .sr-pip-caption {

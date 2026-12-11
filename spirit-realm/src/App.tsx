@@ -21,7 +21,7 @@ import {
   EmergentLabSidebar,
   type EmergentTransitionRequest,
 } from "./components/EmergentLabPanel";
-import { SeamsEssayPanel } from "./components/SeamsEssayPanel";
+import { LearnAifPanel } from "./components/LearnAifPanel";
 import { TourSidebar } from "./components/TourSidebar";
 import type { MorphPreset } from "./components/PhaseCompass";
 import { NodeInspector } from "./components/NodeInspector";
@@ -652,6 +652,7 @@ export default function App() {
           params={emergentParams}
           selectedId={emergentSelectedId}
           hasRightPanel={emergentSelectedId !== null || keyOpen}
+          hasWideLeftPanel={mode === "seams"}
           onSelect={setEmergentSelectedId}
           onMoveBeacon={handleMoveEmergentBeacon}
           onDragBeaconState={handleDragEmergentBeacon}
@@ -704,9 +705,9 @@ export default function App() {
               type="button"
               className={mode === "seams" ? "active" : ""}
               onClick={() => setMode("seams")}
-              title="Interactive Field Essay: where pure Active Inference ends and minimal modeling seams begin"
+              title="Interactive Introduction to Active Inference: start with applications, then add one mathematical ingredient at a time"
             >
-              The Seams
+              Learn AIF
             </button>
           </nav>
         </div>
@@ -823,10 +824,13 @@ export default function App() {
 
       {/* Left floating panel */}
       {mode === "seams" ? (
-        <SeamsEssayPanel
+        <LearnAifPanel
           params={emergentParams}
           snapshot={emergentSnap}
+          W={em.W}
+          selectedId={emergentSelectedId}
           activeMorphLabel={emergentMorphLabel}
+          onSelectAgent={setEmergentSelectedId}
           onTransitionTo={handleTransitionEmergent}
           onChangeParams={handleChangeEmergentParams}
           onTriggerEvent={handleTriggerEmergentEvent}

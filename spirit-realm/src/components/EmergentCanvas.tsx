@@ -9,6 +9,7 @@ interface Props {
   params: EmergentParams;
   selectedId: number | null;
   hasRightPanel: boolean;
+  hasWideLeftPanel?: boolean;
   onSelect: (id: number | null) => void;
   onMoveBeacon: (x: number, y: number) => void;
   onDragBeaconState?: (dragging: boolean) => void;
@@ -126,8 +127,13 @@ function drawMorphingAgentShape(
   ctx.restore();
 }
 
-function getViewport(w: number, h: number, hasRightPanel: boolean): Viewport {
-  const padLeft = w > 960 ? 344 : 24;
+function getViewport(
+  w: number,
+  h: number,
+  hasRightPanel: boolean,
+  hasWideLeftPanel: boolean,
+): Viewport {
+  const padLeft = w > 960 ? (hasWideLeftPanel ? 372 : 344) : 24;
   const padRight = hasRightPanel && w > 1060 ? 314 : 36;
   const padTop = 94;
   const padBottom = 94;
@@ -160,6 +166,7 @@ export function EmergentCanvas({
   params,
   selectedId,
   hasRightPanel,
+  hasWideLeftPanel = false,
   onSelect,
   onMoveBeacon,
   onDragBeaconState,
@@ -180,10 +187,10 @@ export function EmergentCanvas({
   });
   const sizeRef = useRef<{ w: number; h: number }>({ w: 1200, h: 760 });
   const latestSnapRef = useRef<EmergentSnapshot>(snapshot);
-  const uiRef = useRef({ selectedId, hasRightPanel });
+  const uiRef = useRef({ selectedId, hasRightPanel, hasWideLeftPanel });
   const bgCacheRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
 
-  uiRef.current = { selectedId, hasRightPanel };
+  uiRef.current = { selectedId, hasRightPanel, hasWideLeftPanel };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -207,7 +214,7 @@ export function EmergentCanvas({
     if (!ctx) return;
 
     latestSnapRef.current = snap;
-    const { selectedId: selId, hasRightPanel: hasRight } = uiRef.current;
+    const { selectedId: selId, hasRightPanel: hasRight, hasWideLeftPanel: wideLeft } = uiRef.current;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cw = sizeRef.current.w;
     const ch = sizeRef.current.h;
@@ -218,11 +225,11 @@ export function EmergentCanvas({
       canvas.height = targetH;
     }
 
-    const vp = getViewport(cw, ch, hasRight);
+    const vp = getViewport(cw, ch, hasRight, wideLeft);
     vpRef.current = vp;
 
     // 1. Cached Obsidian Backdrop + Subtle Spatial Grid
-    const bgKey = `${cw}x${ch}@${dpr}:${hasRight ? 1 : 0}`;
+    const bgKey = `${cw}x${ch}@${dpr}:${hasRight ? 1 : 0}:${wideLeft ? 1 : 0}`;
     if (!bgCacheRef.current || bgCacheRef.current.key !== bgKey) {
       const off = bgCacheRef.current?.canvas ?? document.createElement("canvas");
       off.width = targetW;
@@ -644,7 +651,7 @@ export function EmergentCanvas({
 
   useEffect(() => {
     drawFrame(snapshot, params);
-  }, [drawFrame, snapshot, params, selectedId, hasRightPanel]);
+  }, [drawFrame, snapshot, params, selectedId, hasRightPanel, hasWideLeftPanel]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;

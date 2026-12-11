@@ -165,6 +165,8 @@ export interface FieldClusterHull {
   meanBx: number;
   meanBy: number;
   size: number;
+  /** Emergent Markov-blanket enclosure in [0, 1]: high only for a persistent, stratified cult with a sheltered core and high exit/conformity barrier */
+  enclosure: number;
 }
 
 export interface FieldRipple {
@@ -3169,10 +3171,46 @@ export class UnifiedFieldEngine {
         mbx /= members.length;
         mby /= members.length;
         let maxR = 0.09;
+        let minExp = 1;
+        let maxExp = 0;
+        let minSig2 = 1;
+        let clusterMaxTier = 0;
+        let confSum = 0;
+        let selSum = 0;
         for (const id of members) {
-          const d = Math.hypot(this.agents[id].x - cx, this.agents[id].y - cy);
+          const ag = this.agents[id];
+          const d = Math.hypot(ag.x - cx, ag.y - cy);
           if (d > maxR) maxR = d;
+          if (ag.exposure < minExp) minExp = ag.exposure;
+          if (ag.exposure > maxExp) maxExp = ag.exposure;
+          if (ag.sigma2 < minSig2) minSig2 = ag.sigma2;
+          if (ag.tierDepth > clusterMaxTier) clusterMaxTier = ag.tierDepth;
+          confSum += ag.conformityCost !== null ? clamp(ag.conformityCost, 0, 1) : this.params.conformityCost;
+          selSum += ag.bmsSelectivity !== null ? clamp(ag.bmsSelectivity, 0, 1) : this.params.bmsSelectivity;
         }
+        const meanConf = confSum / members.length;
+        const meanSel = selSum / members.length;
+        // True closed Markov-blanket boundary emerges ONLY when a sizable cluster has:
+        // 1) a real sheltered interior vs exposed outer shell (minExp low, maxExp - minExp large),
+        // 2) multi-tier hierarchy with an entrenched low-sigma^2 core, and
+        // 3) a real conformity / intolerance exit barrier that makes dissent costly!
+        const sizeFactor = clamp((members.length - 7) / 5, 0, 1);
+        const shelteredCore = clamp((0.36 - minExp) / 0.22, 0, 1);
+        const expGradient = clamp((maxExp - minExp - 0.28) / 0.38, 0, 1);
+        const coreLock = clamp((0.18 - minSig2) / 0.12, 0, 1);
+        const tierFactor = clamp(clusterMaxTier, 0, 1);
+        const exitBarrier =
+          clamp((meanConf - 0.34) / 0.40, 0, 1) * clamp(0.55 + 0.45 * meanSel, 0, 1);
+        const enclosure = clamp(
+          sizeFactor *
+            shelteredCore *
+            expGradient *
+            (0.30 + 0.70 * coreLock) *
+            tierFactor *
+            exitBarrier,
+          0,
+          1,
+        );
         hulls.push({
           id: nextCluster,
           x: cx,
@@ -3181,6 +3219,7 @@ export class UnifiedFieldEngine {
           meanBx: mbx,
           meanBy: mby,
           size: members.length,
+          enclosure,
         });
       }
       nextCluster += 1;

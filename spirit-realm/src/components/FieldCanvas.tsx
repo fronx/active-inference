@@ -412,6 +412,17 @@ export function FieldCanvas({
     hasWideLeftPanel,
   });
   const bgCacheRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
+  const membranesRef = useRef<{
+    lastT: number;
+    items: Array<{
+      x: number;
+      y: number;
+      r: number;
+      bx: number;
+      by: number;
+      opacity: number;
+    }>;
+  }>({ lastT: 0, items: [] });
   const dispRef = useRef<{
     x: Float64Array;
     y: Float64Array;
@@ -772,47 +783,112 @@ export function FieldCanvas({
       ctx.restore();
     }
 
-    // 1B. Translucent Bioluminescent Collective Membranes & Multi-Hue Cluster Hulls (Interaction Space!)
-    //     When Intolerance, Conformity, or Hierarchy rises, the collective's live Markov-blanket membrane condenses!
-    if (curProj === "space") {
-      const membraneStrength = clamp(
-        hierPresence * 0.78 +
-          curParams.bmsSelectivity * 0.42 +
-          curParams.conformityCost * 0.36 -
-          0.26,
-        0,
-        1,
-      );
-      if (membraneStrength > 0.04) {
+    // 1B. Slowly Condensing Bioluminescent Cult Membranes (Interaction Space!)
+    //     Only genuine closed cults — sizable, stratified (sheltered interior vs outer shell), with high exit/conformity
+    //     cost that persists over several seconds — condense a soft translucent Markov-blanket membrane.
+    //     Short-lived or loose early clusters stay purely in the soft ambient soup with zero hard rings!
+    {
+      const memState = membranesRef.current;
+      const rawDt = snap.t - memState.lastT;
+      if (rawDt < -0.05 || rawDt > 4.0) {
+        memState.items = [];
+      }
+      const mDt = clamp(rawDt, 0, 0.12);
+      memState.lastT = snap.t;
+
+      const matched = new Uint8Array(memState.items.length);
+      if (curProj === "space") {
         for (const cl of clusters) {
-          if (cl.size < 4) continue;
-          const [hx, hy] = toScreen(cl.x, cl.y, vp);
-          const hr = Math.min(0.40, Math.max(0.14, cl.radius * 1.08)) * vp.scale;
-          const [r, g, b] = beliefVecRGB(cl.meanBx, cl.meanBy);
-          const mAlpha = membraneStrength * clamp((cl.size - 3) / 6, 0.35, 1);
+          if (cl.enclosure < 0.08) continue;
+          const targetR = Math.min(0.40, Math.max(0.15, cl.radius * 1.08));
+          let bestIdx = -1;
+          let bestD = 0.28;
+          for (let k = 0; k < memState.items.length; k++) {
+            if (matched[k]) continue;
+            const m = memState.items[k];
+            const d = Math.hypot(m.x - cl.x, m.y - cl.y);
+            if (d < bestD) {
+              bestD = d;
+              bestIdx = k;
+            }
+          }
+          if (bestIdx >= 0) {
+            matched[bestIdx] = 1;
+            const m = memState.items[bestIdx];
+            const posLerp = Math.min(1, mDt * 4.2);
+            m.x += (cl.x - m.x) * posLerp;
+            m.y += (cl.y - m.y) * posLerp;
+            m.r += (targetR - m.r) * posLerp;
+            m.bx += (cl.meanBx - m.bx) * posLerp;
+            m.by += (cl.meanBy - m.by) * posLerp;
+            // Slow organic condensation (~3s to crystallize) vs smoother dissolution when cult opens/shatters!
+            const rate = cl.enclosure > m.opacity ? mDt * 0.28 : mDt * 0.85;
+            m.opacity = clamp(m.opacity + (cl.enclosure - m.opacity) * Math.min(1, rate * 2.2), 0, 1);
+          } else if (mDt > 0) {
+            // Newly enclosed cult starts completely transparent and condenses gradually over seconds
+            memState.items.push({
+              x: cl.x,
+              y: cl.y,
+              r: targetR,
+              bx: cl.meanBx,
+              by: cl.meanBy,
+              opacity: Math.min(cl.enclosure, mDt * 0.22),
+            });
+          }
+        }
+      }
+
+      // Gently dissolve unmatched membranes and prune invisible ones
+      for (let k = memState.items.length - 1; k >= 0; k--) {
+        if (k < matched.length && matched[k]) continue;
+        if (k >= matched.length) continue; // newly appended this frame
+        memState.items[k].opacity -= mDt * 0.72;
+        if (memState.items[k].opacity <= 0.015) {
+          memState.items.splice(k, 1);
+        }
+      }
+
+      if (curProj === "space") {
+        for (const m of memState.items) {
+          // Smooth S-curve reveal so very early/weak traces stay whisper-subtle rather than popping in
+          const vis = clamp((m.opacity - 0.06) / 0.94, 0, 1);
+          if (vis <= 0.01) continue;
+          const softA = vis * vis * (3 - 2 * vis);
+          const [hx, hy] = toScreen(m.x, m.y, vp);
+          const hr = m.r * vp.scale;
+          const [r, g, b] = beliefVecRGB(m.bx, m.by);
+          // Blend cult hue with cool pale mist so the boundary feels submerged in fluid, never harsh neon white
+          const mr = Math.round(r * 0.52 + 196 * 0.48);
+          const mg = Math.round(g * 0.52 + 216 * 0.48);
+          const mb = Math.round(b * 0.52 + 252 * 0.48);
+
           ctx.save();
-          // Soft translucent interior fluid-lens veil
-          const mGrad = ctx.createRadialGradient(hx, hy, hr * 0.12, hx, hy, hr);
-          mGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(0.045 * mAlpha).toFixed(3)})`);
-          mGrad.addColorStop(0.76, `rgba(99, 102, 241, ${(0.065 * mAlpha).toFixed(3)})`);
-          mGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${(0.12 * mAlpha).toFixed(3)})`);
+          // 1) Whisper-soft interior fluid lens veil
+          const mGrad = ctx.createRadialGradient(hx, hy, hr * 0.14, hx, hy, hr);
+          mGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(0.028 * softA).toFixed(3)})`);
+          mGrad.addColorStop(0.74, `rgba(${mr}, ${mg}, ${mb}, ${(0.042 * softA).toFixed(3)})`);
+          mGrad.addColorStop(1, `rgba(${mr}, ${mg}, ${mb}, ${(0.088 * softA).toFixed(3)})`);
           ctx.fillStyle = mGrad;
           ctx.beginPath();
           ctx.arc(hx, hy, hr, 0, Math.PI * 2);
           ctx.fill();
 
-          // Double-pass optical halation membrane rim (wide soft glow + crisp luminous filament!)
-          ctx.strokeStyle = `rgba(199, 226, 255, ${(0.12 * mAlpha).toFixed(3)})`;
-          ctx.lineWidth = 7.5;
+          // 2) Wide diffused translucent membrane mist (melts gently into the surrounding soup)
+          ctx.strokeStyle = `rgba(${mr}, ${mg}, ${mb}, ${(0.095 * softA).toFixed(3)})`;
+          ctx.lineWidth = 11;
           ctx.beginPath();
           ctx.arc(hx, hy, hr, 0, Math.PI * 2);
           ctx.stroke();
 
-          ctx.strokeStyle = `rgba(226, 240, 255, ${(0.44 * mAlpha).toFixed(3)})`;
-          ctx.lineWidth = 1.45;
-          ctx.beginPath();
-          ctx.arc(hx, hy, hr, 0, Math.PI * 2);
-          ctx.stroke();
+          // 3) Delicate gossamer boundary rim that ONLY softly firms up once a cult has deeply hardened
+          const rimA = Math.pow(softA, 1.45) * 0.28;
+          if (rimA > 0.015) {
+            ctx.strokeStyle = `rgba(${mr}, ${mg}, ${mb}, ${rimA.toFixed(3)})`;
+            ctx.lineWidth = 1.15;
+            ctx.beginPath();
+            ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+            ctx.stroke();
+          }
           ctx.restore();
         }
       }
@@ -820,10 +896,10 @@ export function FieldCanvas({
 
     if (curProj === "space" && hullPresence > 0.02 && clusters.length >= 2) {
       for (const cl of clusters) {
-        if (cl.size < 3) continue;
+        if (cl.size < 4) continue;
         const mag = Math.hypot(cl.meanBx, cl.meanBy);
         const clFade =
-          hullPresence * clamp((cl.size - 2) / 3, 0, 1) * clamp((mag + 0.08) / 0.32, 0.25, 1);
+          hullPresence * clamp((cl.size - 3) / 4, 0, 1) * clamp((mag + 0.08) / 0.32, 0.25, 1);
         if (clFade < 0.02) continue;
         const [hx, hy] = toScreen(cl.x, cl.y, vp);
         const hr = Math.min(0.34, cl.radius) * vp.scale;
@@ -831,7 +907,7 @@ export function FieldCanvas({
 
         ctx.save();
         const grad = ctx.createRadialGradient(hx, hy, 8, hx, hy, hr);
-        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.15 * clFade})`);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.12 * clFade})`);
         grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
         ctx.fillStyle = grad;
         ctx.beginPath();
@@ -839,8 +915,8 @@ export function FieldCanvas({
         ctx.fill();
 
         ctx.setLineDash([5, 5]);
-        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${0.46 * clFade})`;
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${0.30 * clFade})`;
+        ctx.lineWidth = 1.05;
         ctx.beginPath();
         ctx.arc(hx, hy, hr * 0.92, 0, Math.PI * 2);
         ctx.stroke();
@@ -1961,8 +2037,8 @@ export function FieldCanvas({
         ? "CONVERTED · JOINED"
         : isPredLeader
           ? hasInternalLeader
-            ? `RIVAL LEADER · ${metrics.predFollowersCount} RECRUITS`
-            : `EXTERNAL LEADER · ${metrics.predFollowersCount} FOLLOWERS`
+            ? `RIVAL LEADER · ${metrics.predFollowersCount} ${metrics.predFollowersCount === 1 ? "RECRUIT" : "RECRUITS"}`
+            : `EXTERNAL LEADER · ${metrics.predFollowersCount} ${metrics.predFollowersCount === 1 ? "FOLLOWER" : "FOLLOWERS"}`
           : curParams.predatorConfidence < 0.25
             ? `LIBERATOR (σ² ${beacon.predSigma2.toFixed(2)}) · DRAG`
             : suscOn && h < 0.96

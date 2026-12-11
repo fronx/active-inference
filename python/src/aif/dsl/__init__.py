@@ -1,0 +1,83 @@
+"""Declarative Active Inference DSL for continuous single- and multi-agent systems."""
+
+from aif.dsl.agency import (
+    AgencyPhysicsParams,
+    AgencySpec,
+    OverlappingAgencySystem,
+)
+from aif.dsl.signals import (
+    BinarySignal,
+    ConstantSignal,
+    CustomSignal,
+    GaussianPulses,
+    SigmoidStep,
+    Signal,
+    as_signal,
+)
+from aif.dsl.space import (
+    EmbeddingSubspace,
+    EuclideanSpace,
+    InnerProductSpace,
+)
+from aif.dsl.system import (
+    ActionSpec,
+    BeliefSpec,
+    ChannelSpec,
+    ContinuousSystem,
+    EvalContext,
+    Intervention,
+    Regime,
+    StateSpec,
+)
+from aif.dsl.topology import (
+    LogPrec,
+    Population,
+    RoleSpec,
+    by_role,
+    inv_sigmoid,
+    inv_softplus,
+    leave_one_out_mean,
+    sigmoid,
+    softplus,
+    spatial_field,
+    weighted_mean,
+    weighted_rms_spread,
+    xp_for,
+)
+
+__all__ = [
+    "ActionSpec",
+    "AgencyPhysicsParams",
+    "AgencySpec",
+    "BeliefSpec",
+    "BinarySignal",
+    "ChannelSpec",
+    "ConstantSignal",
+    "ContinuousSystem",
+    "CustomSignal",
+    "EmbeddingSubspace",
+    "EuclideanSpace",
+    "EvalContext",
+    "GaussianPulses",
+    "InnerProductSpace",
+    "Intervention",
+    "LogPrec",
+    "OverlappingAgencySystem",
+    "Population",
+    "Regime",
+    "RoleSpec",
+    "SigmoidStep",
+    "Signal",
+    "StateSpec",
+    "as_signal",
+    "by_role",
+    "inv_sigmoid",
+    "inv_softplus",
+    "leave_one_out_mean",
+    "sigmoid",
+    "softplus",
+    "spatial_field",
+    "weighted_mean",
+    "weighted_rms_spread",
+    "xp_for",
+]

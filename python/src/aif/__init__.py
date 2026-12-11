@@ -1,0 +1,86 @@
+"""Active inference mathematical toolkit (continuous ADEM + discrete MDP_VB_X) and unified adapters."""
+
+from aif.adapters import ContinuousAdapter, ContinuousModel, DiscreteAdapter, DiscreteModel
+from aif.core import (
+    ActiveInferenceAdapter,
+    FieldSpec,
+    FreeEnergyTrace,
+    MultiTrialResult,
+    SimulationResult,
+    StateLayout,
+    solve,
+)
+from aif.dsl import (
+    AgencySpec,
+    ContinuousSystem,
+    GaussianPulses,
+    Intervention,
+    LogPrec,
+    OverlappingAgencySystem,
+    Population,
+    Regime,
+    SigmoidStep,
+    by_role,
+)
+from aif.solvers import (
+    ADEMOptions,
+    ADEMProblem,
+    ADEMResult,
+    MDPOptions,
+    MDPProblem,
+    MDPResult,
+    ModelLevel,
+    ProcessLevel,
+    solve_adem,
+    solve_mdp_vb_x,
+)
+from aif.workbench import (
+    DiagnosticReport,
+    HysteresisResult,
+    SweepResult,
+    diagnose,
+    hysteresis_sweep,
+    sweep_1d,
+)
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "ADEMOptions",
+    "ADEMProblem",
+    "ADEMResult",
+    "ActiveInferenceAdapter",
+    "AgencySpec",
+    "ContinuousAdapter",
+    "ContinuousModel",
+    "ContinuousSystem",
+    "DiagnosticReport",
+    "DiscreteAdapter",
+    "DiscreteModel",
+    "FieldSpec",
+    "FreeEnergyTrace",
+    "GaussianPulses",
+    "HysteresisResult",
+    "Intervention",
+    "LogPrec",
+    "MDPOptions",
+    "MDPProblem",
+    "MDPResult",
+    "ModelLevel",
+    "MultiTrialResult",
+    "OverlappingAgencySystem",
+    "Population",
+    "ProcessLevel",
+    "Regime",
+    "SigmoidStep",
+    "SimulationResult",
+    "StateLayout",
+    "SweepResult",
+    "by_role",
+    "diagnose",
+    "hysteresis_sweep",
+    "solve",
+    "solve_adem",
+    "solve_mdp_vb_x",
+    "sweep_1d",
+]

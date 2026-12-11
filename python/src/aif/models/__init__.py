@@ -1,0 +1,75 @@
+"""Reference active inference models built on the continuous and discrete adapters."""
+
+from aif.models.agency import (
+    AGENCY_PRESETS,
+    AgencyPlaygroundParams,
+    AgencyPresetName,
+    agency_preset,
+    build_agency_system,
+    classify_agency_regime,
+    compute_hierarchy_phase_map,
+    solve_agency_playground,
+)
+from aif.models.cult import (
+    CultParams,
+    CultRegime,
+    CultRegimeSpec,
+    EdgeRole,
+    build_cult_model,
+    cult_exogenous_streams,
+    cult_regime_spec,
+    cult_system,
+    extract_cult_traces,
+)
+from aif.models.morphogenesis import (
+    MorphogenesisParams,
+    build_morphogenesis_model,
+    morphogenesis_sense,
+    target_morphology,
+)
+from aif.models.psychology import (
+    PsychologyParams,
+    PsychologyRegime,
+    PsychologyRegimeSpec,
+    build_psychology_model,
+    build_psychology_therapy_model,
+    extract_psychology_traces,
+    initial_body_state,
+    psychology_opportunity_stream,
+    psychology_regime_spec,
+)
+from aif.models.tmaze import build_tmaze_model
+
+__all__ = [
+    "AGENCY_PRESETS",
+    "AgencyPlaygroundParams",
+    "AgencyPresetName",
+    "CultParams",
+    "CultRegime",
+    "CultRegimeSpec",
+    "EdgeRole",
+    "MorphogenesisParams",
+    "PsychologyParams",
+    "PsychologyRegime",
+    "PsychologyRegimeSpec",
+    "agency_preset",
+    "build_agency_system",
+    "build_cult_model",
+    "build_morphogenesis_model",
+    "build_psychology_model",
+    "build_psychology_therapy_model",
+    "build_tmaze_model",
+    "classify_agency_regime",
+    "compute_hierarchy_phase_map",
+    "cult_exogenous_streams",
+    "cult_regime_spec",
+    "cult_system",
+    "extract_cult_traces",
+    "extract_psychology_traces",
+    "initial_body_state",
+    "morphogenesis_sense",
+    "psychology_opportunity_stream",
+    "psychology_regime_spec",
+    "solve_agency_playground",
+    "target_morphology",
+]

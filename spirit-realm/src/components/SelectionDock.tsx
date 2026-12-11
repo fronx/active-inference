@@ -91,9 +91,9 @@ function DockSlider({
   const isCustom = summary.state !== "global";
   const badge =
     summary.state === "global"
-      ? `Global ${Math.round(globalVal * 100)}%`
+      ? `${Math.round(globalVal * 100)}%`
       : summary.state === "mixed"
-        ? `Mixed ~${Math.round(summary.value * 100)}%`
+        ? `~${Math.round(summary.value * 100)}%`
         : `${Math.round(summary.value * 100)}%`;
 
   return (
@@ -101,13 +101,23 @@ function DockSlider({
       <div className="sr-sel-slider-head">
         <span className="sr-sel-slider-label">{label}</span>
         <span className="sr-ctx-slider-right">
-          <strong>{badge}</strong>
+          <strong
+            title={
+              summary.state === "global"
+                ? "Following the group setting"
+                : summary.state === "mixed"
+                  ? "The selected agents have different settings"
+                  : "This agent's own setting"
+            }
+          >
+            {badge}
+          </strong>
           {isCustom && (
             <button
               type="button"
               className="sr-alpha-reset"
               onClick={onReset}
-              title={`Reset ${label} to global (${Math.round(globalVal * 100)}%)`}
+              title={`Back to the group setting (${Math.round(globalVal * 100)}%)`}
             >
               ↺
             </button>
@@ -175,6 +185,22 @@ function EntitySlider({
   );
 }
 
+/** Plain word for how sure an agent is, from its belief variance σ² */
+function certaintyWord(sigma2: number): string {
+  if (sigma2 < 0.12) return "Certain";
+  if (sigma2 < 0.4) return "Fairly sure";
+  return "Unsure";
+}
+
+/** Plain role: leader, tier in the hierarchy, or its masking/outcast stage */
+function roleWord(a: FieldAgent, isLeader: boolean): string {
+  if (isLeader) return "Leader";
+  if (a.stage === "pimo") return "Masking";
+  if (a.stage === "pomo") return "Outcast";
+  if (a.stage === "apostate") return "Hostile outcast";
+  return a.tierDepth > 0 ? `Follower · tier ${a.tierDepth}` : "Member";
+}
+
 function vecAngleDeg(bx: number, by: number): number {
   const deg = (Math.atan2(by, bx) * 180) / Math.PI;
   return Math.round(((deg % 360) + 360) % 360);
@@ -215,13 +241,14 @@ export function SelectionDock({
     ) {
       const b = snapshot.beacon;
       const m = snapshot.metrics;
+      const followers = `${m.predFollowersCount} follower${m.predFollowersCount === 1 ? "" : "s"}`;
       const statusText = b.predConverted
-        ? "CONVERTED"
+        ? "Won over by the group"
         : m.predFollowersCount > 0
           ? m.apexId >= 0 && m.hierarchyAsymmetry > 0.22
-            ? `RIVAL · ${m.predFollowersCount}`
-            : `LEADER · ${m.predFollowersCount}`
-          : "HUNTING";
+            ? `Rival leader · ${followers}`
+            : `Leading · ${followers}`
+          : "Hunting";
       return (
         <section
           className="sr-sel-dock"
@@ -241,46 +268,14 @@ export function SelectionDock({
                   }}
                 />
                 <strong>Predator</strong>
-                <span className="sr-sel-tier">{statusText}</span>
               </span>
-              <span className="sr-sel-meta">
-                <span>
-                  σₚ² <strong>{b.predSigma2.toFixed(2)}</strong>
-                </span>
-                <span>
-                  Hostility <strong>{Math.round(b.predHostility * 100)}%</strong>
-                </span>
+              <span className="sr-sel-state">
+                {statusText} · {certaintyWord(b.predSigma2).toLowerCase()} · hostility{" "}
+                {Math.round(b.predHostility * 100)}%
               </span>
             </div>
 
             <div className="sr-sel-top-right">
-              <button
-                type="button"
-                className="sr-sel-act"
-                onClick={() => onTriggerEvent("predator_raid")}
-                title="Re-launch Predator raid across the collective"
-              >
-                ⚡ Raid
-              </button>
-              <button
-                type="button"
-                className="sr-sel-act"
-                onClick={() => onSetPredatorBelief(-b.predBx, -b.predBy)}
-                title="Flip Predator's belief direction bₚ → −bₚ"
-              >
-                ⇄ Flip bₚ
-              </button>
-              <button
-                type="button"
-                className="sr-sel-act danger"
-                onClick={() => {
-                  onChangeParams({ beaconActive: false });
-                  onClearSelection();
-                }}
-                title="Remove Predator from the map"
-              >
-                ✕ Remove
-              </button>
               <button
                 type="button"
                 className="sr-close-btn"
@@ -295,10 +290,10 @@ export function SelectionDock({
 
           <div className="sr-sel-sliders">
             <EntitySlider
-              label="Susceptibility (χ)"
+              label="Susceptibility"
               valueLabel={`${Math.round(params.predatorSusceptibility * 100)}%`}
-              leftHint="0% Immune"
-              rightHint="100% Convertible"
+              leftHint="Immune"
+              rightHint="Easily converted"
               min={0}
               max={1}
               step={0.02}
@@ -306,10 +301,10 @@ export function SelectionDock({
               onChange={(v) => onChangeParams({ predatorSusceptibility: v })}
             />
             <EntitySlider
-              label="Confidence (1/σₚ²)"
+              label="Confidence"
               valueLabel={`${Math.round(params.predatorConfidence * 100)}%`}
-              leftHint="0% Liberator"
-              rightHint="100% Recruiter"
+              leftHint="Shakes people loose"
+              rightHint="Recruits followers"
               min={0}
               max={1}
               step={0.02}
@@ -317,7 +312,7 @@ export function SelectionDock({
               onChange={(v) => onChangeParams({ predatorConfidence: v })}
             />
             <EntitySlider
-              label="Reach (Radius)"
+              label="Reach"
               valueLabel={params.beaconRadius.toFixed(2)}
               leftHint="Tight"
               rightHint="Wide"
@@ -327,6 +322,37 @@ export function SelectionDock({
               value={params.beaconRadius}
               onChange={(v) => onChangeParams({ beaconRadius: v })}
             />
+          </div>
+          <div className="sr-sel-actions">
+            <div className="sr-sel-actions-main">
+              <button
+                type="button"
+                className="sr-sel-act"
+                onClick={() => onTriggerEvent("predator_raid")}
+                title="Send the predator after the group again"
+              >
+                Raid again
+              </button>
+              <button
+                type="button"
+                className="sr-sel-act"
+                onClick={() => onSetPredatorBelief(-b.predBx, -b.predBy)}
+                title="Turn the predator's view to the opposite"
+              >
+                Flip view
+              </button>
+              <button
+                type="button"
+                className="sr-sel-act danger"
+                onClick={() => {
+                  onChangeParams({ beaconActive: false });
+                  onClearSelection();
+                }}
+                title="Remove Predator from the map"
+              >
+                Remove
+              </button>
+            </div>
           </div>
         </section>
       );
@@ -358,39 +384,12 @@ export function SelectionDock({
                     borderColor: "#f8fafc",
                   }}
                 />
-                <strong>Counter-Reality</strong>
-                <span className="sr-sel-tier">BEACON y</span>
+                <strong>Reality source</strong>
               </span>
-              <span className="sr-sel-meta">
-                <span>
-                  Hue <strong>{deg}°</strong>
-                </span>
-                <span>
-                  Radius <strong>{params.beaconRadius.toFixed(2)}</strong>
-                </span>
-              </span>
+              <span className="sr-sel-state">Outside evidence that agents nearby can see</span>
             </div>
 
             <div className="sr-sel-top-right">
-              <button
-                type="button"
-                className="sr-sel-act"
-                onClick={() => onSetBeaconTarget(-b.targetBx, -b.targetBy)}
-                title="Flip Counter-Reality stance y → −y"
-              >
-                ⇄ Flip y
-              </button>
-              <button
-                type="button"
-                className="sr-sel-act danger"
-                onClick={() => {
-                  onChangeParams({ beaconActive: false });
-                  onClearSelection();
-                }}
-                title="Remove Counter-Reality beacon from map"
-              >
-                ✕ Remove
-              </button>
               <button
                 type="button"
                 className="sr-close-btn"
@@ -405,7 +404,7 @@ export function SelectionDock({
 
           <div className="sr-sel-sliders">
             <EntitySlider
-              label="Reach (Radius)"
+              label="Reach"
               valueLabel={params.beaconRadius.toFixed(2)}
               leftHint="Local"
               rightHint="Broad"
@@ -416,10 +415,10 @@ export function SelectionDock({
               onChange={(v) => onChangeParams({ beaconRadius: v })}
             />
             <EntitySlider
-              label="Stance Angle (θ)"
-              valueLabel={`${deg}°`}
-              leftHint="0°"
-              rightHint="360°"
+              label="View"
+              valueLabel=""
+              leftHint="Drag to change the colour"
+              rightHint=""
               min={0}
               max={358}
               step={2}
@@ -432,14 +431,37 @@ export function SelectionDock({
             <EntitySlider
               label="Contact with outside reality"
               valueLabel={`${Math.round(params.realityExposure * 100)}%`}
-              leftHint="0% Sheltered"
-              rightHint="100% Exposed"
+              leftHint="Sheltered"
+              rightHint="Fully exposed"
               min={0}
               max={1}
               step={0.02}
               value={params.realityExposure}
               onChange={(v) => onChangeParams({ realityExposure: v })}
             />
+          </div>
+          <div className="sr-sel-actions">
+            <div className="sr-sel-actions-main">
+              <button
+                type="button"
+                className="sr-sel-act"
+                onClick={() => onSetBeaconTarget(-b.targetBx, -b.targetBy)}
+                title="Show the opposite view"
+              >
+                Flip view
+              </button>
+              <button
+                type="button"
+                className="sr-sel-act danger"
+                onClick={() => {
+                  onChangeParams({ beaconActive: false });
+                  onClearSelection();
+                }}
+                title="Remove Counter-Reality beacon from map"
+              >
+                Remove
+              </button>
+            </div>
           </div>
         </section>
       );
@@ -466,51 +488,11 @@ export function SelectionDock({
                     }}
                   />
                   <strong>Influence #{inf.id}</strong>
-                  <span className="sr-sel-tier">◆ FIELD</span>
                 </span>
-                <span className="sr-sel-meta">
-                  <span>
-                    Hue <strong>{deg}°</strong>
-                  </span>
-                  <span>
-                    Strength <strong>{Math.round(inf.strength * 100)}%</strong>
-                  </span>
-                </span>
+                <span className="sr-sel-state">Pulls agents nearby towards its view</span>
               </div>
 
               <div className="sr-sel-top-right">
-                <button
-                  type="button"
-                  className="sr-sel-act"
-                  onClick={() => onFlipInfluence(inf.id)}
-                  title="Flip External Influence stance b → −b"
-                >
-                  ⇄ Flip b
-                </button>
-                <button
-                  type="button"
-                  className="sr-sel-act danger"
-                  onClick={() => {
-                    onRemoveInfluence(inf.id);
-                    onClearSelection();
-                  }}
-                  title="Remove this External Influence"
-                >
-                  ✕ Remove
-                </button>
-                {snapshot.influences.length > 1 && (
-                  <button
-                    type="button"
-                    className="sr-sel-act warn"
-                    onClick={() => {
-                      onClearInfluences();
-                      onClearSelection();
-                    }}
-                    title="Remove all placed External Influences"
-                  >
-                    Clear All ({snapshot.influences.length})
-                  </button>
-                )}
                 <button
                   type="button"
                   className="sr-close-btn"
@@ -527,8 +509,8 @@ export function SelectionDock({
               <EntitySlider
                 label="Strength"
                 valueLabel={`${Math.round(inf.strength * 100)}%`}
-                leftHint="20% Subtle"
-                rightHint="200% Intense"
+                leftHint="Subtle"
+                rightHint="Intense"
                 min={0.2}
                 max={2.0}
                 step={0.05}
@@ -536,7 +518,7 @@ export function SelectionDock({
                 onChange={(v) => onUpdateInfluence(inf.id, { strength: v })}
               />
               <EntitySlider
-                label="Reach (Radius)"
+                label="Reach"
                 valueLabel={inf.radius.toFixed(2)}
                 leftHint="Tight"
                 rightHint="Wide"
@@ -547,10 +529,10 @@ export function SelectionDock({
                 onChange={(v) => onUpdateInfluence(inf.id, { radius: v })}
               />
               <EntitySlider
-                label="Stance Angle (θ)"
-                valueLabel={`${deg}°`}
-                leftHint="0°"
-                rightHint="360°"
+                label="View"
+                valueLabel=""
+                leftHint="Drag to change the colour"
+                rightHint=""
                 min={0}
                 max={358}
                 step={2}
@@ -563,6 +545,42 @@ export function SelectionDock({
                   });
                 }}
               />
+            </div>
+            <div className="sr-sel-actions">
+              <div className="sr-sel-actions-main">
+                <button
+                  type="button"
+                  className="sr-sel-act"
+                  onClick={() => onFlipInfluence(inf.id)}
+                  title="Turn this influence to the opposite view"
+                >
+                  Flip view
+                </button>
+                <button
+                  type="button"
+                  className="sr-sel-act danger"
+                  onClick={() => {
+                    onRemoveInfluence(inf.id);
+                    onClearSelection();
+                  }}
+                  title="Remove this External Influence"
+                >
+                  Remove
+                </button>
+                {snapshot.influences.length > 1 && (
+                  <button
+                    type="button"
+                    className="sr-sel-act warn"
+                    onClick={() => {
+                      onClearInfluences();
+                      onClearSelection();
+                    }}
+                    title="Remove all placed External Influences"
+                  >
+                    Remove all {snapshot.influences.length}
+                  </button>
+                )}
+              </div>
             </div>
           </section>
         );
@@ -615,12 +633,11 @@ export function SelectionDock({
                 }}
               />
               <strong>Agent #{single.id}</strong>
-              <span className="sr-sel-tier">
-                {snapshot.metrics.apexId === single.id && snapshot.metrics.hierarchyAsymmetry > 0.2
-                  ? "Apex"
-                  : single.stage !== "member"
-                    ? single.stage.toUpperCase()
-                    : `T${single.tierDepth}`}
+              <span className="sr-sel-role">
+                {roleWord(
+                  single,
+                  snapshot.metrics.apexId === single.id && snapshot.metrics.hierarchyAsymmetry > 0.2,
+                )}
               </span>
             </span>
           ) : (
@@ -630,64 +647,23 @@ export function SelectionDock({
                   <i key={t.id} style={{ background: beliefVecColor(t.bx, t.by, 1) }} />
                 ))}
               </span>
-              <strong>{targets.length} Agents</strong>
+              <strong>{targets.length} agents</strong>
             </span>
           )}
 
-          <span className="sr-sel-meta">
-            <span>
-              σ² <strong>{avgSig2.toFixed(2)}</strong>
+          <span className="sr-sel-facts">
+            <span title={`How sure ${targets.length > 1 ? "they are" : "this agent is"} of ${targets.length > 1 ? "their" : "its"} belief (belief variance σ² ${avgSig2.toFixed(2)})`}>
+              <em>Confidence</em> {certaintyWord(avgSig2).toLowerCase()}
             </span>
-            <span>
-              Mask <strong>{Math.round(avgMask * 100)}%</strong>
+            <span title={`Gap between private belief and what is said out loud: ${Math.round(avgMask * 100)}%`}>
+              <em>Speech</em>{" "}
+              {avgMask < 0.15 ? "matches belief" : `masks belief (${Math.round(avgMask * 100)}%)`}
             </span>
           </span>
 
-          {single && clusterPeers.length > 1 && clusterPeers.length < snapshot.metrics.aliveCount && (
-            <button
-              type="button"
-              className="sr-sel-cluster-btn"
-              onClick={() => onSelectIds(clusterPeers)}
-            >
-              + Cluster ({clusterPeers.length})
-            </button>
-          )}
         </div>
 
         <div className="sr-sel-top-right">
-          <button
-            type="button"
-            className="sr-sel-act"
-            onClick={() => onAgentAction(targetIds, "certainty")}
-            title="Collapse posterior variance σ² → 0.012"
-          >
-            ⚡ Certainty
-          </button>
-          <button
-            type="button"
-            className="sr-sel-act"
-            onClick={() => onAgentAction(targetIds, "doubt")}
-            title="Raise posterior variance σ² → 0.65"
-          >
-            ☁ Doubt
-          </button>
-          <button
-            type="button"
-            className="sr-sel-act"
-            onClick={() => onAgentAction(targetIds, "flip_belief")}
-            title="Flip private belief b → −b"
-          >
-            ⇄ Flip b
-          </button>
-          <button
-            type="button"
-            className={`sr-sel-act${anyCustom ? " warn" : ""}`}
-            disabled={!anyCustom}
-            onClick={() => onAgentAction(targetIds, "reset_overrides")}
-            title="Revert selected agents to global sliders"
-          >
-            ↺ Global
-          </button>
           <button
             type="button"
             className="sr-close-btn"
@@ -703,9 +679,9 @@ export function SelectionDock({
       {/* Row 2: Full-Width Spacious Per-Node Active Inference Sliders */}
       <div className="sr-sel-sliders">
         <DockSlider
-          label="Certainty (αᵢ)"
-          leftHint="0% Skeptic"
-          rightHint="100% Deferrer"
+          label="Trust in confident people"
+          leftHint="Everyone equal"
+          rightHint="Follow the most certain"
           summary={certSum}
           globalVal={params.certaintyFeedback}
           onChange={(v) => onSetOverrides(targetIds, { certaintyTrust: v })}
@@ -713,22 +689,72 @@ export function SelectionDock({
         />
         <DockSlider
           label="Sensitivity to disagreement"
-          leftHint="0% Barely matters"
-          rightHint="100% Breaks trust"
+          leftHint="Thick-skinned"
+          rightHint="Thin-skinned"
           summary={bmsSum}
           globalVal={params.bmsSelectivity}
           onChange={(v) => onSetOverrides(targetIds, { bmsSelectivity: v })}
           onReset={() => onSetOverrides(targetIds, { bmsSelectivity: null })}
         />
         <DockSlider
-          label="Mask (λᵢ)"
-          leftHint="0% Honest"
-          rightHint="100% Masked"
+          label="Pressure to fit in"
+          leftHint="Say what you think"
+          rightHint="Hide behind a mask"
           summary={confSum}
           globalVal={params.conformityCost}
           onChange={(v) => onSetOverrides(targetIds, { conformityCost: v })}
           onReset={() => onSetOverrides(targetIds, { conformityCost: null })}
         />
+      </div>
+      <div className="sr-sel-actions">
+        <div className="sr-sel-actions-main">
+          <button
+            type="button"
+            className="sr-sel-act"
+            onClick={() => onAgentAction(targetIds, "certainty")}
+            title="Make this agent fully sure of its view for a few seconds"
+          >
+            Make certain
+          </button>
+          <button
+            type="button"
+            className="sr-sel-act"
+            onClick={() => onAgentAction(targetIds, "doubt")}
+            title="Make this agent unsure and soften its view for a few seconds"
+          >
+            Make unsure
+          </button>
+          <button
+            type="button"
+            className="sr-sel-act"
+            onClick={() => onAgentAction(targetIds, "flip_belief")}
+            title="Turn this agent's private belief to the opposite"
+          >
+            Flip view
+          </button>
+        </div>
+        <div className="sr-sel-actions-side">
+          {single && clusterPeers.length > 1 && clusterPeers.length < snapshot.metrics.aliveCount && (
+            <button
+              type="button"
+              className="sr-sel-cluster-btn"
+              onClick={() => onSelectIds(clusterPeers)}
+              title="Select everyone in this agent's group"
+            >
+              Select group ({clusterPeers.length})
+            </button>
+          )}
+          {anyCustom && (
+            <button
+              type="button"
+              className="sr-sel-cluster-btn"
+              onClick={() => onAgentAction(targetIds, "reset_overrides")}
+              title="Drop the custom settings and follow the group sliders again"
+            >
+              Use group settings
+            </button>
+          )}
+        </div>
       </div>
     </section>
   );

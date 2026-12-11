@@ -10,6 +10,8 @@ import {
 } from "../engine/fieldEngine";
 import type { ContextMenuState } from "./NodeContextMenu";
 import type { FieldEntitySelection } from "./SelectionDock";
+import { hoverKey, type HoverTarget } from "./mapHover";
+import { MapHoverTooltip } from "./MapHoverTooltip";
 
 export type ViewProjection = "space" | "belief" | "tree";
 
@@ -70,9 +72,10 @@ function getViewport(
   cam: CameraState,
 ): Viewport {
   const padLeft = w > 960 ? leftPanelInsetPx : 24;
-  const padRight = hasRightPanel && w > 1060 ? 316 : 36;
-  const padTop = 94;
-  const padBottom = 94;
+  // Flush layout: 288px right dock; top bar (48px) + map toolbar above, only a hint line below
+  const padRight = hasRightPanel && w > 1060 ? 300 : 36;
+  const padTop = 96;
+  const padBottom = 44;
   const usableW = Math.max(300, w - padLeft - padRight);
   const usableH = Math.max(260, h - padTop - padBottom);
   const baseScale = Math.min(usableW / 2.08, usableH / 1.18);
@@ -386,6 +389,8 @@ export function FieldCanvas({
   }>({ active: false, moved: false, startX: 0, startY: 0, startPanX: 0, startPanY: 0 });
   const camRef = useRef<CameraState>({ zoom: 1, panX: 0, panY: 0 });
   const [camUi, setCamUi] = useState<{ zoom: number; moved: boolean }>({ zoom: 1, moved: false });
+  /** What the pointer rests on (agent, link, outsider, beacon, influence) and where, for the hover tooltip */
+  const [hover, setHover] = useState<{ t: HoverTarget; x: number; y: number } | null>(null);
   const vpRef = useRef<Viewport>({
     w: 1200,
     h: 760,
@@ -2275,7 +2280,110 @@ export function FieldCanvas({
     leftPanelInsetPx,
   ]);
 
+  /** Find what is under the pointer, in the same priority the map draws and clicks use */
+  const hitTestHover = (px: number, py: number): HoverTarget | null => {
+    const vp = vpRef.current;
+    const live = latestSnapRef.current;
+    const curProj = uiRef.current.projection;
+    const disp = dispRef.current;
+
+    if (curProj === "space") {
+      for (let idx = live.influences.length - 1; idx >= 0; idx--) {
+        const inf = live.influences[idx];
+        const [ix, iy] = toScreen(inf.x, inf.y, vp);
+        if (Math.hypot(px - ix, py - iy) <= 18) return { kind: "influence", id: inf.id };
+      }
+      const b = live.beacon;
+      if (b.active && b.strength > 0.02) {
+        const [bx, by] = toScreen(b.x, b.y, vp);
+        if (Math.hypot(px - bx, py - by) <= 20) return { kind: b.mode };
+      }
+    }
+
+    let bestAgent = -1;
+    let bestD = 15;
+    for (const a of live.agents) {
+      const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
+      const d = Math.hypot(px - ax, py - ay);
+      if (d < (a.alive ? bestD : Math.min(bestD, 9))) {
+        bestD = d;
+        bestAgent = a.id;
+      }
+    }
+    if (bestAgent >= 0) return { kind: "agent", id: bestAgent };
+
+    if (curProj === "space" && live.worldCitizens.length > 0) {
+      const worldAlpha = clamp((params.realityExposure - 0.04) / 0.35, 0, 1);
+      for (const wc of live.worldCitizens) {
+        if (worldAlpha < 0.03 && wc.stage === "citizen") continue;
+        const [wx, wy] = toScreen(wc.x, wc.y, vp);
+        if (Math.hypot(px - wx, py - wy) <= 11) return { kind: "citizen", id: wc.id };
+      }
+    }
+
+    // Links: curved deference branches first (drawn on top), then thin trust lines
+    const distToSeg = (x1: number, y1: number, x2: number, y2: number) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len2 = dx * dx + dy * dy || 1;
+      const t = clamp(((px - x1) * dx + (py - y1) * dy) / len2, 0, 1);
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    };
+    for (const e of live.edges) {
+      if (!e.isPrimaryBranch || e.asymmetry < 0.06) continue;
+      const [x0, y0] = toScreen(disp.x[e.to], disp.y[e.to], vp);
+      const [x2, y2] = toScreen(disp.x[e.from], disp.y[e.from], vp);
+      // Same curve FieldCanvas draws: a quadratic arc (space/belief) or a vertical bezier (tree)
+      const point = (t: number): [number, number] => {
+        if (curProj === "tree") {
+          const midY = y0 + (y2 - y0) * 0.55;
+          const u = 1 - t;
+          return [
+            u * u * u * x0 + 3 * u * u * t * x0 + 3 * u * t * t * x2 + t * t * t * x2,
+            u * u * u * y0 + 3 * u * u * t * midY + 3 * u * t * t * midY + t * t * t * y2,
+          ];
+        }
+        const mx = 0.5 * (x0 + x2) - (y2 - y0) * 0.14;
+        const my = 0.5 * (y0 + y2) + (x2 - x0) * 0.14;
+        const u = 1 - t;
+        return [u * u * x0 + 2 * u * t * mx + t * t * x2, u * u * y0 + 2 * u * t * my + t * t * y2];
+      };
+      let prev = point(0);
+      for (let k = 1; k <= 12; k++) {
+        const cur = point(k / 12);
+        if (distToSeg(prev[0], prev[1], cur[0], cur[1]) <= 5) {
+          return { kind: "edge", from: e.from, to: e.to, branch: true };
+        }
+        prev = cur;
+      }
+    }
+    for (const e of live.edges) {
+      if (e.isPrimaryBranch || e.weight < 0.1) continue;
+      const [x1, y1] = toScreen(disp.x[e.from], disp.y[e.from], vp);
+      const [x2, y2] = toScreen(disp.x[e.to], disp.y[e.to], vp);
+      if (distToSeg(x1, y1, x2, y2) <= 4) return { kind: "edge", from: e.from, to: e.to, branch: false };
+    }
+    return null;
+  };
+
+  /** Update the hover tooltip; re-render only when the target changes or the pointer moves on */
+  const updateHover = (e: React.PointerEvent<HTMLCanvasElement>, px: number, py: number) => {
+    if (e.buttons !== 0 || e.pointerType === "touch") {
+      if (hover) setHover(null);
+      return;
+    }
+    const t = hitTestHover(px, py);
+    if (!t) {
+      if (hover) setHover(null);
+      return;
+    }
+    if (!hover || hoverKey(hover.t) !== hoverKey(t) || Math.hypot(hover.x - e.clientX, hover.y - e.clientY) > 18) {
+      setHover({ t, x: e.clientX, y: e.clientY });
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    setHover(null);
     if (e.button === 2) return; // Right-click is handled cleanly by onContextMenu
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -2466,6 +2574,7 @@ export function FieldCanvas({
     const rect = canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
+    updateHover(e, px, py);
 
     if (marqueeRef.current.active) {
       marqueeRef.current.x1 = px;
@@ -2577,8 +2686,6 @@ export function FieldCanvas({
     }
   };
 
-  const leftPadPx = leftPanelInsetPx;
-
   return (
     <>
       <canvas
@@ -2588,12 +2695,13 @@ export function FieldCanvas({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onPointerLeave={() => setHover(null)}
         onContextMenu={handleContextMenu}
         onDoubleClick={resetCamera}
       />
+      {hover && <MapHoverTooltip hover={hover} snapshot={snapshot} showErrors={showErrors} />}
       <div
         className="sr-zoom-pill"
-        style={{ left: leftPadPx }}
         aria-label="Canvas zoom controls"
       >
         <button

@@ -1,5 +1,35 @@
 # Session Notes
 
+## [spirit-realm-ui] 2026-12-12
+**Focus**: Keep simplifying the Spirit Realm UI: plain words, fewer controls, explanations where you look
+**Status**: in-progress
+
+### Accomplished
+- Dropped the Full Math Sheet and inline Math section (MasterSystemCard deleted); maths lives in each control's How-it-works panel. Dropped the top-bar metrics pills and the event readout.
+- Top bar is now: name · player (round Reset / Play-Pause / Step icons, mm:ss.t stopwatch with fixed-width digits, one cycling speed button). Bottom timeline removed; canvas paddings updated.
+- Flat/Model are full-width panel tabs with icons (custom loop icon for Model). Flat view grouped by loop stage (World → Sensation → Model → Action) using the loop's MarkedSlider, real switches, "?" explainers on every control, "Outcast backlash" (was Apostate Drive).
+- Presets: no glide bar; click → sliders settle in 1s. Glides now advance in wall-clock time (were sim time, so ran ~2× slow and drifted from Try-it events).
+- Group-state label ("1 group · 3 tiers") moved to the Emergent tree header. Sensitivity ends: Thick-skinned ↔ Thin-skinned.
+- Selection cards: read-only header (role · Confidence · Speech), sliders, then an action footer; no Greek symbols, no "it". Card 10px from bottom.
+- Removed Prophet (UI + engine event); its hold timer is renamed certaintyBoost (used by the Certainty action).
+- Belief map drags move the selected agent; a click switches agents.
+- Key box replaced by decomposition hover tooltips on agents, links, outsiders, predator, reality source and influences (`mapHover.ts` + `MapHoverTooltip.tsx`): the thing as drawn, then each visual layer drawn alone with its meaning.
+
+### Open Threads
+- Text labels painted on the map still use old vocabulary (SELF-MADE APEX, PIMO MASK, OUT · FREE, PREDATOR · DRAG) — tooltips now explain marks, so labels could go plain or be dropped
+- `mapHover.ts` repeats FieldCanvas drawing thresholds by hand — keep in sync (or extract shared constants)
+- "Outcast backlash" has no How-it-works explainer yet
+- Narrow window (< ~900px) layout overlaps the right dock
+- Curves exist only for the two Sensation controls; preset names still story vocabulary
+- Pre-existing lint errors: 4 in App.tsx, 4 in FieldCanvas.tsx, 1 in RightLensDock.tsx
+
+### Key Locations
+- `spirit-realm/src/components/mapHover.ts` / `MapHoverTooltip.tsx` — hover decomposition
+- `spirit-realm/src/components/SlotExplainer.tsx` — How-it-works panel (shared by Model loop and Flat view)
+- `spirit-realm/src/components/LabSidebar.tsx` — Flat view
+- `spirit-realm/src/components/SelectionDock.tsx` — agent / entity cards
+- `spirit-realm/src/components/TimelineDock.tsx` — player in the top bar
+
 ## [spirit-realm-ui] 2026-12-11
 **Focus**: Simplify the Spirit Realm UI: plain language, progressive disclosure, one page
 **Status**: in-progress

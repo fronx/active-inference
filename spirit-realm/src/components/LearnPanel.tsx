@@ -10,9 +10,7 @@ import {
   type LoopChapterFocus,
   type LoopSlotId,
 } from "./ActiveInferenceLoop";
-import type { GlideViewState } from "./GlideProgressBar";
 import { LabSidebar } from "./LabSidebar";
-import { FullMathSheetModal, MasterSystemCard } from "./MasterSystemCard";
 import { LOOP_SCENARIOS } from "./loopScenarios";
 import type { ExplainKey } from "./SlotExplainer";
 import type { AifRole } from "./mathRoles";
@@ -34,12 +32,6 @@ interface Props {
   selectedId: number | null;
   activePreset: string | null;
   onSelectPreset: (id: string | null) => void;
-  glideView: GlideViewState | null;
-  onGlideScrubStart: () => void;
-  onGlideScrub: (progress: number) => void;
-  onGlideScrubEnd: () => void;
-  onGlideToggleHold: () => void;
-  onGlideReplay: () => void;
   onSelectAgent: (id: number | null) => void;
   onTransitionTo: (req: FieldTransitionRequest) => void;
   onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
@@ -144,12 +136,6 @@ export function LearnPanel({
   selectedId,
   activePreset,
   onSelectPreset,
-  glideView,
-  onGlideScrubStart,
-  onGlideScrub,
-  onGlideScrubEnd,
-  onGlideToggleHold,
-  onGlideReplay,
   onSelectAgent,
   onTransitionTo,
   onChangeParams,
@@ -159,11 +145,8 @@ export function LearnPanel({
   const safeStepIdx = clamp(stepIdx, 0, CHAPTERS.length - 1);
   const [activeRole, setActiveRole] = useState<AifRole | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<LoopSlotId | null>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
   const [showLoop, setShowLoop] = useState(true);
-  const [showMath, setShowMath] = useState(false);
   const loopCardRef = useRef<HTMLElement | null>(null);
-  const mathCardRef = useRef<HTMLElement | null>(null);
 
   const chapter = CHAPTERS[safeStepIdx];
   const isLab = safeStepIdx === 0;
@@ -186,7 +169,6 @@ export function LearnPanel({
       setActiveRole(null);
       setSelectedSlot(null);
       setShowLoop(clamped === 1);
-      setShowMath(false);
       onSelectStepIdx(clamped);
     },
     [onSelectStepIdx],
@@ -231,6 +213,12 @@ export function LearnPanel({
               onClick={() => enterChapter(0)}
               title="All sliders side by side"
             >
+              <svg className="sr-view-icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M2 4h12M2 8h12M2 12h12" />
+                <circle cx="5" cy="4" r="1.6" />
+                <circle cx="10.5" cy="8" r="1.6" />
+                <circle cx="7" cy="12" r="1.6" />
+              </svg>
               Flat
             </button>
             <button
@@ -241,33 +229,30 @@ export function LearnPanel({
               onClick={() => enterChapter(1)}
               title="The active inference loop, with explanations"
             >
+              <svg className="sr-view-icon model" viewBox="0 0 16 16" aria-hidden="true">
+                {/* The loop: four stages on a ring, the Model stage (top) filled */}
+                <circle cx="8" cy="8" r="5" />
+                <rect x="6.2" y="1.2" width="3.6" height="3.6" rx="1" className="hub" />
+                <rect x="11.2" y="6.2" width="3.6" height="3.6" rx="1" />
+                <rect x="6.2" y="11.2" width="3.6" height="3.6" rx="1" />
+                <rect x="1.2" y="6.2" width="3.6" height="3.6" rx="1" />
+              </svg>
               Model
             </button>
           </div>
-          {isLab && <span className="sr-regime-badge">{m.regimeLabel}</span>}
-          <button
-            type="button"
-            className="sr-lesson-tip-btn"
-            onClick={() => setSheetOpen(true)}
-            title="Open the full math sheet: the whole loop and its equations"
-          >
-            ⤢ Math sheet
-          </button>
         </div>
 
         {isLab ? (
           <LabSidebar
             params={params}
             activePreset={activePreset}
-            glideView={glideView}
-            onGlideScrubStart={onGlideScrubStart}
-            onGlideScrub={onGlideScrub}
-            onGlideScrubEnd={onGlideScrubEnd}
-            onGlideToggleHold={onGlideToggleHold}
-            onGlideReplay={onGlideReplay}
             onSelectPreset={onSelectPreset}
             onChangeParams={onChangeParams}
             onTransitionTo={onTransitionTo}
+            agent={focalAgent}
+            snapshot={snapshot}
+            W={W}
+            onTryScenario={runScenario}
           />
         ) : (
           <>
@@ -275,7 +260,7 @@ export function LearnPanel({
               {/* Chapter Header — Toolkit First */}
               <div className="sr-essay-head">
                 <div className="sr-essay-head-row">
-                  <span className={`sr-seam-badge ${chapter.badgeKind}`}>{chapter.badge}</span>
+                  <h3>{chapter.title}</h3>
                   <button
                     type="button"
                     className="sr-lesson-reset-btn"
@@ -285,7 +270,6 @@ export function LearnPanel({
                     ↺ Reset
                   </button>
                 </div>
-                <h3>{chapter.title}</h3>
                 <p className="sr-essay-prose">{chapter.toolkitSummary}</p>
               </div>
 
@@ -344,74 +328,11 @@ export function LearnPanel({
                 )}
               </section>
 
-              {/* ============================================================
-                  LAYER 3 (FLAT HAIRLINE SECTION): THE MATH + FULL SHEET
-                 ============================================================ */}
-              <section
-                ref={mathCardRef}
-                className={`sr-depth-section math${showMath ? " open" : ""}${aifOff ? " aif-off-section" : ""}`}
-              >
-                <div className="sr-depth-head-row">
-                  <button
-                    type="button"
-                    className="sr-depth-head"
-                    onClick={() => {
-                      const next = !showMath;
-                      setShowMath(next);
-                      if (next) {
-                        window.requestAnimationFrame(() =>
-                          mathCardRef.current?.scrollIntoView({
-                            behavior: "smooth",
-                            block: "nearest",
-                          }),
-                        );
-                      }
-                    }}
-                    aria-expanded={showMath}
-                  >
-                    <span className="sr-depth-title">The Math</span>
-                    <span className="sr-depth-meta">Words → Symbols → Numbers</span>
-                    <span className="sr-depth-caret">{showMath ? "▾" : "▸"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="sr-depth-sheet-btn"
-                    onClick={() => setSheetOpen(true)}
-                    title="Open large Full Math Sheet overlay for spacious reading"
-                  >
-                    ⤢ Full Sheet
-                  </button>
-                </div>
-                {showMath && (
-                  <div className="sr-depth-body">
-                    <MasterSystemCard
-                      key={chapter.id}
-                      focus={loopFocus}
-                      agent={focalAgent}
-                      snapshot={snapshot}
-                      params={params}
-                      W={W}
-                      activeRole={activeRole}
-                      onHoverRole={setActiveRole}
-                    />
-                  </div>
-                )}
-              </section>
             </div>
           </>
         )}
       </aside>
 
-      {/* Spacious Full-Screen 3Blue1Brown Study Sheet Overlay */}
-      <FullMathSheetModal
-        open={sheetOpen}
-        focus={loopFocus}
-        agent={focalAgent}
-        snapshot={snapshot}
-        params={params}
-        W={W}
-        onClose={() => setSheetOpen(false)}
-      />
     </>
   );
 }

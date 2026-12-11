@@ -27,7 +27,7 @@ const LOCAL_K = 8;
 const TRAIL_LEN = 12;
 
 export type FieldBeaconMode = "reality" | "predator";
-export type FieldEventKind = "prophet" | "wedge" | "edge_leak" | "expose_apex" | "predator_raid";
+export type FieldEventKind = "wedge" | "edge_leak" | "expose_apex" | "predator_raid";
 
 export interface FieldParams {
   /** 0 = flat symmetric equals · 1 = uncertain minds defer to sharp low-sigma^2 certainty via ln(sigma_i^2/sigma_j^2) */
@@ -257,6 +257,23 @@ export interface FieldMetrics {
   regimeLabel: string;
 }
 
+/**
+ * Plain description of what is measured right now, e.g. "1 group · 3 tiers · 2 masking".
+ * Reports counts only; unlike `regimeLabel` it does not classify the state into a named story.
+ */
+export function describeGroupState(m: FieldMetrics, aifOn: boolean): string {
+  if (!aifOn) return "Loop off · agents drifting";
+  const parts: string[] = [];
+  parts.push(
+    m.clusterCount === 0 ? "No groups" : m.clusterCount === 1 ? "1 group" : `${m.clusterCount} groups`,
+  );
+  if (m.treeDepth >= 1) parts.push(`${m.treeDepth + 1} tiers`);
+  if (m.pimoCount > 0) parts.push(`${m.pimoCount} masking`);
+  if (m.isolatedCount > 0) parts.push(`${m.isolatedCount} isolated`);
+  if (m.aliveCount < FIELD_N) parts.push(`${FIELD_N - m.aliveCount} knocked out`);
+  return parts.join(" · ");
+}
+
 export interface FieldSnapshot {
   t: number;
   step: number;
@@ -452,7 +469,7 @@ export class UnifiedFieldEngine {
   private beaconStrength = 0;
   private beaconTargetBx = -1;
   private beaconTargetBy = 0;
-  private prophetBoost = new Float64Array(FIELD_N);
+  private certaintyBoost = new Float64Array(FIELD_N);
   private doubtBoost = new Float64Array(FIELD_N);
   private predCooldown = 0;
   private apostateLogged = new Uint8Array(FIELD_N);
@@ -751,13 +768,13 @@ export class UnifiedFieldEngine {
       cy += a.y;
       if (action === "certainty") {
         a.sigma2 = 0.012;
-        this.prophetBoost[a.id] = 4.2;
+        this.certaintyBoost[a.id] = 4.2;
         this.doubtBoost[a.id] = 0;
       } else if (action === "doubt") {
         // Symmetric with Certainty: inflate variance with a 4.2s hold timer AND soften dogmatic conviction ||b|| toward neutral!
         a.sigma2 = clamp(Math.max(a.sigma2 + 0.14, 0.80), 0.012, 0.92);
         a.exposure = Math.max(a.exposure, 0.78);
-        this.prophetBoost[a.id] = 0;
+        this.certaintyBoost[a.id] = 0;
         this.doubtBoost[a.id] = 4.2;
         a.bx *= 0.55;
         a.by *= 0.55;
@@ -1028,7 +1045,7 @@ export class UnifiedFieldEngine {
     this.beaconStrength = params.beaconActive ? 1 : 0;
     this.beaconTargetBx = -1;
     this.beaconTargetBy = 0;
-    this.prophetBoost.fill(0);
+    this.certaintyBoost.fill(0);
     this.doubtBoost.fill(0);
     this.apostateLogged.fill(0);
     this.citizenStageLogged.fill(0);
@@ -1178,53 +1195,6 @@ export class UnifiedFieldEngine {
     beaconPatch?: Partial<FieldParams>;
   } {
     const N = FIELD_N;
-    if (kind === "prophet") {
-      const curApex = this.metrics.apexId;
-      const candidates = this.agents.filter((a) => a.alive && a.id !== curApex);
-      const chosen =
-        candidates[Math.floor(this.noiseRand() * candidates.length)] ?? this.agents[0];
-      // If an apex exists, the Prophet challenges it with the ANTIPODAL vector in R^2!
-      let px: number;
-      let py: number;
-      if (curApex >= 0) {
-        const ax = this.agents[curApex].bx;
-        const ay = this.agents[curApex].by;
-        const am = Math.hypot(ax, ay) + 1e-4;
-        px = (-ax / am) * 0.96;
-        py = (-ay / am) * 0.96;
-      } else {
-        const m0 = Math.hypot(chosen.bx, chosen.by);
-        const ang = m0 > 0.15 ? Math.atan2(chosen.by, chosen.bx) : this.noiseRand() * Math.PI * 2;
-        px = Math.cos(ang) * 0.96;
-        py = Math.sin(ang) * 0.96;
-      }
-      chosen.bx = px;
-      chosen.by = py;
-      chosen.sx = px;
-      chosen.sy = py;
-      chosen.sigma2 = 0.012;
-      chosen.exposure = 0.02;
-      this.priorBx[chosen.id] = px;
-      this.priorBy[chosen.id] = py;
-      this.prophetBoost[chosen.id] = 5.5;
-      const rowOff = chosen.id * N;
-      for (let j = 0; j < N; j++) {
-        if (j !== chosen.id && this.localMask[rowOff + j] === 1) {
-          this.agents[j].sigma2 = clamp(this.agents[j].sigma2 + 0.14, 0.03, 0.90);
-        }
-      }
-      this.ripples.push({
-        x: chosen.x,
-        y: chosen.y,
-        age: 0,
-        duration: 1.9,
-        color: "251, 191, 36",
-        label: `PROPHET · #${chosen.id}`,
-      });
-      this.pushEvent(`Event: Prophet #${chosen.id}`, "policing");
-      return { focalId: chosen.id };
-    }
-
     if (kind === "wedge") {
       // Pure epistemic shock (zero spatial velocity kick!):
       // - When Binary Worldview is high (>0.45): splits along the 2-pole axis (+/- e_1)!
@@ -1322,7 +1292,7 @@ export class UnifiedFieldEngine {
       const target = this.agents[targetId];
       target.sigma2 = Math.max(target.sigma2, 0.45);
       target.exposure = Math.max(target.exposure, 0.65);
-      this.prophetBoost[targetId] = 0;
+      this.certaintyBoost[targetId] = 0;
       const beaconPatch: Partial<FieldParams> = {
         beaconActive: true,
         beaconMode: "reality",
@@ -2546,9 +2516,9 @@ export class UnifiedFieldEngine {
         0.92,
       );
       let targetSig2 = varEq;
-      if (this.prophetBoost[i] > 0) {
-        this.prophetBoost[i] = Math.max(0, this.prophetBoost[i] - dt);
-        const hold = clamp(this.prophetBoost[i] / 2.0, 0, 1);
+      if (this.certaintyBoost[i] > 0) {
+        this.certaintyBoost[i] = Math.max(0, this.certaintyBoost[i] - dt);
+        const hold = clamp(this.certaintyBoost[i] / 2.0, 0, 1);
         targetSig2 = varEq * (1 - hold) + 0.012 * hold;
       }
       if (this.doubtBoost[i] > 0) {

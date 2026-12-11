@@ -49,7 +49,6 @@ const ENTITY_ITEMS: Array<{ kind: PlaceableEntityKind; icon: string; name: strin
 
 /** One-off events: they happen once and leave the sliders untouched */
 const EVENT_ITEMS: Array<{ kind: FieldEventKind; name: string; what: string }> = [
-  { kind: "prophet", name: "Prophet", what: "A challenger with the opposite view confronts the current leader" },
   { kind: "wedge", name: "Shock", what: "Jolts beliefs apart: into two camps under black-and-white thinking, otherwise in three directions" },
   { kind: "expose_apex", name: "Expose apex", what: "Shakes the leader's certainty and confronts it with outside evidence" },
 ];

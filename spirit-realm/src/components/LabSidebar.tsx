@@ -1,79 +1,112 @@
-import type { RefObject } from "react";
-import type { FieldParams } from "../engine/fieldEngine";
+import { useState, type RefObject } from "react";
+import type { FieldAgent, FieldParams, FieldSnapshot } from "../engine/fieldEngine";
 import type { FieldTransitionRequest } from "./LearnPanel";
-import { GlideProgressBar, type GlideViewState } from "./GlideProgressBar";
+import { ExplainButton, MarkedSlider } from "./ActiveInferenceLoop";
+import { EXPLAINER_ATTR, SlotExplainerPanel, type ExplainKey } from "./SlotExplainer";
+import { AIF_ROLES } from "./mathRoles";
 
 interface Props {
   params: FieldParams;
   activePreset: string | null;
-  glideView: GlideViewState | null;
   anchorRef?: RefObject<HTMLDivElement | null>;
-  onGlideScrubStart: () => void;
-  onGlideScrub: (progress: number) => void;
-  onGlideScrubEnd: () => void;
-  onGlideToggleHold: () => void;
-  onGlideReplay: () => void;
   onSelectPreset: (id: string | null) => void;
   onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
   onTransitionTo: (req: FieldTransitionRequest) => void;
   onNoteForm?: (formId: string) => void;
+  /** Live data for the "How it works" panels */
+  agent: FieldAgent;
+  snapshot: FieldSnapshot;
+  W?: Float64Array;
+  onTryScenario?: (key: ExplainKey) => void;
 }
 
-function CompactSlider({
+/** A plain on/off switch row: label and short description on the left, switch on the right */
+function SwitchRow({
   label,
   hint,
-  value,
-  onChange,
+  on,
+  onToggle,
+  explain,
 }: {
   label: string;
   hint: string;
-  value: number;
-  onChange: (v: number) => void;
+  on: boolean;
+  onToggle: () => void;
+  explain?: { open: boolean; onClick: (from: HTMLElement) => void };
 }) {
   return (
-    <div className="sr-slider">
-      <div className="sr-slider-head">
-        <span className="sr-slider-label">{label}</span>
-        <span className="sr-slider-val">{Math.round(value * 100)}%</span>
-      </div>
-      <input
-        type="range"
-        min={0}
-        max={1}
-        step={0.02}
-        value={value}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-      />
-      <div className="sr-slider-hint">{hint}</div>
+    <div className="sr-switch-row">
+      <span className="sr-switch-copy">
+        <strong>
+          {label}
+          {explain && <ExplainButton open={explain.open} onClick={explain.onClick} />}
+        </strong>
+        <span>{hint}</span>
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={label}
+        className={`sr-switch${on ? " on" : ""}`}
+        onClick={onToggle}
+      >
+        <span className="sr-switch-knob" />
+      </button>
+    </div>
+  );
+}
+
+/** Small heading for one stage of the loop, in that stage's colour */
+function StageHead({ role, children }: { role: keyof typeof AIF_ROLES; children: string }) {
+  return (
+    <div className="sr-flat-stage" style={{ color: AIF_ROLES[role].color }}>
+      {children}
     </div>
   );
 }
 
 /**
- * Converged Step 01 / Full Lab controls rendered cleanly inside the unified sidebar.
+ * Flat view: every control side by side, grouped by the loop stage it acts on
+ * (World → Sensation → Model → Action), using the same slider as the Model view.
  */
 export function LabSidebar({
   params,
   activePreset,
-  glideView,
   anchorRef,
-  onGlideScrubStart,
-  onGlideScrub,
-  onGlideScrubEnd,
-  onGlideToggleHold,
-  onGlideReplay,
   onSelectPreset,
   onChangeParams,
   onTransitionTo,
   onNoteForm,
+  agent,
+  snapshot,
+  W,
+  onTryScenario,
 }: Props) {
+  const [explain, setExplain] = useState<ExplainKey | null>(null);
+  const [explainAnchor, setExplainAnchor] = useState<HTMLElement | null>(null);
+  /** Props that give a control its "?" button, opening its panel beside the slider */
+  const explainProps = (key: ExplainKey) => ({
+    explainOpen: explain === key,
+    onExplain: (from: HTMLElement) => {
+      setExplainAnchor(from.closest<HTMLElement>(".sr-marked-slider, .sr-switch-row"));
+      setExplain((cur) => (cur === key ? null : key));
+    },
+  });
+
+  /** Any manual change leaves the chosen starting point */
+  const set = (patch: Partial<FieldParams>) => {
+    onSelectPreset(null);
+    onChangeParams(patch);
+  };
+
   const triggerPreset = (req: FieldTransitionRequest) => {
     onNoteForm?.(req.id);
     onTransitionTo(req);
   };
 
   return (
-    <div className="sr-lab-converged">
+    <div className="sr-lab-converged" {...{ [EXPLAINER_ATTR]: "" }}>
       {!params.enableAif && (
         <div className="sr-slot-bypass-banner">
           <span>Loop is off · agents are drifting randomly</span>
@@ -87,7 +120,7 @@ export function LabSidebar({
         </div>
       )}
       <div ref={anchorRef} className="sr-lab-preset-block">
-        <div className="sr-chip-group-label">Glide Laws (Zero Reset)</div>
+        <div className="sr-chip-group-label">Start from</div>
         <div className="sr-quick-presets sr-compact-chips">
           <button
             type="button"
@@ -108,7 +141,7 @@ export function LabSidebar({
                   beaconY: 0.04,
                   beaconRadius: 0.23,
                 },
-                duration: 2.4,
+                duration: 1,
               })
             }
           >
@@ -129,7 +162,7 @@ export function LabSidebar({
                   realityExposure: 0.06,
                   beaconActive: false,
                 },
-                duration: 2.4,
+                duration: 1,
               })
             }
           >
@@ -150,7 +183,7 @@ export function LabSidebar({
                   realityExposure: 0.06,
                   beaconActive: false,
                 },
-                duration: 2.4,
+                duration: 1,
               })
             }
           >
@@ -171,7 +204,7 @@ export function LabSidebar({
                   realityExposure: 0.78,
                   beaconActive: false,
                 },
-                duration: 2.6,
+                duration: 1,
               })
             }
           >
@@ -192,103 +225,100 @@ export function LabSidebar({
                   realityExposure: 0.65,
                   beaconActive: false,
                 },
-                duration: 2.2,
+                duration: 1,
               })
             }
           >
             Flat
           </button>
         </div>
-
-        {glideView && (
-          <div className="sr-lab-glide-wrap">
-            <GlideProgressBar
-              glide={glideView}
-              params={params}
-              showDetailsDrawer={false}
-              onScrubStart={onGlideScrubStart}
-              onScrub={onGlideScrub}
-              onScrubEnd={onGlideScrubEnd}
-              onToggleHold={onGlideToggleHold}
-              onReplay={onGlideReplay}
-            />
-          </div>
-        )}
       </div>
 
 
       <div className="sr-controls-scroll sr-lab-sliders">
-        <CompactSlider
-          label="Trust in confident people"
-          hint="Everyone counts equally ↔ Follow the most certain"
-          value={params.certaintyFeedback}
-          onChange={(v) => {
-            onSelectPreset(null);
-            onChangeParams({ certaintyFeedback: v });
-          }}
-        />
-        <CompactSlider
-          label="Sensitivity to disagreement"
-          hint="Disagreement barely matters ↔ Slight disagreement breaks trust"
-          value={params.bmsSelectivity}
-          onChange={(v) => {
-            onSelectPreset(null);
-            onChangeParams({ bmsSelectivity: v });
-          }}
-        />
-        <CompactSlider
-          label="Black-and-white thinking"
-          hint="Nuanced ↔ Black or white"
-          value={params.binaryPrior}
-          onChange={(v) => {
-            onSelectPreset(null);
-            onChangeParams({ binaryPrior: v });
-          }}
-        />
-        <CompactSlider
-          label="Pressure to fit in"
-          hint="Say what you think ↔ Hide behind a mask"
-          value={params.conformityCost}
-          onChange={(v) => {
-            onSelectPreset(null);
-            onChangeParams({ conformityCost: v });
-          }}
-        />
-        <CompactSlider
+        <StageHead role="world">World</StageHead>
+        <MarkedSlider
           label="Contact with outside reality"
-          hint="Sheltered ↔ Fully exposed"
+          {...explainProps("exposure")}
           value={params.realityExposure}
-          onChange={(v) => {
-            onSelectPreset(null);
-            onChangeParams({ realityExposure: v });
-          }}
+          left="Sheltered"
+          right="Fully exposed"
+          onChange={(v) => set({ realityExposure: v })}
         />
 
-        <CompactSlider
-          label="Apostate Drive (ρ)"
-          hint=">42% turns shunned POMOs into hunting counter-predators"
+        <StageHead role="sense">Sensation</StageHead>
+        <MarkedSlider
+          label="Sensitivity to disagreement"
+          {...explainProps("intolerance")}
+          value={params.bmsSelectivity}
+          left="Thick-skinned"
+          right="Thin-skinned"
+          onChange={(v) => set({ bmsSelectivity: v })}
+        />
+        <MarkedSlider
+          label="Trust in confident people"
+          {...explainProps("certainty")}
+          value={params.certaintyFeedback}
+          left="Everyone equal"
+          right="Follow the most certain"
+          onChange={(v) => set({ certaintyFeedback: v })}
+        />
+
+        <StageHead role="internal">Model</StageHead>
+        <MarkedSlider
+          label="Black-and-white thinking"
+          {...explainProps("binary")}
+          value={params.binaryPrior}
+          left="Nuanced"
+          right="Black or white"
+          onChange={(v) => set({ binaryPrior: v })}
+        />
+
+        <StageHead role="active">Action</StageHead>
+        <MarkedSlider
+          label="Pressure to fit in"
+          {...explainProps("mask")}
+          value={params.conformityCost}
+          left="Say what you think"
+          right="Hide behind a mask"
+          onChange={(v) => set({ conformityCost: v })}
+        />
+        <MarkedSlider
+          label="Outcast backlash"
           value={params.apostateDrive}
-          onChange={(v) => {
-            onSelectPreset(null);
-            onChangeParams({ apostateDrive: v });
+          left="Outcasts drift off"
+          right="Outcasts turn hostile"
+          onChange={(v) => set({ apostateDrive: v })}
+        />
+        <SwitchRow
+          label="Think ahead"
+          hint="Plan a few moves ahead instead of only reacting"
+          on={params.enablePlanning}
+          onToggle={() => onChangeParams({ enablePlanning: !params.enablePlanning })}
+          explain={{
+            open: explain === "planner",
+            onClick: explainProps("planner").onExplain,
           }}
         />
-      </div>
 
-      <div className="sr-color-strip" aria-label="Unified color semantics">
-        <div className="sr-color-strip-row">
-          <span className="dot hue-wheel" />
-          <span>
-            <strong>360° Hue</strong> = 2D stance (core <em>b</em>, rim <em>s</em>)
-          </span>
-        </div>
-        <div className="sr-color-strip-row">
-          <span className="dot amber" />
-          <span>
-            <strong>▲ ◎ ◆</strong> Drag from top toolbar · click any entity to edit
-          </span>
-        </div>
+        <p className="sr-flat-note">
+          Each agent's colour shows its view: the centre is what it believes, the rim what it says.
+        </p>
       </div>
+      {explain && (
+        <SlotExplainerPanel
+          key={explain}
+          which={explain}
+          anchor={explainAnchor}
+          params={params}
+          agent={agent}
+          snapshot={snapshot}
+          W={W}
+          onTry={onTryScenario}
+          onClose={() => setExplain(null)}
+          gap={30}
+        />
+      )}
     </div>
   );
 }

@@ -111,7 +111,7 @@ function ChevronDownIcon({ rotated = false, size = 16 }: { rotated?: boolean; si
  * Plain continuous slider: label + value, the track, and what each end means.
  * The "?" opens the SlotExplainerPanel (plain explanation → curve → math).
  */
-function ExplainButton({ open, onClick }: { open?: boolean; onClick: (from: HTMLElement) => void }) {
+export function ExplainButton({ open, onClick }: { open?: boolean; onClick: (from: HTMLElement) => void }) {
   return (
     <button
       type="button"
@@ -126,7 +126,7 @@ function ExplainButton({ open, onClick }: { open?: boolean; onClick: (from: HTML
   );
 }
 
-function MarkedSlider({
+export function MarkedSlider({
   label,
   value,
   left,
@@ -250,8 +250,8 @@ function SlotDropdownBody({
           <MarkedSlider
             label="Sensitivity to disagreement"
             value={params.bmsSelectivity}
-            left="Disagreement barely matters"
-            right="Slight disagreement breaks trust"
+            left="Thick-skinned"
+            right="Thin-skinned"
             disabled={slotBypassed}
             onChange={(v) => onChangeParams({ bmsSelectivity: v })}
             {...explainProps("intolerance")}

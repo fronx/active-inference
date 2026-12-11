@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import {
+  describeGroupState,
   beliefVecColor,
   beliefVecRGB,
   clamp,
@@ -585,6 +586,10 @@ export function RightLensDock({
   const treeHitX = useRef(new Float64Array(FIELD_N));
   const treeHitY = useRef(new Float64Array(FIELD_N));
   const draggingPipIdRef = useRef<number | null>(null);
+  /** A press on the belief map that has not moved yet: a click selects, a drag moves the selection */
+  const pendingPipRef = useRef<{ x: number; y: number; hitId: number | null; dragId: number } | null>(
+    null,
+  );
   const draggingPipInfIdRef = useRef<number | null>(null);
   const frameModRef = useRef(0);
   const uiRef = useRef({
@@ -700,12 +705,32 @@ export function RightLensDock({
       }
     }
     const modKey = e.shiftKey || e.metaKey || e.ctrlKey;
-    const alreadyInMulti =
-      bestId !== null && selectedIds.length > 1 && selectedIds.includes(bestId);
     if (modKey) {
       onSelectAgent(bestId, true);
       return;
     }
+
+    // Respect the selection: a drag moves the selected agent's belief, wherever it starts.
+    // (With several selected, the one whose dot is nearest the press.) A plain click on
+    // another dot still selects that dot, decided on release.
+    const selectedAlive = selectedIds.filter((id) => beliefHitX.current[id] >= 0);
+    if (selectedAlive.length > 0) {
+      let dragId = selectedAlive[selectedAlive.length - 1];
+      let nearest = Infinity;
+      for (const id of selectedAlive) {
+        const d = Math.hypot(px - beliefHitX.current[id], py - beliefHitY.current[id]);
+        if (d < nearest) {
+          nearest = d;
+          dragId = id;
+        }
+      }
+      pendingPipRef.current = { x: e.clientX, y: e.clientY, hitId: bestId, dragId };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    const alreadyInMulti =
+      bestId !== null && selectedIds.length > 1 && selectedIds.includes(bestId);
     if (!alreadyInMulti) {
       onSelectAgent(bestId, false);
     }
@@ -779,12 +804,26 @@ export function RightLensDock({
       onDragInfluenceBelief(draggingPipInfIdRef.current, bx, by);
       return;
     }
+    const pending = pendingPipRef.current;
+    if (pending && Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 3) {
+      // It's a drag: start moving the selected agent's belief
+      draggingPipIdRef.current = pending.dragId;
+      pendingPipRef.current = null;
+    }
     if (draggingPipIdRef.current === null) return;
     const [bx, by] = pipClientToBelief(e);
     onDragBelief(draggingPipIdRef.current, bx, by);
   };
 
   const handleBeliefPointerUp = () => {
+    const pending = pendingPipRef.current;
+    if (pending) {
+      // A click without dragging: select the dot under the pointer (empty space keeps the selection)
+      pendingPipRef.current = null;
+      if (pending.hitId !== null && !selectedIds.includes(pending.hitId)) {
+        onSelectAgent(pending.hitId, false);
+      }
+    }
     if (draggingPipInfIdRef.current !== null) {
       draggingPipInfIdRef.current = null;
     }
@@ -931,9 +970,9 @@ export function RightLensDock({
             />
             <div className="sr-pip-caption">
               <span>
-                {snapshot.influences.length > 0
-                  ? "drag dots or ◆ influences"
-                  : "drag any dot to edit b"}
+                {selectedIds.length > 0
+                  ? "drag to move the selected belief · click a dot to switch"
+                  : "drag a dot to move its belief"}
               </span>
               <span>violet = mask s</span>
             </div>
@@ -952,8 +991,8 @@ export function RightLensDock({
           >
             <span className="sr-pip-caret">{openSections.tree ? "▾" : "▸"}</span>
             <strong>Emergent Tree</strong>
-            <span className="sr-pip-sub">
-              {m.treeDepth >= 1 ? `${m.treeDepth + 1} tiers` : "Flat"}
+            <span className="sr-pip-sub" title="What is measured in the group right now">
+              {describeGroupState(m, params.enableAif)}
             </span>
           </button>
           <button

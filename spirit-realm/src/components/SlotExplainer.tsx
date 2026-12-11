@@ -376,6 +376,7 @@ export function SlotExplainerPanel({
   W,
   onTry,
   onClose,
+  gap = 12,
 }: {
   which: ExplainKey;
   anchor: HTMLElement | null;
@@ -387,6 +388,8 @@ export function SlotExplainerPanel({
   /** Runs this control's "Try it" scenario (omit to hide the button) */
   onTry?: (key: ExplainKey) => void;
   onClose: () => void;
+  /** Space between the anchor's edge and the panel */
+  gap?: number;
 }) {
   const [showMath, setShowMath] = useState(false);
   const [bowlMode, setBowlMode] = useState<"single" | "competing">("competing");
@@ -400,7 +403,6 @@ export function SlotExplainerPanel({
     if (!anchor) return;
     const place = () => {
       const r = anchor.getBoundingClientRect();
-      const gap = 12;
       const vw = window.innerWidth;
       let left: number;
       if (vw - r.right - gap * 2 >= width) left = r.right + gap;
@@ -424,7 +426,7 @@ export function SlotExplainerPanel({
       window.removeEventListener("scroll", place, true);
     };
     // Re-run once the panel exists (to measure it) and whenever the math section opens or closes
-  }, [anchor, width, placed]);
+  }, [anchor, width, placed, gap]);
 
   // Escape closes this panel first, leaving the box open
   useEffect(() => {

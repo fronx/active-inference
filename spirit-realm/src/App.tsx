@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_FIELD_PARAMS,
-  LAB_DIAL_META,
+  describeGroupState,
   UnifiedFieldEngine,
   type AgentContextAction,
   type AgentOverridePatch,
@@ -15,9 +15,7 @@ import { LearnPanel, type FieldTransitionRequest } from "./components/LearnPanel
 import { RightLensDock, type RightDockState } from "./components/RightLensDock";
 import { NodeContextMenu, type ContextMenuState } from "./components/NodeContextMenu";
 import { SelectionDock, type FieldEntitySelection } from "./components/SelectionDock";
-import type { GlideViewState } from "./components/GlideProgressBar";
 import { TimelineDock } from "./components/TimelineDock";
-import { VisualKey } from "./components/VisualKey";
 
 interface ActiveGlide {
   id: string;
@@ -33,45 +31,6 @@ interface ActiveGlide {
   completedOnce?: boolean;
   trackBeacon?: "edgeLeaf" | "apex";
   targetAgentId?: number;
-}
-
-function buildGlideView(g: ActiveGlide, curParams: FieldParams): GlideViewState {
-  const dials = LAB_DIAL_META.map((m) => {
-    const from = (g.start[m.key] as number) ?? 0;
-    const to = (g.target[m.key] as number) ?? 0;
-    const current = (curParams[m.key] as number) ?? 0;
-    return {
-      key: m.key,
-      label: m.label,
-      shortLabel: m.shortLabel,
-      from,
-      to,
-      current,
-      changed: Math.abs(to - from) >= 0.015,
-    };
-  });
-  let beaconChange: string | null = null;
-  if (
-    g.start.beaconActive !== g.target.beaconActive ||
-    (g.target.beaconActive && g.start.beaconMode !== g.target.beaconMode)
-  ) {
-    beaconChange = !g.target.beaconActive
-      ? "Beacon OFF"
-      : g.target.beaconMode === "predator"
-        ? "Predator ON"
-        : "Counter-Reality ON";
-  }
-  return {
-    id: g.id,
-    fromLabel: g.fromLabel,
-    label: g.label,
-    progress: g.progress,
-    autoPlaying: g.autoPlaying,
-    holdPaused: g.holdPaused,
-    scrubbing: g.scrubbing,
-    dials,
-    beaconChange,
-  };
 }
 
 const BASE_TIME_SCALE = 0.5;
@@ -100,7 +59,6 @@ export default function App() {
   const [selectedEntity, setSelectedEntity] = useState<FieldEntitySelection | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [activePreset, setActivePreset] = useState<string | null>("flock");
-  const [glideView, setGlideView] = useState<GlideViewState | null>(null);
   const [projection, setProjection] = useState<ViewProjection>("space");
   const [rightDock, setRightDock] = useState<RightDockState>({
     belief: true,
@@ -110,7 +68,6 @@ export default function App() {
     errors: false,
     bowls: false,
   });
-  const [keyOpen, setKeyOpen] = useState(false);
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
 
@@ -263,14 +220,14 @@ export default function App() {
         let morphed: FieldParams | null = null;
 
         if (g && g.autoPlaying && !g.scrubbing) {
-          g.progress = Math.min(1, g.progress + dtSim / Math.max(0.2, g.duration));
+          // Glides are UI transitions: advance in wall-clock time, independent of sim speed
+          g.progress = Math.min(1, g.progress + elapsed / Math.max(0.2, g.duration));
           const nextP = applyGlideAtProgress(g, eng);
           morphed = nextP;
           if (g.progress >= 1) {
             g.autoPlaying = false;
             const selTarget = g.targetAgentId;
             setParams(nextP);
-            setGlideView(buildGlideView(g, nextP));
             if (selTarget !== undefined && !g.completedOnce) {
               g.completedOnce = true;
               setSelectedIds([selTarget]);
@@ -287,7 +244,6 @@ export default function App() {
           lastUiTs = now;
           if (morphed && g) {
             setParams(morphed);
-            setGlideView(buildGlideView(g, morphed));
           }
           setSnapshot(eng.snapshot());
         }
@@ -306,11 +262,9 @@ export default function App() {
       const g = glideRef.current;
       if (reset) {
         glideRef.current = null;
-        setGlideView(null);
       } else if (g) {
         g.autoPlaying = false;
         g.holdPaused = true;
-        setGlideView(buildGlideView(g, next));
       }
       const eng = engineRef.current;
       if (eng) {
@@ -336,7 +290,6 @@ export default function App() {
       const eng = engineRef.current;
       if (!eng) return;
       glideRef.current = null;
-      setGlideView(null);
       const next: FieldParams = { ...DEFAULT_FIELD_PARAMS, ...patch };
       eng.reset(next, seedRef.current);
       if (warmupSec > 0) {
@@ -385,7 +338,7 @@ export default function App() {
 
     const nextGlide: ActiveGlide = {
       id: req.id,
-      fromLabel: live.metrics.regimeLabel,
+      fromLabel: describeGroupState(live.metrics, paramsRef.current.enableAif),
       label: req.label,
       start,
       target,
@@ -398,90 +351,9 @@ export default function App() {
     };
     glideRef.current = nextGlide;
     setActivePreset(req.id);
-    setGlideView(buildGlideView(nextGlide, start));
     if (!req.trackBeacon) setSelectedIds([]);
     setPlaying(true);
   }, []);
-
-  const handleGlideScrubStart = useCallback(() => {
-    const g = glideRef.current;
-    if (!g) return;
-    g.scrubbing = true;
-    g.autoPlaying = false;
-    setGlideView(buildGlideView(g, paramsRef.current));
-  }, []);
-
-  const handleGlideScrub = useCallback(
-    (progress: number) => {
-      const g = glideRef.current;
-      const eng = engineRef.current;
-      if (!g || !eng) return;
-      g.scrubbing = true;
-      g.autoPlaying = false;
-      g.progress = Math.max(0, Math.min(1, progress));
-      const nextP = applyGlideAtProgress(g, eng);
-      setParams(nextP);
-      setGlideView(buildGlideView(g, nextP));
-      const live = eng.liveView();
-      canvasDrawRef.current?.(live, nextP);
-      pipDrawRef.current?.(live, nextP);
-    },
-    [applyGlideAtProgress],
-  );
-
-  const handleGlideScrubEnd = useCallback(() => {
-    const g = glideRef.current;
-    if (!g) return;
-    g.scrubbing = false;
-    if (!g.holdPaused && g.progress < 0.99) {
-      g.autoPlaying = true;
-      setPlaying(true);
-    }
-    setGlideView(buildGlideView(g, paramsRef.current));
-  }, []);
-
-  const handleGlideToggleHold = useCallback(() => {
-    const g = glideRef.current;
-    const eng = engineRef.current;
-    if (!g || !eng) return;
-    if (g.progress >= 0.99) {
-      g.progress = 0;
-      g.holdPaused = false;
-      g.scrubbing = false;
-      g.autoPlaying = true;
-      const nextP = applyGlideAtProgress(g, eng);
-      setParams(nextP);
-      setGlideView(buildGlideView(g, nextP));
-      setPlaying(true);
-      return;
-    }
-    if (g.autoPlaying) {
-      g.autoPlaying = false;
-      g.holdPaused = true;
-    } else {
-      g.holdPaused = false;
-      g.autoPlaying = true;
-      setPlaying(true);
-    }
-    setGlideView(buildGlideView(g, paramsRef.current));
-  }, [applyGlideAtProgress]);
-
-  const handleGlideReplay = useCallback(() => {
-    const g = glideRef.current;
-    const eng = engineRef.current;
-    if (!g || !eng) return;
-    g.progress = 0;
-    g.holdPaused = false;
-    g.scrubbing = false;
-    g.autoPlaying = true;
-    const nextP = applyGlideAtProgress(g, eng);
-    setParams(nextP);
-    setGlideView(buildGlideView(g, nextP));
-    const live = eng.liveView();
-    canvasDrawRef.current?.(live, nextP);
-    pipDrawRef.current?.(live, nextP);
-    setPlaying(true);
-  }, [applyGlideAtProgress]);
 
   const handleTriggerEvent = useCallback((kind: FieldEventKind) => {
     const eng = engineRef.current;
@@ -508,7 +380,6 @@ export default function App() {
     if (glideRef.current) {
       glideRef.current.autoPlaying = false;
       glideRef.current.holdPaused = true;
-      setGlideView(buildGlideView(glideRef.current, paramsRef.current));
     }
     paramsRef.current = { ...paramsRef.current, beaconX: x, beaconY: y };
     eng.setBeaconDragged(true, x, y);
@@ -549,7 +420,6 @@ export default function App() {
     setSelectedEntity(entity);
     if (entity !== null) {
       setSelectedIds([]);
-      setKeyOpen(false);
     }
   }, []);
 
@@ -559,9 +429,7 @@ export default function App() {
     if (glideRef.current) {
       glideRef.current.autoPlaying = false;
       glideRef.current.holdPaused = true;
-      setGlideView(buildGlideView(glideRef.current, paramsRef.current));
     }
-    setKeyOpen(false);
     setSelectedIds([]);
     if (kind === "influence") {
       const created = eng.addInfluence(wx, wy);
@@ -731,7 +599,6 @@ export default function App() {
       if (!toggle) setSelectedIds([]);
       return;
     }
-    setKeyOpen(false);
     setSelectedEntity(null);
     setRightDock((prev) => ({ ...prev, mind: true }));
     setSelectedIds((prev) => {
@@ -746,7 +613,6 @@ export default function App() {
     setSelectedIds((prev) => {
       const next = additive ? Array.from(new Set([...prev, ...ids])) : ids;
       if (next.length > 0) {
-        setKeyOpen(false);
         setSelectedEntity(null);
         setRightDock((d) => ({ ...d, mind: true }));
       }
@@ -755,19 +621,8 @@ export default function App() {
   }, []);
 
   const handleToggleDockSection = useCallback((key: keyof RightDockState) => {
-    setKeyOpen(false);
     setRightDock((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
-
-  const handleTogglePlanning = useCallback(() => {
-    const nextOn = !paramsRef.current.enablePlanning;
-    handleChangeParams({ enablePlanning: nextOn }, false);
-    if (nextOn) {
-      setSelectedIds((prev) =>
-        prev.length > 0 ? prev : [engineRef.current?.metrics.apexId ?? 0],
-      );
-    }
-  }, [handleChangeParams]);
 
   const handleHealAll = useCallback(() => {
     const eng = engineRef.current;
@@ -791,7 +646,6 @@ export default function App() {
     const eng = engineRef.current;
     if (!eng) return;
     glideRef.current = null;
-    setGlideView(null);
     eng.reset(paramsRef.current, seedRef.current);
     setSelectedIds([]);
     setContextMenu(null);
@@ -803,7 +657,6 @@ export default function App() {
   }, []);
 
   const eng = engineRef.current!;
-  const m = snapshot.metrics;
   const primarySelectedId =
     selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : null;
   const handleSelectStepIdx = useCallback((idx: number) => {
@@ -880,106 +733,18 @@ export default function App() {
         <div className="sr-brand">
           <span className="sr-logo-orb" />
           <h1>Spirit Realm</h1>
-
-
-          <button
-            type="button"
-            className={`sr-plan-btn${params.enablePlanning ? " active" : ""}`}
-            onClick={handleTogglePlanning}
-            title="Multi-step Expected Free Energy G(π) planning: anticipatory predator evasion, imagined-future ghost arcs & curiosity vs strategic PIMO"
-          >
-            {params.enablePlanning ? "G(π): ON" : "G(π) Plan"}
-          </button>
         </div>
 
-        <div className="sr-hud-metrics">
-          {snapshot.beacon.active && snapshot.beacon.mode === "predator" && (
-            <div
-              className="sr-hud-pill"
-              title={
-                snapshot.beacon.predConverted
-                  ? "Predator converted by group Active Inference pull"
-                  : "Living agents surviving predator strikes"
-              }
-            >
-              <span>{snapshot.beacon.predConverted ? "Predator" : "Alive"}</span>
-              <strong
-                className={
-                  snapshot.beacon.predConverted
-                    ? "mint"
-                    : m.aliveCount === 24
-                      ? "mint"
-                      : m.aliveCount > 18
-                        ? "amber"
-                        : "coral"
-                }
-              >
-                {snapshot.beacon.predConverted ? "Tamed" : `${m.aliveCount}/24`}
-              </strong>
-            </div>
-          )}
-          {m.predFollowersCount > 0 && (
-            <div className="sr-hud-pill" title="Agents recruited as followers by a high-confidence Rival Predator">
-              <span>Recruits</span>
-              <strong className="amber">{m.predFollowersCount}</strong>
-            </div>
-          )}
-          {m.apostateCount > 0 && (
-            <div className="sr-hud-pill" title="Endogenous Apostates (PIMO → POMO → Counter-Predator)">
-              <span>Apostates</span>
-              <strong className="orange">{m.apostateCount}</strong>
-            </div>
-          )}
-          {m.convertCount > 0 && (
-            <div className="sr-hud-pill" title="Environment passersby evangelized & converted by high collective certainty">
-              <span>Converts</span>
-              <strong className="amber">{m.convertCount}</strong>
-            </div>
-          )}
-          {m.enragedCount > 0 && (
-            <div className="sr-hud-pill" title="Environment passersby enraged by black-and-white backlash into counter-predators">
-              <span>Enraged</span>
-              <strong className="orange">{m.enragedCount}</strong>
-            </div>
-          )}
-          {snapshot.influences.length > 0 && (
-            <div
-              className="sr-hud-pill"
-              title="Placed External Influence diamonds (◆): drag in Space or Belief Space; right-click to remove"
-            >
-              <span>Influences</span>
-              <strong className="mint">{snapshot.influences.length}</strong>
-            </div>
-          )}
-          <div className="sr-hud-pill" title="Local coherence inside trusted neighborhoods">
-            <span>Coherence</span>
-            <strong className="mint">{Math.round(m.localCoherence * 100)}%</strong>
-          </div>
-          <div className="sr-hud-pill" title="Global belief uniformity across all agents">
-            <span>Consensus</span>
-            <strong className="coral">{Math.round(m.globalConsensus * 100)}%</strong>
-          </div>
-          <div className="sr-hud-pill" title="Emergent directed asymmetry & authority concentration">
-            <span>Hierarchy</span>
-            <strong className="amber">{Math.round(m.hierarchyAsymmetry * 100)}%</strong>
-          </div>
-          <div className="sr-hud-pill" title="Emergent clusters (Bundles in 2D Plurality, Camps in 1D Tribes)">
-            <span>Clusters</span>
-            <strong>{m.clusterCount}</strong>
-          </div>
-          <div className="sr-hud-pill" title="Spontaneous PIMO individuals (inner belief ≠ outer mask)">
-            <span>PIMO</span>
-            <strong className="violet">{m.pimoCount}</strong>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          className={`sr-key-btn${keyOpen ? " active" : ""}`}
-          onClick={() => setKeyOpen((o) => !o)}
-        >
-          Key
-        </button>
+        {/* Play controls, time, latest events and speed live in the top bar */}
+        <TimelineDock
+          playing={playing}
+          speed={speed}
+          simTime={snapshot.t}
+          onTogglePlay={() => setPlaying((p) => !p)}
+          onStep={handleStepOnce}
+          onReset={handleReset}
+          onSpeed={setSpeed}
+        />
       </header>
 
       {/* ONE Unified Left Sidebar: Step 01 / Spirit Lab + Steps 02–10 Math Tour + Floating Onboarding Bubbles */}
@@ -992,12 +757,6 @@ export default function App() {
         selectedId={primarySelectedId}
         activePreset={activePreset}
         onSelectPreset={setActivePreset}
-        glideView={glideView}
-        onGlideScrubStart={handleGlideScrubStart}
-        onGlideScrub={handleGlideScrub}
-        onGlideScrubEnd={handleGlideScrubEnd}
-        onGlideToggleHold={handleGlideToggleHold}
-        onGlideReplay={handleGlideReplay}
         onSelectAgent={handleSelectAgent}
         onTransitionTo={handleTransitionTo}
         onChangeParams={handleChangeParams}
@@ -1067,20 +826,7 @@ export default function App() {
       />
 
       {/* Unified Color & State Key */}
-      <VisualKey open={keyOpen} onClose={() => setKeyOpen(false)} />
 
-      {/* Bottom Live Timeline & Event Trail Dock (starts right of full-height left sidebar!) */}
-      <TimelineDock
-        playing={playing}
-        speed={speed}
-        simTime={snapshot.t}
-        events={eng.events}
-        leftInsetPx={leftPanelInsetPx}
-        onTogglePlay={() => setPlaying((p) => !p)}
-        onStep={handleStepOnce}
-        onReset={handleReset}
-        onSpeed={setSpeed}
-      />
     </div>
   );
 }

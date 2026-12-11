@@ -388,8 +388,8 @@ export function NodeContextMenu({
         />
         <OverrideSlider
           label="Sensitivity to disagreement"
-          leftHint="0% Barely matters"
-          rightHint="100% Breaks trust"
+          leftHint="Thick-skinned"
+          rightHint="Thin-skinned"
           summary={bmsSum}
           globalVal={params.bmsSelectivity}
           onChange={(v) => onSetOverrides(activeIds, { bmsSelectivity: v })}

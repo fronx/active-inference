@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_FIELD_PARAMS,
+  LAB_DIAL_META,
   UnifiedFieldEngine,
   type AgentContextAction,
   type AgentOverridePatch,
@@ -14,17 +15,61 @@ import { LabSidebar } from "./components/LabSidebar";
 import { RightLensDock, type RightDockState } from "./components/RightLensDock";
 import { NodeContextMenu, type ContextMenuState } from "./components/NodeContextMenu";
 import { SelectionDock } from "./components/SelectionDock";
+import type { GlideViewState } from "./components/GlideProgressBar";
 import { TimelineDock } from "./components/TimelineDock";
 import { VisualKey } from "./components/VisualKey";
 
 interface ActiveGlide {
+  id: string;
   label: string;
   start: FieldParams;
   target: FieldParams;
-  elapsed: number;
+  progress: number;
   duration: number;
+  autoPlaying: boolean;
+  holdPaused: boolean;
+  scrubbing: boolean;
+  completedOnce?: boolean;
   trackBeacon?: "edgeLeaf" | "apex";
   targetAgentId?: number;
+}
+
+function buildGlideView(g: ActiveGlide, curParams: FieldParams): GlideViewState {
+  const dials = LAB_DIAL_META.map((m) => {
+    const from = (g.start[m.key] as number) ?? 0;
+    const to = (g.target[m.key] as number) ?? 0;
+    const current = (curParams[m.key] as number) ?? 0;
+    return {
+      key: m.key,
+      label: m.label,
+      shortLabel: m.shortLabel,
+      from,
+      to,
+      current,
+      changed: Math.abs(to - from) >= 0.015,
+    };
+  });
+  let beaconChange: string | null = null;
+  if (
+    g.start.beaconActive !== g.target.beaconActive ||
+    (g.target.beaconActive && g.start.beaconMode !== g.target.beaconMode)
+  ) {
+    beaconChange = !g.target.beaconActive
+      ? "Beacon OFF"
+      : g.target.beaconMode === "predator"
+        ? "Predator ON"
+        : "Counter-Reality ON";
+  }
+  return {
+    id: g.id,
+    label: g.label,
+    progress: g.progress,
+    autoPlaying: g.autoPlaying,
+    holdPaused: g.holdPaused,
+    scrubbing: g.scrubbing,
+    dials,
+    beaconChange,
+  };
 }
 
 const BASE_TIME_SCALE = 0.5;
@@ -52,7 +97,7 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [activePreset, setActivePreset] = useState<string | null>("flock");
-  const [activeMorphLabel, setActiveMorphLabel] = useState<string | null>(null);
+  const [glideView, setGlideView] = useState<GlideViewState | null>(null);
   const [projection, setProjection] = useState<ViewProjection>("space");
   const [rightDock, setRightDock] = useState<RightDockState>({
     belief: true,
@@ -122,6 +167,55 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [contextMenu]);
 
+  const applyGlideAtProgress = useCallback(
+    (g: ActiveGlide, eng: UnifiedFieldEngine): FieldParams => {
+      const s = smoothstep(g.progress);
+      const nextP: FieldParams = { ...paramsRef.current };
+      for (const key of SMOOTH_KEYS) {
+        const aVal = g.start[key] as number;
+        const bVal = g.target[key] as number;
+        (nextP as unknown as Record<string, number>)[key] = aVal + (bVal - aVal) * s;
+      }
+      const useStartBeacon = g.progress < 0.08;
+      nextP.beaconActive = useStartBeacon ? g.start.beaconActive : g.target.beaconActive;
+      nextP.beaconMode = useStartBeacon ? g.start.beaconMode : g.target.beaconMode;
+
+      if (g.trackBeacon) {
+        let tx = g.target.beaconX;
+        let ty = g.target.beaconY;
+        let chosenId = g.targetAgentId;
+        if (g.trackBeacon === "apex") {
+          const apexId = eng.metrics.apexId >= 0 ? eng.metrics.apexId : 0;
+          chosenId = apexId;
+          tx = eng.agents[apexId].x;
+          ty = eng.agents[apexId].y;
+        } else if (g.trackBeacon === "edgeLeaf") {
+          const leaf =
+            [...eng.agents]
+              .filter((a) => a.alive && a.parentId >= 0)
+              .sort((a, b) => b.tierDepth - a.tierDepth || b.exposure - a.exposure)[0] ??
+            [...eng.agents].filter((a) => a.alive).sort((a, b) => b.exposure - a.exposure)[0];
+          if (leaf) {
+            chosenId = leaf.id;
+            tx = leaf.x;
+            ty = leaf.y;
+          }
+        }
+        g.targetAgentId = chosenId;
+        nextP.beaconX = g.start.beaconX + (tx - g.start.beaconX) * s;
+        nextP.beaconY = g.start.beaconY + (ty - g.start.beaconY) * s;
+      } else if (nextP.beaconActive && nextP.beaconMode !== "predator") {
+        nextP.beaconX = g.start.beaconX + (g.target.beaconX - g.start.beaconX) * s;
+        nextP.beaconY = g.start.beaconY + (g.target.beaconY - g.start.beaconY) * s;
+      }
+
+      eng.setParams(nextP);
+      paramsRef.current = nextP;
+      return nextP;
+    },
+    [],
+  );
+
   // Single unified 60fps imperative Canvas loop + 12Hz React UI commit (stops completely when paused or tab-hidden!)
   useEffect(() => {
     if (!playing) return;
@@ -152,57 +246,19 @@ export default function App() {
         const g = glideRef.current;
         let morphed: FieldParams | null = null;
 
-        if (g) {
-          g.elapsed += dtSim;
-          const u = Math.min(1, g.elapsed / g.duration);
-          const s = smoothstep(u);
-          const nextP: FieldParams = { ...paramsRef.current };
-          for (const key of SMOOTH_KEYS) {
-            const aVal = g.start[key] as number;
-            const bVal = g.target[key] as number;
-            (nextP as unknown as Record<string, number>)[key] = aVal + (bVal - aVal) * s;
-          }
-          nextP.beaconActive = g.target.beaconActive;
-          nextP.beaconMode = g.target.beaconMode;
-
-          if (g.trackBeacon) {
-            let tx = g.target.beaconX;
-            let ty = g.target.beaconY;
-            let chosenId = g.targetAgentId;
-            if (g.trackBeacon === "apex") {
-              const apexId = eng.metrics.apexId >= 0 ? eng.metrics.apexId : 0;
-              chosenId = apexId;
-              tx = eng.agents[apexId].x;
-              ty = eng.agents[apexId].y;
-            } else if (g.trackBeacon === "edgeLeaf") {
-              const leaf =
-                [...eng.agents]
-                  .filter((a) => a.alive && a.parentId >= 0)
-                  .sort((a, b) => b.tierDepth - a.tierDepth || b.exposure - a.exposure)[0] ??
-                [...eng.agents].filter((a) => a.alive).sort((a, b) => b.exposure - a.exposure)[0];
-              if (leaf) {
-                chosenId = leaf.id;
-                tx = leaf.x;
-                ty = leaf.y;
-              }
-            }
-            g.targetAgentId = chosenId;
-            nextP.beaconX = g.start.beaconX + (tx - g.start.beaconX) * s;
-            nextP.beaconY = g.start.beaconY + (ty - g.start.beaconY) * s;
-          } else if (g.target.beaconActive && g.target.beaconMode !== "predator") {
-            nextP.beaconX = g.start.beaconX + (g.target.beaconX - g.start.beaconX) * s;
-            nextP.beaconY = g.start.beaconY + (g.target.beaconY - g.start.beaconY) * s;
-          }
-
-          eng.setParams(nextP);
-          paramsRef.current = nextP;
+        if (g && g.autoPlaying && !g.scrubbing) {
+          g.progress = Math.min(1, g.progress + dtSim / Math.max(0.2, g.duration));
+          const nextP = applyGlideAtProgress(g, eng);
           morphed = nextP;
-          if (u >= 1) {
+          if (g.progress >= 1) {
+            g.autoPlaying = false;
             const selTarget = g.targetAgentId;
-            glideRef.current = null;
-            setActiveMorphLabel(null);
             setParams(nextP);
-            if (selTarget !== undefined) setSelectedIds([selTarget]);
+            setGlideView(buildGlideView(g, nextP));
+            if (selTarget !== undefined && !g.completedOnce) {
+              g.completedOnce = true;
+              setSelectedIds([selTarget]);
+            }
           }
         }
 
@@ -213,7 +269,10 @@ export default function App() {
 
         if (now - lastUiTs >= 84) {
           lastUiTs = now;
-          if (morphed) setParams(morphed);
+          if (morphed && g) {
+            setParams(morphed);
+            setGlideView(buildGlideView(g, morphed));
+          }
           setSnapshot(eng.snapshot());
         }
       }
@@ -222,14 +281,21 @@ export default function App() {
 
     rafId = window.requestAnimationFrame(frame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [playing]);
+  }, [playing, applyGlideAtProgress]);
 
   const handleChangeParams = useCallback((patch: Partial<FieldParams>, reset = false) => {
-    glideRef.current = null;
-    setActiveMorphLabel(null);
     setParams((prev) => {
       const next = { ...prev, ...patch };
       paramsRef.current = next;
+      const g = glideRef.current;
+      if (reset) {
+        glideRef.current = null;
+        setGlideView(null);
+      } else if (g) {
+        g.autoPlaying = false;
+        g.holdPaused = true;
+        setGlideView(buildGlideView(g, next));
+      }
       const eng = engineRef.current;
       if (eng) {
         if (reset) {
@@ -254,7 +320,7 @@ export default function App() {
       const eng = engineRef.current;
       if (!eng) return;
       glideRef.current = null;
-      setActiveMorphLabel(null);
+      setGlideView(null);
       const next: FieldParams = { ...DEFAULT_FIELD_PARAMS, ...patch };
       eng.reset(next, seedRef.current);
       if (warmupSec > 0) {
@@ -300,19 +366,104 @@ export default function App() {
       beaconY: start.beaconY,
     });
 
-    glideRef.current = {
+    const nextGlide: ActiveGlide = {
+      id: req.id,
       label: req.label,
       start,
       target,
-      elapsed: 0,
+      progress: 0,
       duration: req.duration ?? 2.4,
+      autoPlaying: true,
+      holdPaused: false,
+      scrubbing: false,
       trackBeacon: req.trackBeacon,
     };
+    glideRef.current = nextGlide;
     setActivePreset(req.id);
-    setActiveMorphLabel(req.label);
+    setGlideView(buildGlideView(nextGlide, start));
     if (!req.trackBeacon) setSelectedIds([]);
     setPlaying(true);
   }, []);
+
+  const handleGlideScrubStart = useCallback(() => {
+    const g = glideRef.current;
+    if (!g) return;
+    g.scrubbing = true;
+    g.autoPlaying = false;
+    setGlideView(buildGlideView(g, paramsRef.current));
+  }, []);
+
+  const handleGlideScrub = useCallback(
+    (progress: number) => {
+      const g = glideRef.current;
+      const eng = engineRef.current;
+      if (!g || !eng) return;
+      g.scrubbing = true;
+      g.autoPlaying = false;
+      g.progress = Math.max(0, Math.min(1, progress));
+      const nextP = applyGlideAtProgress(g, eng);
+      setParams(nextP);
+      setGlideView(buildGlideView(g, nextP));
+      const live = eng.liveView();
+      canvasDrawRef.current?.(live, nextP);
+      pipDrawRef.current?.(live, nextP);
+    },
+    [applyGlideAtProgress],
+  );
+
+  const handleGlideScrubEnd = useCallback(() => {
+    const g = glideRef.current;
+    if (!g) return;
+    g.scrubbing = false;
+    if (!g.holdPaused && g.progress < 0.99) {
+      g.autoPlaying = true;
+      setPlaying(true);
+    }
+    setGlideView(buildGlideView(g, paramsRef.current));
+  }, []);
+
+  const handleGlideToggleHold = useCallback(() => {
+    const g = glideRef.current;
+    const eng = engineRef.current;
+    if (!g || !eng) return;
+    if (g.progress >= 0.99) {
+      g.progress = 0;
+      g.holdPaused = false;
+      g.scrubbing = false;
+      g.autoPlaying = true;
+      const nextP = applyGlideAtProgress(g, eng);
+      setParams(nextP);
+      setGlideView(buildGlideView(g, nextP));
+      setPlaying(true);
+      return;
+    }
+    if (g.autoPlaying) {
+      g.autoPlaying = false;
+      g.holdPaused = true;
+    } else {
+      g.holdPaused = false;
+      g.autoPlaying = true;
+      setPlaying(true);
+    }
+    setGlideView(buildGlideView(g, paramsRef.current));
+  }, [applyGlideAtProgress]);
+
+  const handleGlideReplay = useCallback(() => {
+    const g = glideRef.current;
+    const eng = engineRef.current;
+    if (!g || !eng) return;
+    g.progress = 0;
+    g.holdPaused = false;
+    g.scrubbing = false;
+    g.autoPlaying = true;
+    const nextP = applyGlideAtProgress(g, eng);
+    setParams(nextP);
+    setGlideView(buildGlideView(g, nextP));
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, nextP);
+    pipDrawRef.current?.(live, nextP);
+    setPlaying(true);
+  }, [applyGlideAtProgress]);
 
   const handleTriggerEvent = useCallback((kind: FieldEventKind) => {
     const eng = engineRef.current;
@@ -336,8 +487,11 @@ export default function App() {
   const handleMoveBeacon = useCallback((x: number, y: number) => {
     const eng = engineRef.current;
     if (!eng || !paramsRef.current.beaconActive) return;
-    glideRef.current = null;
-    setActiveMorphLabel(null);
+    if (glideRef.current) {
+      glideRef.current.autoPlaying = false;
+      glideRef.current.holdPaused = true;
+      setGlideView(buildGlideView(glideRef.current, paramsRef.current));
+    }
     paramsRef.current = { ...paramsRef.current, beaconX: x, beaconY: y };
     eng.setBeaconDragged(true, x, y);
     const live = eng.liveView();
@@ -524,7 +678,7 @@ export default function App() {
     const eng = engineRef.current;
     if (!eng) return;
     glideRef.current = null;
-    setActiveMorphLabel(null);
+    setGlideView(null);
     eng.reset(paramsRef.current, seedRef.current);
     setSelectedIds([]);
     setContextMenu(null);
@@ -711,7 +865,12 @@ export default function App() {
           W={eng.W}
           selectedId={primarySelectedId}
           projection={projection}
-          activeMorphLabel={activeMorphLabel}
+          glideView={glideView}
+          onGlideScrubStart={handleGlideScrubStart}
+          onGlideScrub={handleGlideScrub}
+          onGlideScrubEnd={handleGlideScrubEnd}
+          onGlideToggleHold={handleGlideToggleHold}
+          onGlideReplay={handleGlideReplay}
           onSelectAgent={handleSelectAgent}
           onChangeProjection={setProjection}
           onTransitionTo={handleTransitionTo}
@@ -726,6 +885,12 @@ export default function App() {
           params={params}
           snapshot={snapshot}
           activePreset={activePreset}
+          glideView={glideView}
+          onGlideScrubStart={handleGlideScrubStart}
+          onGlideScrub={handleGlideScrub}
+          onGlideScrubEnd={handleGlideScrubEnd}
+          onGlideToggleHold={handleGlideToggleHold}
+          onGlideReplay={handleGlideReplay}
           onSelectPreset={setActivePreset}
           onChangeParams={handleChangeParams}
           onTransitionTo={handleTransitionTo}

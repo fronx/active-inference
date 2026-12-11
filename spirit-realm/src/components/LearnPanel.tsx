@@ -7,6 +7,7 @@ import {
   type FieldSnapshot,
 } from "../engine/fieldEngine";
 import type { ViewProjection } from "./FieldCanvas";
+import { GlideProgressBar, type GlideViewState } from "./GlideProgressBar";
 import { LiveEquationCard, type EqToken } from "./LiveEquation";
 import {
   BeliefCompass2DSvg,
@@ -31,7 +32,12 @@ interface Props {
   W: Float64Array;
   selectedId: number | null;
   projection: ViewProjection;
-  activeMorphLabel: string | null;
+  glideView: GlideViewState | null;
+  onGlideScrubStart: () => void;
+  onGlideScrub: (progress: number) => void;
+  onGlideScrubEnd: () => void;
+  onGlideToggleHold: () => void;
+  onGlideReplay: () => void;
   onSelectAgent: (id: number | null) => void;
   onChangeProjection: (p: ViewProjection) => void;
   onTransitionTo: (req: FieldTransitionRequest) => void;
@@ -700,7 +706,12 @@ export function LearnPanel({
   W,
   selectedId,
   projection,
-  activeMorphLabel,
+  glideView,
+  onGlideScrubStart,
+  onGlideScrub,
+  onGlideScrubEnd,
+  onGlideToggleHold,
+  onGlideReplay,
   onSelectAgent,
   onChangeProjection,
   onTransitionTo,
@@ -1631,11 +1642,18 @@ export function LearnPanel({
 
         {stepGoals.length > 0 && <TryItGoals goals={stepGoals} doneMap={doneGoals} />}
 
-        {activeMorphLabel && (
-          <div className="sr-essay-gliding">
-            Gliding smoothly → <strong>{activeMorphLabel}</strong>
-          </div>
-        )}
+        <GlideProgressBar
+          glide={glideView}
+          params={params}
+          showDetailsDrawer={true}
+          onScrubStart={onGlideScrubStart}
+          onScrub={onGlideScrub}
+          onScrubEnd={onGlideScrubEnd}
+          onToggleHold={onGlideToggleHold}
+          onReplay={onGlideReplay}
+          onChangeParams={(patch) => onChangeParams(patch, false)}
+          onOpenLab={onOpenLab}
+        />
       </div>
 
       <div className="sr-essay-nav">

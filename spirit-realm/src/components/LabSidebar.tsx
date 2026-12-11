@@ -5,11 +5,18 @@ import type {
   FieldSnapshot,
 } from "../engine/fieldEngine";
 import type { FieldTransitionRequest } from "./LearnPanel";
+import { GlideProgressBar, type GlideViewState } from "./GlideProgressBar";
 
 interface Props {
   params: FieldParams;
   snapshot: FieldSnapshot;
   activePreset: string | null;
+  glideView: GlideViewState | null;
+  onGlideScrubStart: () => void;
+  onGlideScrub: (progress: number) => void;
+  onGlideScrubEnd: () => void;
+  onGlideToggleHold: () => void;
+  onGlideReplay: () => void;
   onSelectPreset: (id: string | null) => void;
   onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
   onTransitionTo: (req: FieldTransitionRequest) => void;
@@ -53,6 +60,12 @@ export function LabSidebar({
   params,
   snapshot,
   activePreset,
+  glideView,
+  onGlideScrubStart,
+  onGlideScrub,
+  onGlideScrubEnd,
+  onGlideToggleHold,
+  onGlideReplay,
   onSelectPreset,
   onChangeParams,
   onTransitionTo,
@@ -189,6 +202,21 @@ export function LabSidebar({
           Flat
         </button>
       </div>
+
+      {glideView && (
+        <div className="sr-lab-glide-wrap">
+          <GlideProgressBar
+            glide={glideView}
+            params={params}
+            showDetailsDrawer={false}
+            onScrubStart={onGlideScrubStart}
+            onScrub={onGlideScrub}
+            onScrubEnd={onGlideScrubEnd}
+            onToggleHold={onGlideToggleHold}
+            onReplay={onGlideReplay}
+          />
+        </div>
+      )}
 
       <div className="sr-chip-group-label">Trigger Events (Keep Sliders)</div>
       <div className="sr-quick-presets sr-compact-chips sr-event-chips">

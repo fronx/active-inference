@@ -346,6 +346,24 @@ export function beliefVecColor(bx: number, by: number, alpha = 1): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+export interface LabDialMeta {
+  key: keyof FieldParams;
+  label: string;
+  shortLabel: string;
+  core: boolean;
+}
+
+export const LAB_DIAL_META: LabDialMeta[] = [
+  { key: "certaintyFeedback", label: "Trust in Certainty (α)", shortLabel: "Certainty (α)", core: true },
+  { key: "bmsSelectivity", label: "Intolerance of Dissent (Π_bms)", shortLabel: "Intolerance (Π)", core: true },
+  { key: "binaryPrior", label: "Binary Worldview (Either-Or)", shortLabel: "Binary Axis", core: true },
+  { key: "conformityCost", label: "Pressure to Fit In (Mask)", shortLabel: "Mask Pressure", core: true },
+  { key: "realityExposure", label: "Reality Exposure", shortLabel: "Reality Exp.", core: true },
+  { key: "predatorSusceptibility", label: "Predator Susceptibility (χ)", shortLabel: "Pred. Susc. (χ)", core: false },
+  { key: "predatorConfidence", label: "Predator Confidence (1/σₚ²)", shortLabel: "Pred. Conf.", core: false },
+  { key: "apostateDrive", label: "Apostate Drive (ρ)", shortLabel: "Apostate (ρ)", core: false },
+];
+
 export const DEFAULT_FIELD_PARAMS: FieldParams = {
   certaintyFeedback: 0,
   bmsSelectivity: 0.18,

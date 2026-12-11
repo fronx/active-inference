@@ -86,6 +86,7 @@ function emptyDecomp(): AgentDecomposition {
     reincCoeff: 0,
     ostracCoeff: 0,
     dwDt: 0,
+    bmsDeltaF: 0,
     devInd: 0,
     perceivedDissent: 0,
     errExt: 0,
@@ -138,6 +139,8 @@ function millipusSlotFor(unitId: number, memberIdx: number): { x: number; y: num
   };
 }
 
+export const STRIKE_RADIUS = 0.088;
+
 export class SpiritRealmEngine {
   public params: RealmParams;
   public t = 0;
@@ -149,17 +152,42 @@ export class SpiritRealmEngine {
   public history: RealmSnapshot[] = [];
 
   private selfTargets: number[] = [];
+  private noiseRand: () => number = mulberry32(1337);
+  // Autonomous hunting predator physics (external Generative Process)
+  private predX = 0.22;
+  private predY = 0.0;
+  private predVx = -0.18;
+  private predVy = 0.08;
+  private predTargetId = -1;
+  private predCooldown = 0;
+  private predAttackFlash = 0;
+  private beaconDragged = false;
+  // Movable collective morphogenetic frame driven strictly by upward threat errors
+  private wholeOffsetX = 0;
+  private wholeOffsetY = 0;
+  private wholeVelX = 0;
+  private wholeVelY = 0;
+  private unitEvadeX = [0, 0, 0];
+  private unitEvadeY = [0, 0, 0];
   private firedFlags = {
     policing: false,
     excomm: false,
     schism: false,
     calmAfterEject: false,
+    firstCasualty: false,
+    disintegrated: false,
   };
 
   constructor(initialParams: RealmParams, seed = 42) {
     this.params = { ...initialParams };
     this.whole = this.makeInitialWhole();
     this.reset(initialParams, seed);
+  }
+
+  private nextGaussian(): number {
+    const u1 = Math.max(1e-7, this.noiseRand());
+    const u2 = this.noiseRand();
+    return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
   }
 
   private makeInitialWhole(): WholeState {
@@ -179,13 +207,55 @@ export class SpiritRealmEngine {
       meanPolicing: 0,
       excommunicatedCount: 0,
       schismUnitCount: 0,
+      aliveCount: N_AGENTS,
+      meanIntegrity: 1,
+      evasionOpenness: 1,
     };
+  }
+
+  public setBeaconDragged(dragging: boolean, x?: number, y?: number): void {
+    this.beaconDragged = dragging;
+    if (x !== undefined && y !== undefined) {
+      this.predVx = clamp((x - this.predX) * 10, -0.7, 0.7);
+      this.predVy = clamp((y - this.predY) * 10, -0.7, 0.7);
+      this.predX = x;
+      this.predY = y;
+      this.params.beaconX = x;
+      this.params.beaconY = y;
+    }
+  }
+
+  public healAll(): void {
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      a.integrity = 1.0;
+      a.alive = true;
+      a.underAttack = false;
+      if (a.standing < 0.1 && i !== this.params.focalNodeId) {
+        a.standing = 1.0;
+      }
+    }
+    this.firedFlags.firstCasualty = false;
+    this.firedFlags.disintegrated = false;
+    this.recomputeMetrics();
   }
 
   public setParams(next: Partial<RealmParams>): void {
     const prevFocalStand = this.params.focalStartStanding;
     const prevFocalId = this.params.focalNodeId;
+    const prevBeaconActive = this.params.beaconActive;
+    const prevBeaconMode = this.params.beaconMode;
     this.params = { ...this.params, ...next };
+
+    if (next.beaconX !== undefined) this.predX = next.beaconX;
+    if (next.beaconY !== undefined) this.predY = next.beaconY;
+    // Turning predator off or switching to Reality heals casualties cleanly for new experiments
+    if (
+      (prevBeaconActive && this.params.beaconActive === false) ||
+      (prevBeaconMode === "predator" && this.params.beaconMode === "reality")
+    ) {
+      this.healAll();
+    }
 
     // Immediate membrane-side intervention when user flips Start Inside <-> Start Outside
     if (
@@ -217,11 +287,28 @@ export class SpiritRealmEngine {
     this.stepCount = 0;
     this.events = [];
     this.history = [];
+    this.noiseRand = mulberry32(seed + 7919);
+    this.predX = params.beaconX;
+    this.predY = params.beaconY;
+    this.predVx = -0.22;
+    this.predVy = 0.10;
+    this.predTargetId = -1;
+    this.predCooldown = 0;
+    this.predAttackFlash = 0;
+    this.beaconDragged = false;
+    this.wholeOffsetX = 0;
+    this.wholeOffsetY = 0;
+    this.wholeVelX = 0;
+    this.wholeVelY = 0;
+    this.unitEvadeX = [0, 0, 0];
+    this.unitEvadeY = [0, 0, 0];
     this.firedFlags = {
       policing: false,
       excomm: false,
       schism: false,
       calmAfterEject: false,
+      firstCasualty: false,
+      disintegrated: false,
     };
 
     const rand = mulberry32(seed);
@@ -317,6 +404,9 @@ export class SpiritRealmEngine {
           freeEnergy: 0,
           strain: 0,
           sensorySignal: 0,
+          integrity: 1.0,
+          alive: true,
+          underAttack: false,
           treeSlotX: slot.x,
           treeSlotY: slot.y,
           neighbors: [],
@@ -376,8 +466,89 @@ export class SpiritRealmEngine {
     const realityVal = -1.0 * shockRamp;
     const spiritVal = 1.0;
 
-    // 1. Compute unit-level and whole-level standing-weighted fields
+    // 0. External Generative Process: Autonomous Hunting Predator (stalks slow/isolated prey; confused by fast aligned flocks!)
+    const pureAIF = Boolean(P.pureAIF);
+    const predActive = P.beaconActive && P.beaconMode === "predator";
+    const autoHunt = predActive && P.predatorAutoHunt !== false && !this.beaconDragged;
+    this.predAttackFlash = Math.max(0, this.predAttackFlash - dt * 3.2);
+    if (this.predCooldown > 0) this.predCooldown = Math.max(0, this.predCooldown - dt);
+
+    if (predActive) {
+      if (autoHunt) {
+        // Choose most vulnerable living target (prefers close, slow/pinned, or isolated stragglers!)
+        let bestTarget = -1;
+        let bestScore = -1e9;
+        for (let i = 0; i < n; i++) {
+          const a = this.agents[i];
+          if (!a.alive) continue;
+          const dist = Math.hypot(a.x - this.predX, a.y - this.predY);
+          const sp = Math.hypot(a.vx, a.vy);
+          // Biological confusion effect: fast, synchronized flock members are harder to lock onto than pinned/isolated targets
+          const syncConfusion = sp > 0.18 && a.neighbors.length >= 3 && a.alignUnit > 0.78 ? 0.55 : 0;
+          const keepBonus = i === this.predTargetId ? 0.18 : 0;
+          const score = -dist * 1.45 - sp * 1.15 - syncConfusion + keepBonus;
+          if (score > bestScore) {
+            bestScore = score;
+            bestTarget = i;
+          }
+        }
+        this.predTargetId = bestTarget;
+
+        if (bestTarget >= 0) {
+          const tgt = this.agents[bestTarget];
+          const dx = tgt.x - this.predX;
+          const dy = tgt.y - this.predY;
+          const dist = Math.hypot(dx, dy) + 1e-4;
+          const tgtSp = Math.hypot(tgt.vx, tgt.vy);
+          // Confusion degrades pursuit precision when locked onto a fast aligned starling!
+          const confused = tgtSp > 0.20 && tgt.neighbors.length >= 3 && tgt.alignUnit > 0.78;
+          const maxPredSp = this.predCooldown > 0 ? 0.26 : confused ? 0.31 : 0.44;
+          const turnGain = this.predCooldown > 0 ? 1.2 : confused ? 1.35 : 2.85;
+
+          // After a strike, bank outward briefly before diving again; when closing in on unconfused prey, latch on to strike!
+          let desVx: number;
+          let desVy: number;
+          if (this.predCooldown > 0) {
+            desVx = -0.75 * (dx / dist) * maxPredSp;
+            desVy = -0.75 * (dy / dist) * maxPredSp;
+          } else if (dist < STRIKE_RADIUS * 1.5 && !confused) {
+            // Engage & latch onto slow/pinned prey to deliver lethal strike instead of overshooting!
+            desVx = tgt.vx + clamp(dx * 5.0, -maxPredSp, maxPredSp);
+            desVy = tgt.vy + clamp(dy * 5.0, -maxPredSp, maxPredSp);
+          } else {
+            desVx = (dx / dist) * maxPredSp;
+            desVy = (dy / dist) * maxPredSp;
+          }
+          const effTurn = dist < STRIKE_RADIUS * 1.5 && !confused ? 7.5 : turnGain;
+          this.predVx += dt * effTurn * (desVx - this.predVx);
+          this.predVy += dt * effTurn * (desVy - this.predVy);
+
+          // Soft arena bounds for predator
+          if (this.predX > 0.86) this.predVx -= dt * 3.0 * (this.predX - 0.86);
+          if (this.predX < -0.86) this.predVx -= dt * 3.0 * (this.predX + 0.86);
+          if (this.predY > 0.50) this.predVy -= dt * 3.0 * (this.predY - 0.50);
+          if (this.predY < -0.50) this.predVy -= dt * 3.0 * (this.predY + 0.50);
+
+          const pSp = Math.hypot(this.predVx, this.predVy) + 1e-4;
+          if (pSp > maxPredSp) {
+            this.predVx = (this.predVx / pSp) * maxPredSp;
+            this.predVy = (this.predVy / pSp) * maxPredSp;
+          }
+          this.predX = clamp(this.predX + dt * this.predVx, -0.92, 0.92);
+          this.predY = clamp(this.predY + dt * this.predVy, -0.54, 0.54);
+          this.params.beaconX = this.predX;
+          this.params.beaconY = this.predY;
+        }
+      } else {
+        this.predTargetId = -1;
+      }
+    } else {
+      this.predTargetId = -1;
+    }
+
+    // 1. Compute unit-level and whole-level standing-weighted fields (living agents only!)
     const unitWsum = new Float64Array(N_UNITS);
+    const unitAliveCnt = new Float64Array(N_UNITS);
     const unitSsum = new Float64Array(N_UNITS);
     const unitPsum = new Float64Array(N_UNITS);
     const unitXsum = new Float64Array(N_UNITS);
@@ -387,8 +558,10 @@ export class SpiritRealmEngine {
 
     for (let i = 0; i < n; i++) {
       const a = this.agents[i];
+      if (!a.alive) continue;
       const w = Math.max(0, a.standing);
       const u = a.unitId;
+      unitAliveCnt[u] += 1;
       unitWsum[u] += w;
       unitSsum[u] += w * a.expression;
       unitPsum[u] += w * a.policing;
@@ -487,9 +660,10 @@ export class SpiritRealmEngine {
     const TRIBE_GAMMA = 2.0;
     const SIGMA_REP = 0.65;
 
-    // Emergent bipolar tribe poles (Unit 2 Blue / Left vs Unit 0 Red / Right) with spontaneous symmetry breaking
+    // Emergent bipolar tribe poles (Unit 2 Blue / Left vs Unit 0 Red / Right)
+    // In Pure AIF, natural Langevin sensory noise breaks symmetry instead of deterministic symBreak!
     const rawDiff = sUnit[0] - sUnit[2];
-    const symBreak = repAmt > 0.05 && Math.abs(rawDiff) < 0.30 ? 0.34 * repAmt : 0;
+    const symBreak = !pureAIF && repAmt > 0.05 && Math.abs(rawDiff) < 0.30 ? 0.34 * repAmt : 0;
     const tribePoleA = clamp(sUnit[2] - symBreak, -1.0, 1.0); // Blue / Left pole
     const tribePoleB = clamp(sUnit[0] + symBreak, -1.0, 1.0); // Red / Right pole
     const piTribe = repAmt > 0.02 ? 5.6 * repAmt * (1 - 0.55 * P.normativeSpirit) : 0.0;
@@ -499,13 +673,45 @@ export class SpiritRealmEngine {
         ? -(1 / TRIBE_GAMMA) * Math.log(1 + Math.exp(-0.5 * TRIBE_GAMMA * piTribe * poleGapSq))
         : 0;
 
+    // Upward threat transmission openness: blind exclusive cults ignore outer alarms; open hierarchies coordinate evasion!
+    const evasionOpenness = clamp(
+      (0.06 + 0.94 * P.realityAccess) * (1 - 0.88 * P.exclusivity * P.normativeSpirit),
+      0,
+      1,
+    );
+    let wholeThreatX = 0;
+    let wholeThreatY = 0;
+    let wholeThreatW = 0;
+    const unitThreatX = [0, 0, 0];
+    const unitThreatY = [0, 0, 0];
+    const unitThreatW = [0, 0, 0];
+
     for (let i = 0; i < n; i++) {
       const a = this.agents[i];
       const u = a.unitId;
+      a.underAttack = false;
+
+      if (!a.alive) {
+        a.sensorySignal = 0;
+        a.neighbors = [];
+        a.decomp = emptyDecomp();
+        nextB[i] = a.belief;
+        nextS[i] = a.expression;
+        nextW[i] = 0;
+        nextP[i] = 0;
+        nextVx[i] = a.vx * Math.exp(-dt * 4.0);
+        nextVy[i] = a.vy * Math.exp(-dt * 4.0);
+        nextX[i] = a.x + dt * nextVx[i];
+        nextY[i] = a.y + dt * nextVy[i];
+        continue;
+      }
+
       const w = clamp(a.standing, 0, 1);
       const Wu = clamp(this.units[u].standing, 0, 1);
       const wWhole = w * Wu;
-      const tauEff = P.normativeSpirit * wWhole; // Morphogenetic lock-in vanishes automatically if w -> 0 or Wu -> 0!
+      // Structural disintegration when a unit loses >= 40% of its members under predator attack
+      const unitSurvivalFrac = unitAliveCnt[u] / PER_UNIT;
+      const unitDisintFactor = unitSurvivalFrac < 0.62 ? clamp(unitSurvivalFrac / 0.62, 0.15, 1) : 1.0;
 
       // Leave-one-out within unit u
       const looDen = Math.max(unitWsum[u] - w, 0) + eps;
@@ -517,6 +723,7 @@ export class SpiritRealmEngine {
       let beaconAvoidX = 0;
       let beaconAvoidY = 0;
       let sensoryFlash = 0;
+      let predProx = 0;
 
       if (i === P.focalNodeId && P.focalEvidence > 0) {
         // Scales smoothly from sub-threshold PIMO (focalEvidence ~ 0.65) to super-threshold exit (~ 0.95)
@@ -531,40 +738,104 @@ export class SpiritRealmEngine {
       }
 
       if (P.beaconActive) {
-        const dxB = a.x - P.beaconX;
-        const dyB = a.y - P.beaconY;
+        const bxPos = predActive ? this.predX : P.beaconX;
+        const byPos = predActive ? this.predY : P.beaconY;
+        const dxB = a.x - bxPos;
+        const dyB = a.y - byPos;
         const distSq = dxB * dxB + dyB * dyB;
+        const dist = Math.sqrt(distSq) + 1e-4;
         const r = Math.max(0.08, P.beaconRadius);
         const prox = Math.exp(-distSq / (2 * r * r));
         if (prox > 0.04) {
           const sig = P.beaconStrength * prox;
           sensoryFlash = Math.max(sensoryFlash, clamp(sig, 0, 1));
-          if (P.beaconMode === "predator") {
-            // Boundary birds directly sense the predator & steer sharply away (high surprise!)
-            const dist = Math.sqrt(distSq) + 1e-4;
-            const avoidGain = 3.6 * sig;
-            beaconAvoidX = (dxB / dist) * avoidGain;
-            beaconAvoidY = (dyB / dist) * avoidGain;
-            piExt += 8.5 * sig;
+          if (predActive) {
+            predProx = sig;
+            // True fountain-bank evasion: radial escape + perpendicular swerve away from predator's approach line!
+            const rx = dxB / dist;
+            const ry = dyB / dist;
+            const pSpeed = Math.hypot(this.predVx, this.predVy);
+            let tx = -ry;
+            let ty = rx;
+            if (pSpeed > 0.04) {
+              // Pick the perpendicular side matching which side of the falcon's flight path the agent lies on
+              const cross = this.predVx * dyB - this.predVy * dxB;
+              const side = cross >= 0 ? 1 : -1;
+              tx = (-this.predVy / pSpeed) * side;
+              ty = (this.predVx / pSpeed) * side;
+            }
+            const indivEvadeScale = clamp(
+              1 - 0.88 * P.normativeSpirit * wWhole * (1 - Math.max(P.selfAutonomy, P.realityAccess * 0.75)),
+              0.08,
+              1.0,
+            );
+            const avoidGain = 5.4 * sig * indivEvadeScale;
+            beaconAvoidX = (0.72 * rx + 0.65 * tx) * avoidGain;
+            beaconAvoidY = (0.72 * ry + 0.65 * ty) * avoidGain;
+            piExt += 9.5 * sig;
+
+            // Transmit sensory threat error upward to Unit & Whole (gated by epistemic openness!)
+            const upW = w * Wu * sig;
+            unitThreatX[u] += rx * upW;
+            unitThreatY[u] += ry * upW;
+            unitThreatW[u] += upW;
+            wholeThreatX += rx * upW;
+            wholeThreatY += ry * upW;
+            wholeThreatW += upW;
           } else {
             // Reality Beacon floods nearby tree nodes with direct empirical reality precision
             piExt += 14.0 * sig;
           }
         }
+
+        // LETHAL STRIKE CONTACT: if predator catches agent inside STRIKE_RADIUS, drain real integrity!
+        if (predActive && dist < STRIKE_RADIUS && (this.predCooldown <= 0 || this.beaconDragged)) {
+          a.underAttack = true;
+          this.predAttackFlash = 1.0;
+          const mySp = Math.hypot(a.vx, a.vy);
+          const alignedEvasion = mySp > 0.20 && a.neighbors.length >= 3 && a.alignUnit > 0.78;
+          const damageRate = alignedEvasion ? 0.32 : 1.65;
+          a.integrity = Math.max(0, a.integrity - dt * damageRate);
+          sensoryFlash = 1.0;
+          piExt += 18.0;
+          if (a.integrity <= 0) {
+            a.alive = false;
+            a.standing = 0;
+            this.predCooldown = this.beaconDragged ? 0 : 0.85;
+            this.predTargetId = -1;
+            const remaining = this.agents.filter((ag) => ag.alive).length;
+            this.events.push({
+              t: this.t,
+              step: this.stepCount,
+              kind: "shock",
+              label: `Predator struck ${a.label} (${remaining}/${n} surviving)`,
+            });
+          }
+        } else if (a.integrity < 1.0) {
+          // Slow homeostatic recovery when safely clear of the strike zone
+          a.integrity = Math.min(1.0, a.integrity + dt * 0.14);
+        }
+      } else if (a.integrity < 1.0) {
+        a.integrity = Math.min(1.0, a.integrity + dt * 0.35);
       }
+
       a.sensorySignal = sensoryFlash;
+      // Embodied self survival override under acute predator terror + unit disintegration weakens rigid slot pinning
+      const selfEscape = clamp(P.selfAutonomy * predProx * 1.1, 0, 0.85);
+      const tauEff = P.normativeSpirit * wWhole * unitDisintFactor * (1 - selfEscape);
 
       // --- Topological k-nearest neighbor sensory field ---
       const dists: Array<{ j: number; d2: number; compat: number }> = [];
       for (let j = 0; j < n; j++) {
         if (j === i) continue;
         const b = this.agents[j];
+        if (!b.alive) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const d2 = dx * dx + dy * dy;
 
         // Blanket compatibility: ejected nodes decouple from inside nodes; schismed units flock with own unit;
-        // bottom-up selective attention smoothly gates out discordant peers into echo chambers!
+        // bottom-up selective attention gates out discordant peers!
         let compat = 1.0;
         if (P.normativeSpirit > 0.1 || P.unitSpecialization > 0.25 || repAmt > 0.05) {
           const sameU = b.unitId === u;
@@ -579,7 +850,11 @@ export class SpiritRealmEngine {
         }
         if (echoAmt > 0.02) {
           const sDiff = a.expression - b.expression;
-          compat *= Math.exp(-4.5 * echoAmt * sDiff * sDiff);
+          // Pure AIF: exact Student-t / Gamma-Gaussian variational precision gate 1/(1 + alpha*e^2)
+          // Scaffolded: exponential Gaussian gate
+          compat *= pureAIF
+            ? 1 / (1 + 14.0 * echoAmt * sDiff * sDiff)
+            : Math.exp(-4.5 * echoAmt * sDiff * sDiff);
         }
         dists.push({ j, d2, compat });
       }
@@ -588,6 +863,7 @@ export class SpiritRealmEngine {
       a.neighbors = topK.filter((nb) => nb.compat > 0.25 && nb.d2 < 0.22).map((nb) => nb.j);
 
       // Local neighbor kinetic averages + short-range collision avoidance
+      // Alarmed boundary birds broadcast higher precision velocity cues (real starling agitation wave!)
       let nbW = 0;
       let nbVx = 0;
       let nbVy = 0;
@@ -600,13 +876,14 @@ export class SpiritRealmEngine {
 
       for (const nb of topK) {
         const b = this.agents[nb.j];
-        const cw = nb.compat;
+        const alarmBoost = predActive && b.sensorySignal > 0.25 ? 1 + 2.4 * b.sensorySignal : 1.0;
+        const cw = nb.compat * alarmBoost;
         nbW += cw;
         nbVx += cw * b.vx;
         nbVy += cw * b.vy;
-        nbX += cw * b.x;
-        nbY += cw * b.y;
-        nbS += cw * b.expression;
+        nbX += nb.compat * b.x;
+        nbY += nb.compat * b.y;
+        nbS += nb.compat * b.expression;
 
         const d = Math.sqrt(nb.d2) + 1e-4;
         if (d < rSep) {
@@ -615,12 +892,13 @@ export class SpiritRealmEngine {
           sepY -= ((b.y - a.y) / d) * push;
         }
       }
+      const posW = topK.reduce((acc, nb) => acc + nb.compat, 0);
 
       const avgVx = nbW > eps ? nbVx / nbW : a.vx;
       const avgVy = nbW > eps ? nbVy / nbW : a.vy;
-      const avgX = nbW > eps ? nbX / nbW : a.x;
-      const avgY = nbW > eps ? nbY / nbW : a.y;
-      const avgNbS = nbW > eps ? nbS / nbW : sUnitLoo;
+      const avgX = posW > eps ? nbX / posW : a.x;
+      const avgY = posW > eps ? nbY / posW : a.y;
+      const avgNbS = posW > eps ? nbS / posW : sUnitLoo;
 
       // --- 2A. Epistemic Belief Gradient Descent: db/dt = -k_b * dF/db ---
       const specTarget = UNIT_META[u].specializedTarget;
@@ -632,7 +910,11 @@ export class SpiritRealmEngine {
 
       const piUnitEff = piUnitSoc * (w * w);
       const echoWholeGate =
-        (echoAmt > 0.02 ? Math.exp(-3.8 * echoAmt * (a.expression - sWhole) ** 2) : 1.0) *
+        (echoAmt > 0.02
+          ? pureAIF
+            ? 1 / (1 + 12.0 * echoAmt * (a.expression - sWhole) ** 2)
+            : Math.exp(-3.8 * echoAmt * (a.expression - sWhole) ** 2)
+          : 1.0) *
         (1 - 0.75 * repAmt * (1 - P.normativeSpirit));
       const piWholeEff = piWholeSoc * (wWhole * wWhole) * echoWholeGate;
       const piSpiritEff = piSpirit * (wWhole * wWhole);
@@ -641,14 +923,19 @@ export class SpiritRealmEngine {
       let outGateSum = 0;
       let outGateCnt = 0;
       for (let j = 0; j < n; j++) {
-        if (this.agents[j].unitId === u) continue;
+        if (!this.agents[j].alive || this.agents[j].unitId === u) continue;
         const sd = a.expression - this.agents[j].expression;
-        outGateSum += echoAmt > 0.02 ? Math.exp(-4.5 * echoAmt * sd * sd) : 1.0;
+        outGateSum +=
+          echoAmt > 0.02
+            ? pureAIF
+              ? 1 / (1 + 14.0 * echoAmt * sd * sd)
+              : Math.exp(-4.5 * echoAmt * sd * sd)
+            : 1.0;
         outGateCnt += 1;
       }
       const echoGateMean = outGateCnt > 0 ? outGateSum / outGateCnt : 1.0;
 
-      // Exact mixture-of-tribes double-well free energy force: -dF_tribes/db
+      // Exact mixture-of-tribes double-well free energy force: -dF_tribes/db (Core Variational AIF!)
       let fTribe = 0;
       if (piTribe > 0) {
         const eA = 0.5 * piTribe * (a.belief - tribePoleA) ** 2;
@@ -658,7 +945,7 @@ export class SpiritRealmEngine {
         fTribe = -piTribe * (qA * (a.belief - tribePoleA) + qB * (a.belief - tribePoleB));
       }
 
-      // Smooth Gaussian out-group repulsion: V_rep(b) = 0.5 * piRep * exp(-(b - repTarget)^2 / (2*sigma^2))
+      // Bolted-on Gaussian out-group repulsion (STRIPPED to 0 in Pure AIF mode!)
       const repTarget =
         u === 0
           ? tribePoleA
@@ -667,7 +954,10 @@ export class SpiritRealmEngine {
             : a.belief >= 0
               ? tribePoleA
               : tribePoleB;
-      const piRep = repAmt > 0.02 ? (u === 1 ? 0.85 : 2.2) * repAmt * (1 - 0.55 * P.normativeSpirit) : 0.0;
+      const piRep =
+        !pureAIF && repAmt > 0.02
+          ? (u === 1 ? 0.85 : 2.2) * repAmt * (1 - 0.55 * P.normativeSpirit)
+          : 0.0;
       let fRep = 0;
       if (piRep > 0) {
         const dRep = a.belief - repTarget;
@@ -683,9 +973,10 @@ export class SpiritRealmEngine {
       const fSpirit = -piSpiritEff * (a.belief - spiritVal);
 
       const dFdb = -(fExt + fSelf + fSpec + fUnit + fWhole + fSpirit + fTribe + fRep) + 0.04 * a.belief;
+      const langevinB = pureAIF ? 0.032 * Math.sqrt(dt) * this.nextGaussian() : 0;
 
       // Smooth damped gradient descent on private belief
-      const bNext = clamp(a.belief - dt * 1.35 * dFdb, -1.15, 1.15);
+      const bNext = clamp(a.belief - dt * 1.35 * dFdb + langevinB, -1.15, 1.15);
 
       // --- 2B. Public Expression / Mask Gradient Descent: ds/dt = -k_s * dF/ds ---
       // Bimodal collective membrane threat: vanishes cleanly when w -> 0!
@@ -702,27 +993,66 @@ export class SpiritRealmEngine {
       const dFds = -(fAuth + fMem);
       const sNext = clamp(a.expression - dt * 1.65 * dFds, -1.15, 1.15);
 
-      // --- 2C. Active Peer Policing Gradient Descent: dp/dt = -k_p * dF/dp ---
-      // Perceived dissent weighted by own membership w_i; subsides cleanly once deviant is ejected!
-      const perceivedDissent =
-        w * (0.72 * dissentUnit[u] + 0.55 * Wu * dissentWhole) / (1 + 2.0 * (0.5 * a.policing + 0.5 * pWhole));
-      const pTarget =
-        P.policing > 0.04 ? clamp((3.1 * P.policing * perceivedDissent - 0.06) * 4.0, 0, 2.4) : 0;
-      const pNext = clamp(a.policing + dt * 2.4 * (pTarget - a.policing), 0, 2.4);
+      // --- 2C. Active Peer Policing: Pure -dF_pol/dp in Pure AIF vs proportional target in Scaffolded ---
+      const rawDissentObs = w * (0.72 * dissentUnit[u] + 0.55 * Wu * dissentWhole);
+      const perceivedDissent = rawDissentObs / (1 + 2.0 * (0.5 * a.policing + 0.5 * pWhole));
+      let pNext: number;
+      if (pureAIF) {
+        // Pure Action Gradient Descent on F_pol(p) = 0.5*Pi_vig*(D / (1 + g*p))^2 + 0.5*lambda*p^2
+        const piVig = P.policing > 0.04 ? 26.0 * P.policing * P.policing : 0;
+        const gammaP = 1.6;
+        const lambdaP = 0.72;
+        const denomP = 1 + gammaP * a.policing;
+        const dpDt = (piVig * gammaP * (rawDissentObs * rawDissentObs)) / (denomP * denomP * denomP) - lambdaP * a.policing;
+        pNext = clamp(a.policing + dt * 2.2 * dpDt, 0, 2.4);
+      } else {
+        const pTarget =
+          P.policing > 0.04 ? clamp((3.1 * P.policing * perceivedDissent - 0.06) * 4.0, 0, 2.4) : 0;
+        pNext = clamp(a.policing + dt * 2.4 * (pTarget - a.policing), 0, 2.4);
+      }
 
-      // --- 2D. Individual-to-Unit Bimodal Membrane Dynamics: dw/dt ---
+      // --- 2D. Individual-to-Unit Membrane Dynamics: Pure Bayesian Model Selection vs Hill Switch ---
       const devInd = sNext - sUnitLoo;
       const dev2 = devInd * devInd;
-      const dev4 = dev2 * dev2;
-      const th4 = 0.56 ** 4;
-      const openReinc = 0.55 * (1 - P.policing) * (1 - P.exclusivity);
-      const reincCoeff = 0.22 * Math.exp(-dev2 / (2 * 0.28 * 0.28)) + openReinc;
-      const reinc = reincCoeff * (1 - w);
-      const polPressure = (pUnitLoo + 0.45 * Wu * pWhole) * (0.45 + 0.55 * P.exclusivity);
-      const ostracCoeff = 5.2 * P.policing * polPressure * (dev4 / (dev4 + th4));
-      const ostrac = ostracCoeff * w;
-      const dwDt = reinc - ostrac;
-      const wNext = clamp(w + dt * dwDt, 0, 1);
+      let reincCoeff: number;
+      let ostracCoeff: number;
+      let dwDt: number;
+      let wNext: number;
+      let bmsDeltaF = 0;
+
+      if (pureAIF) {
+        // Pure Variational Bayesian Model Selection between M_in (w=1) and M_out (w=0)!
+        // F_in = 0.5 * Pi_bms * (s_i - s_u)^2, F_out = exit prior evidence cost
+        const piBms =
+          1.2 +
+          17.5 *
+            P.policing *
+            (0.35 + 0.65 * P.exclusivity) *
+            (0.50 + pUnitLoo + 0.35 * Wu * pWhole);
+        const fIn = 0.5 * piBms * dev2;
+        const fOut = 3.05 - 0.85 * P.exclusivity;
+        bmsDeltaF = fIn - fOut; // > 0 favors M_out (excommunication); < 0 favors M_in (belonging)
+        const wSafe = clamp(w, 0.004, 0.996);
+        const ell = Math.log(wSafe / (1 - wSafe));
+        const targetEll = clamp(fOut - fIn, -5.5, 5.5);
+        const ellNext = clamp(ell + dt * 2.2 * (targetEll - ell), -5.5, 5.5);
+        wNext = 1 / (1 + Math.exp(-ellNext));
+        dwDt = (wNext - w) / Math.max(1e-4, dt);
+        // Equivalent linear rates for Phase Line readout
+        reincCoeff = Math.max(0, 0.55 * fOut);
+        ostracCoeff = Math.max(0, 0.55 * fIn);
+      } else {
+        const dev4 = dev2 * dev2;
+        const th4 = 0.56 ** 4;
+        const openReinc = 0.55 * (1 - P.policing) * (1 - P.exclusivity);
+        reincCoeff = 0.22 * Math.exp(-dev2 / (2 * 0.28 * 0.28)) + openReinc;
+        const reinc = reincCoeff * (1 - w);
+        const polPressure = (pUnitLoo + 0.45 * Wu * pWhole) * (0.45 + 0.55 * P.exclusivity);
+        ostracCoeff = 5.2 * P.policing * polPressure * (dev4 / (dev4 + th4));
+        const ostrac = ostracCoeff * w;
+        dwDt = reinc - ostrac;
+        wNext = clamp(w + dt * dwDt, 0, 1);
+      }
 
       // --- 2E. Spatial / Kinetic Active Inference Force: dv/dt = -dF_kin/dv ---
       const flockFactor = 1 - 0.88 * tauEff;
@@ -738,50 +1068,51 @@ export class SpiritRealmEngine {
       let ax = alignX + cohX + sepFx;
       let ay = alignY + cohY + sepFy;
 
-      // 2) Friston Morphogenesis: internalized tree slot attraction weighted by tauEff = spirit * w * Wu
+      // 2) Friston Morphogenesis: tree slots ride on movable collective Whole frame (+ elastic unit evasion!)
       if (tauEff > 0.01) {
         const kMorph = 7.5 * tauEff;
-        // Slight outward strain pull if experiencing PIMO mask gap (the physical feel of tethering!)
-        const pimoPull = Math.abs(sNext - bNext) * 0.045 * (a.treeSlotX >= 0 ? 1 : -1);
-        morphX = kMorph * (a.treeSlotX + pimoPull - a.x) - 3.6 * tauEff * a.vx;
-        morphY = kMorph * (a.treeSlotY + Math.abs(sNext - bNext) * 0.03 - a.y) - 3.6 * tauEff * a.vy;
+        const pimoPull = !pureAIF ? Math.abs(sNext - bNext) * 0.045 * (a.treeSlotX >= 0 ? 1 : -1) : 0;
+        const slotXLive = a.treeSlotX + this.wholeOffsetX + this.unitEvadeX[u] + pimoPull;
+        const slotYLive = a.treeSlotY + this.wholeOffsetY + this.unitEvadeY[u] + (!pureAIF ? Math.abs(sNext - bNext) * 0.03 : 0);
+        morphX = kMorph * (slotXLive - a.x) - 3.6 * tauEff * a.vx;
+        morphY = kMorph * (slotYLive - a.y) - 3.6 * tauEff * a.vy;
         ax += morphX;
         ay += morphY;
       }
 
-      // 3) Millipus specialized arm coherence (gentle spatial differentiation without tree rigidity)
-      if (P.unitSpecialization > 0.1 && P.normativeSpirit < 0.65) {
-        const milli = millipusSlotFor(u, i % PER_UNIT);
-        const kMilli = 1.6 * P.unitSpecialization * (1 - P.normativeSpirit);
-        ax += kMilli * (milli.x - a.x) - 0.8 * kMilli * a.vx;
-        ay += kMilli * (milli.y - a.y) - 0.8 * kMilli * a.vy;
-      }
-
-      // 3B) Tribal affective spatial sorting & out-group repulsion (continuous with Millipus & Cult!)
-      if (repAmt > 0.03 && tauEff < 0.72) {
-        const triScale = repAmt * (1 - tauEff);
-        // Red (+1) gathers left matching Core Circle; Blue (-1) gathers right matching Outer Family; moderates hover center
-        const campTargetX = clamp(-a.belief * 0.58, -0.62, 0.62);
-        const campTargetY = Math.abs(a.belief) < 0.35 ? 0.14 : -0.02;
-        ax += 1.45 * triScale * (campTargetX - a.x) - 0.65 * triScale * a.vx;
-        ay += 0.95 * triScale * (campTargetY - a.y) - 0.55 * triScale * a.vy;
-      }
-
-      // 4) Excommunicated / Schismed freedom: once membrane bond snaps (w -> 0 or Wu -> 0), drift past membrane wall!
-      if (P.normativeSpirit > 0.25 && w < 0.35) {
-        // Gentle outward push away from the tree trunk into open sky + slight cruising lift
-        const outDirX = a.x >= 0 ? 1 : -1;
-        const distFromTree = Math.hypot(a.x, a.y + 0.05);
-        if (distFromTree < 0.68) {
-          ax += outDirX * 1.15 * (1 - w);
-          ay += 0.35 * (1 - w);
+      // 3) Bolted-on spatial choreography (STRIPPED in Pure AIF mode so you see pure emergent flocking!)
+      if (!pureAIF) {
+        // 3A) Millipus specialized arm fan (+ live unit evasion offset!)
+        if (P.unitSpecialization > 0.1 && P.normativeSpirit < 0.65) {
+          const milli = millipusSlotFor(u, i % PER_UNIT);
+          const kMilli = 1.6 * P.unitSpecialization * (1 - P.normativeSpirit);
+          ax += kMilli * (milli.x + this.unitEvadeX[u] - a.x) - 0.8 * kMilli * a.vx;
+          ay += kMilli * (milli.y + this.unitEvadeY[u] - a.y) - 0.8 * kMilli * a.vy;
         }
-      }
-      if (P.normativeSpirit > 0.25 && Wu < 0.35 && w >= 0.35) {
-        // Entire schismed unit detaches sideways & glides cohesively together!
-        const sideDir = u === 0 ? -1 : 1;
-        if (Math.abs(a.x) < 0.72) {
-          ax += sideDir * 0.65 * (1 - Wu);
+
+        // 3B) Tribal left/right camp sorting
+        if (repAmt > 0.03 && tauEff < 0.72) {
+          const triScale = repAmt * (1 - tauEff);
+          const campTargetX = clamp(-a.belief * 0.58, -0.62, 0.62);
+          const campTargetY = Math.abs(a.belief) < 0.35 ? 0.14 : -0.02;
+          ax += 1.45 * triScale * (campTargetX - a.x) - 0.65 * triScale * a.vx;
+          ay += 0.95 * triScale * (campTargetY - a.y) - 0.55 * triScale * a.vy;
+        }
+
+        // 4) Excommunicated / Schismed outward framing nudge
+        if (P.normativeSpirit > 0.25 && w < 0.35) {
+          const outDirX = a.x >= 0 ? 1 : -1;
+          const distFromTree = Math.hypot(a.x - this.wholeOffsetX, a.y - this.wholeOffsetY + 0.05);
+          if (distFromTree < 0.68) {
+            ax += outDirX * 1.15 * (1 - w);
+            ay += 0.35 * (1 - w);
+          }
+        }
+        if (P.normativeSpirit > 0.25 && Wu < 0.35 && w >= 0.35) {
+          const sideDir = u === 0 ? -1 : 1;
+          if (Math.abs(a.x) < 0.72) {
+            ax += sideDir * 0.65 * (1 - Wu);
+          }
         }
       }
 
@@ -789,7 +1120,7 @@ export class SpiritRealmEngine {
       ax += beaconAvoidX;
       ay += beaconAvoidY;
 
-      // 6) Smooth cruising speed homeostasis & organic sky banking (ONLY when flying: flockFactor > 0.25)
+      // 6) Cruising speed homeostasis (+ deterministic swirl in Scaffolded vs Langevin noise in Pure AIF)
       if (flockFactor > 0.25) {
         const speed = Math.hypot(a.vx, a.vy) + 1e-4;
         const targetSpeed = (P.unitSpecialization > 0.45 ? 0.18 : 0.36) * flockFactor;
@@ -797,10 +1128,15 @@ export class SpiritRealmEngine {
         ax += (a.vx / speed) * speedCorr;
         ay += (a.vy / speed) * speedCorr;
 
-        // Gentle deterministic swirling curl (zero randomness) keeps the murmuration continuously wheeling
-        const swirl = 0.28 * flockFactor * Math.sin(this.t * 0.55 + u * 0.7);
-        ax += -a.vy * swirl;
-        ay += a.vx * swirl;
+        if (pureAIF) {
+          const kNoise = 0.09 * flockFactor / Math.sqrt(Math.max(1e-3, dt));
+          ax += kNoise * 0.22 * this.nextGaussian();
+          ay += kNoise * 0.22 * this.nextGaussian();
+        } else {
+          const swirl = 0.28 * flockFactor * Math.sin(this.t * 0.55 + u * 0.7);
+          ax += -a.vy * swirl;
+          ay += a.vx * swirl;
+        }
       }
 
       // 7) Soft arena containment boundary (graceful banking turns, never rigid wall bounce)
@@ -917,6 +1253,7 @@ export class SpiritRealmEngine {
         reincCoeff,
         ostracCoeff,
         dwDt,
+        bmsDeltaF,
         devInd,
         perceivedDissent,
         errExt,
@@ -946,24 +1283,71 @@ export class SpiritRealmEngine {
       nextY[i] = yNew;
     }
 
-    // 3. Unit-to-Whole Membrane Dynamics: dW_u/dt (Branch Schism!)
+    // 2F. Organized Collective Evasion of Whole & Unit Frames (driven strictly by upward threat errors * openness!)
+    if (predActive && wholeThreatW > 0.04) {
+      const avgTx = wholeThreatX / wholeThreatW;
+      const avgTy = wholeThreatY / wholeThreatW;
+      // Add slight perpendicular bank so an evading tree circles around the arena rather than getting cornered
+      const tanX = -avgTy * 0.45;
+      const tanY = avgTx * 0.45;
+      const drive = 2.4 * evasionOpenness * clamp(wholeThreatW * 0.45, 0, 1.4);
+      this.wholeVelX += dt * ((avgTx + tanX) * drive - 1.8 * this.wholeVelX - 0.55 * this.wholeOffsetX);
+      this.wholeVelY += dt * ((avgTy + tanY) * drive - 1.8 * this.wholeVelY - 0.75 * this.wholeOffsetY);
+    } else {
+      this.wholeVelX += dt * (-2.2 * this.wholeVelX - 0.75 * this.wholeOffsetX);
+      this.wholeVelY += dt * (-2.2 * this.wholeVelY - 0.75 * this.wholeOffsetY);
+    }
+    this.wholeOffsetX = clamp(this.wholeOffsetX + dt * this.wholeVelX, -0.34, 0.34);
+    this.wholeOffsetY = clamp(this.wholeOffsetY + dt * this.wholeVelY, -0.18, 0.18);
+
+    // 3. Unit-to-Whole Membrane Dynamics: Pure Bayesian Model Selection vs Hill Switch + elastic unit evasion!
     for (let u = 0; u < N_UNITS; u++) {
+      if (predActive && unitThreatW[u] > 0.04) {
+        const utx = unitThreatX[u] / unitThreatW[u];
+        const uty = unitThreatY[u] / unitThreatW[u];
+        const uDrive = 0.22 * (0.25 + 0.75 * evasionOpenness);
+        this.unitEvadeX[u] = clamp(
+          this.unitEvadeX[u] + dt * (utx * uDrive * 3.8 - 1.6 * this.unitEvadeX[u]),
+          -0.22,
+          0.22,
+        );
+        this.unitEvadeY[u] = clamp(
+          this.unitEvadeY[u] + dt * (uty * uDrive * 3.8 - 1.6 * this.unitEvadeY[u]),
+          -0.16,
+          0.16,
+        );
+      } else {
+        this.unitEvadeX[u] *= Math.exp(-dt * 2.2);
+        this.unitEvadeY[u] *= Math.exp(-dt * 2.2);
+      }
+
       const unit = this.units[u];
       const Wu = clamp(unit.standing, 0, 1);
       const devU = sUnit[u] - sWholeLooU[u];
       const d2 = devU * devU;
-      const d4 = d2 * d2;
-      const th4 = 0.42 ** 4;
-      const openReincU = 0.65 * (1 - P.policing) * (1 - P.exclusivity);
-      const reincU = (0.14 * Math.exp(-d2 / (2 * 0.26 * 0.26)) + openReincU) * (1 - Wu);
-      const schismRate = 2.8 * P.exclusivity * P.policing * (pWholeLooU[u] + 0.45 * pWhole);
-      const ostracU = schismRate * (d4 / (d4 + th4)) * Wu;
-      unit.standing = clamp(Wu + dt * (reincU - ostracU), 0, 1);
+      if (pureAIF) {
+        // Pure Bayesian Model Selection for Unit-to-Whole Branch Schism!
+        const piBmsU = 1.1 + 13.5 * P.policing * P.exclusivity * (0.5 + pWholeLooU[u] + 0.35 * pWhole);
+        const fInU = 0.5 * piBmsU * d2;
+        const fOutU = 3.0 - 0.85 * P.exclusivity;
+        const wSafeU = clamp(Wu, 0.004, 0.996);
+        const ellU = Math.log(wSafeU / (1 - wSafeU));
+        const ellUNext = clamp(ellU + dt * 1.45 * (clamp(fOutU - fInU, -5.5, 5.5) - ellU), -5.5, 5.5);
+        unit.standing = 1 / (1 + Math.exp(-ellUNext));
+      } else {
+        const d4 = d2 * d2;
+        const th4 = 0.42 ** 4;
+        const openReincU = 0.65 * (1 - P.policing) * (1 - P.exclusivity);
+        const reincU = (0.14 * Math.exp(-d2 / (2 * 0.26 * 0.26)) + openReincU) * (1 - Wu);
+        const schismRate = 2.8 * P.exclusivity * P.policing * (pWholeLooU[u] + 0.45 * pWhole);
+        const ostracU = schismRate * (d4 / (d4 + th4)) * Wu;
+        unit.standing = clamp(Wu + dt * (reincU - ostracU), 0, 1);
+      }
 
-      // Smoothly move unit anchor between its morphogenetic tree slot (when attached) & member centroid (when schismed or flocking!)
-      const attach = P.normativeSpirit * unit.standing;
-      const targetX = attach * unit.slotX + (1 - attach) * cxUnit[u];
-      const targetY = attach * unit.slotY + (1 - attach) * cyUnit[u];
+      // Smoothly move unit anchor between its movable morphogenetic slot & member centroid
+      const attach = P.normativeSpirit * unit.standing * (unitAliveCnt[u] / PER_UNIT);
+      const targetX = attach * (unit.slotX + this.wholeOffsetX + this.unitEvadeX[u]) + (1 - attach) * cxUnit[u];
+      const targetY = attach * (unit.slotY + this.wholeOffsetY + this.unitEvadeY[u]) + (1 - attach) * cyUnit[u];
       unit.x += dt * 4.2 * (targetX - unit.x);
       unit.y += dt * 4.2 * (targetY - unit.y);
       unit.vx = vxUnit[u];
@@ -981,7 +1365,7 @@ export class SpiritRealmEngine {
       a.vy = nextVy[i];
       a.x = nextX[i];
       a.y = nextY[i];
-      if (this.stepCount % 2 === 0) {
+      if (a.alive && this.stepCount % 2 === 0) {
         a.trail.push({ x: a.x, y: a.y });
         if (a.trail.length > TRAIL_LEN) a.trail.shift();
       }
@@ -1012,6 +1396,7 @@ export class SpiritRealmEngine {
       let vySum = 0;
       for (const id of unit.memberIds) {
         const a = this.agents[id];
+        if (!a.alive) continue;
         const w = Math.max(0, a.standing);
         wSum += w;
         sSum += w * a.expression;
@@ -1054,12 +1439,21 @@ export class SpiritRealmEngine {
     let sumMask = 0;
     let sumPol = 0;
     let excommCnt = 0;
+    let aliveCnt = 0;
+    let sumIntegrity = 0;
     let sumUnitAlign = 0;
     let varWholeB = 0;
 
     for (let i = 0; i < n; i++) {
       const a = this.agents[i];
       const unit = this.units[a.unitId];
+      sumIntegrity += a.integrity;
+      if (!a.alive) {
+        a.alignWhole = 0;
+        a.alignUnit = 0;
+        continue;
+      }
+      aliveCnt += 1;
       const sp = Math.hypot(a.vx, a.vy) + eps;
       const uSp = Math.hypot(unit.vx, unit.vy) + eps;
 
@@ -1082,6 +1476,7 @@ export class SpiritRealmEngine {
       varWholeB += (a.belief - bWhole) ** 2;
       if (a.standing < 0.20) excommCnt += 1;
     }
+    const aliveDen = Math.max(1, aliveCnt);
 
     let schismCnt = 0;
     let meanWUnit = 0;
@@ -1091,7 +1486,7 @@ export class SpiritRealmEngine {
       let sumA = 0;
       let cnt = 0;
       for (const id of unit.memberIds) {
-        if (this.agents[id].standing >= 0.25) {
+        if (this.agents[id].alive && this.agents[id].standing >= 0.25) {
           sumA += this.agents[id].alignUnit;
           cnt += 1;
         }
@@ -1101,35 +1496,47 @@ export class SpiritRealmEngine {
       if (unit.standing < 0.25) schismCnt += 1;
     }
 
-    const consensusLevel = Math.exp(-1.4 * (varWholeB / n));
-    const meanUnitAlign = sumUnitAlign / n;
-    const meanMask = sumMask / n;
-    // Coherence = local bundle alignment penalized by internal PIMO strain (does NOT require global consensus!)
-    const coherence = clamp(meanUnitAlign * (1 - 0.65 * meanMask), 0, 1);
+    const consensusLevel = Math.exp(-1.4 * (varWholeB / aliveDen));
+    const meanUnitAlign = sumUnitAlign / aliveDen;
+    const meanMask = sumMask / aliveDen;
+    const survivalRatio = aliveCnt / n;
+    // Coherence = local bundle alignment penalized by PIMO strain & structural casualties!
+    const coherence = clamp(meanUnitAlign * (1 - 0.65 * meanMask) * survivalRatio, 0, 1);
 
-    // Emergent Hierarchy Index H in [0, 1]: high ONLY when normative spirit dominates, self is attenuated, and units are locked
+    // Emergent Hierarchy Index H in [0, 1]: drops if the collective disintegrates!
     const hierarchyIndex = clamp(
-      P.normativeSpirit * (0.45 + 0.35 * (1 - P.selfAutonomy) + 0.20 * P.exclusivity) * meanWUnit * (1 - 0.6 * P.unitSpecialization),
+      P.normativeSpirit *
+        (0.45 + 0.35 * (1 - P.selfAutonomy) + 0.20 * P.exclusivity) *
+        meanWUnit *
+        (1 - 0.6 * P.unitSpecialization) *
+        survivalRatio,
       0,
       1,
     );
 
     // Emergent Bipolar Tribal Polarization & Epistemic Closure indices
-    const stdB = Math.sqrt(varWholeB / n);
+    const stdB = Math.sqrt(varWholeB / aliveDen);
     const bipolarSpread = clamp((stdB / 0.72) * (1 - 0.65 * Math.abs(bWhole)), 0, 1);
     const repP = clamp(P.outgroupRepulsion ?? 0, 0, 1);
     const echoP = clamp(P.selectiveAttention ?? 0, 0, 1);
     const polarization = clamp(bipolarSpread * (0.28 + 0.72 * Math.max(repP, echoP)), 0, 1);
     const echoClosure = clamp(
       0.55 * P.exclusivity * P.normativeSpirit +
-        0.30 * Math.min(1, sumPol / n) +
+        0.30 * Math.min(1, sumPol / aliveDen) +
         0.55 * echoP * (1 - 0.35 * P.normativeSpirit),
+      0,
+      1,
+    );
+    const evasionOpenness = clamp(
+      (0.06 + 0.94 * P.realityAccess) * (1 - 0.88 * P.exclusivity * P.normativeSpirit),
       0,
       1,
     );
 
     let regimeLabel = "Transitional";
-    if (schismCnt > 0) {
+    if (aliveCnt <= Math.floor(n * 0.68)) {
+      regimeLabel = "Disintegrating";
+    } else if (schismCnt > 0) {
       regimeLabel = "Branch Schism";
     } else if (hierarchyIndex > 0.56) {
       regimeLabel = "Totalizing Cult";
@@ -1141,8 +1548,10 @@ export class SpiritRealmEngine {
       regimeLabel = "Murmuration";
     }
 
-    const wholeTargetX = P.normativeSpirit * CROWN_X + (1 - P.normativeSpirit) * (wholeX / (wholeW + eps));
-    const wholeTargetY = P.normativeSpirit * CROWN_Y + (1 - P.normativeSpirit) * (wholeY / (wholeW + eps));
+    const wholeTargetX =
+      P.normativeSpirit * (CROWN_X + this.wholeOffsetX) + (1 - P.normativeSpirit) * (wholeX / (wholeW + eps));
+    const wholeTargetY =
+      P.normativeSpirit * (CROWN_Y + this.wholeOffsetY) + (1 - P.normativeSpirit) * (wholeY / (wholeW + eps));
 
     this.whole = {
       x: wholeTargetX,
@@ -1155,11 +1564,14 @@ export class SpiritRealmEngine {
       polarization,
       echoClosure,
       regimeLabel,
-      meanFreeEnergy: sumF / n,
+      meanFreeEnergy: sumF / aliveDen,
       meanMaskGap: meanMask,
-      meanPolicing: sumPol / n,
+      meanPolicing: sumPol / aliveDen,
       excommunicatedCount: excommCnt,
       schismUnitCount: schismCnt,
+      aliveCount: aliveCnt,
+      meanIntegrity: sumIntegrity / n,
+      evasionOpenness,
     };
   }
 
@@ -1229,9 +1641,19 @@ export class SpiritRealmEngine {
       beacon: {
         active: this.params.beaconActive,
         mode: this.params.beaconMode,
-        x: this.params.beaconX,
-        y: this.params.beaconY,
+        x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
+        y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
+        vx: this.predVx,
+        vy: this.predVy,
         radius: this.params.beaconRadius,
+        strikeRadius: STRIKE_RADIUS,
+        hunting:
+          this.params.beaconActive &&
+          this.params.beaconMode === "predator" &&
+          this.params.predatorAutoHunt !== false &&
+          !this.beaconDragged,
+        targetId: this.predTargetId,
+        attackFlash: this.predAttackFlash,
       },
     };
   }

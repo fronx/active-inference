@@ -21,6 +21,7 @@ interface Props {
   highlightTerm: HighlightTerm;
   onSelect: (entity: SelectedEntity) => void;
   onMoveBeacon: (x: number, y: number) => void;
+  onDragBeaconState?: (dragging: boolean) => void;
 }
 
 /** Map epistemic scalar in [-1, +1] to cyan (external reality) <-> slate (neutral) <-> rose-crimson (spirit). */
@@ -163,6 +164,7 @@ export function RealmCanvas({
   highlightTerm,
   onSelect,
   onMoveBeacon,
+  onDragBeaconState,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingBeaconRef = useRef(false);
@@ -255,11 +257,11 @@ export function RealmCanvas({
       ctx.restore();
     }
 
-    // 2. Collective Membrane Boundary (proportional to normativeSpirit & policing)
+    // 2. Collective Membrane Boundary (proportional to normativeSpirit & policing, riding with live Whole frame!)
     if (spiritVis > 0.18 && (params.policing > 0.08 || params.exclusivity > 0.08)) {
       const memLit = highlightTerm === "membrane";
       const memAlpha = spiritVis * (0.16 + 0.50 * Math.max(params.policing, params.exclusivity));
-      const [mcx, mcy] = toScreen(0, -0.02, vp);
+      const [mcx, mcy] = toScreen(whole.x, whole.y + 0.43, vp);
       const rx = 0.80 * vp.scale;
       const ry = 0.50 * vp.scale;
 
@@ -288,45 +290,117 @@ export function RealmCanvas({
       ctx.restore();
     }
 
-    // 3. Interactive Reality / Predator Beacon Field
+    // 3. Interactive Reality Beacon OR Real Autonomous Hunting Predator!
     if (beacon.active) {
       const [bx, by] = toScreen(beacon.x, beacon.y, vp);
       const br = beacon.radius * vp.scale;
       const isPred = beacon.mode === "predator";
-      const rgb = isPred ? "56, 189, 248" : "34, 211, 238";
 
-      const grad = ctx.createRadialGradient(bx, by, 4, bx, by, br);
-      grad.addColorStop(0, `rgba(${rgb}, 0.28)`);
-      grad.addColorStop(0.65, `rgba(${rgb}, 0.09)`);
-      grad.addColorStop(1, `rgba(${rgb}, 0.0)`);
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.fill();
+      if (isPred) {
+        const sr = beacon.strikeRadius * vp.scale;
+        const flash = beacon.attackFlash;
 
-      ctx.save();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = `rgba(${rgb}, 0.55)`;
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
+        // Outer sensory detection radius (amber-orange dashed)
+        const grad = ctx.createRadialGradient(bx, by, 4, bx, by, br);
+        grad.addColorStop(0, `rgba(244, 63, 94, ${0.26 + 0.24 * flash})`);
+        grad.addColorStop(0.45, "rgba(249, 115, 22, 0.11)");
+        grad.addColorStop(1, "rgba(249, 115, 22, 0.0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fill();
 
-      // Draggable core handle
-      ctx.fillStyle = `rgba(${rgb}, 0.95)`;
-      ctx.beginPath();
-      ctx.arc(bx, by, 8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
+        ctx.save();
+        ctx.setLineDash([4, 5]);
+        ctx.strokeStyle = "rgba(251, 146, 60, 0.42)";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.stroke();
 
-      ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, sans-serif";
-      ctx.fillStyle = `rgba(${rgb}, 0.95)`;
-      ctx.textAlign = "center";
-      ctx.fillText(isPred ? "PREDATOR · DRAG" : "REALITY · DRAG", bx, by - 14);
-      ctx.restore();
+        // Inner LETHAL STRIKE ZONE ring (flares bright crimson on contact!)
+        ctx.setLineDash([]);
+        ctx.strokeStyle = `rgba(244, 63, 94, ${0.58 + 0.42 * flash})`;
+        ctx.lineWidth = 1.4 + 2.2 * flash;
+        ctx.beginPath();
+        ctx.arc(bx, by, sr, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Target lock reticle line to current prey
+        if (beacon.hunting && beacon.targetId >= 0 && agents[beacon.targetId]?.alive) {
+          const tgt = agents[beacon.targetId];
+          const [tx, ty] = toScreen(tgt.x, tgt.y, vp);
+          ctx.setLineDash([3, 4]);
+          ctx.strokeStyle = "rgba(244, 63, 94, 0.45)";
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(tx, ty);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Sharp Falcon / Predator chevron pointing strictly along live velocity (vx, vy)
+        const pAng = Math.hypot(beacon.vx, beacon.vy) > 0.02 ? Math.atan2(beacon.vy, beacon.vx) : 0;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(pAng);
+        ctx.beginPath();
+        ctx.moveTo(14, 0);
+        ctx.lineTo(-9, -9.5);
+        ctx.lineTo(-3.5, 0);
+        ctx.lineTo(-9, 9.5);
+        ctx.closePath();
+        ctx.fillStyle = flash > 0.2 ? "#fda4af" : "#f43f5e";
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = flash > 0.2 ? "#fda4af" : "#fb923c";
+        ctx.textAlign = "center";
+        ctx.fillText(
+          beacon.hunting ? "PREDATOR · HUNTING (DRAG)" : "PREDATOR · HOLD (DRAG)",
+          bx,
+          by - 16,
+        );
+        ctx.restore();
+      } else {
+        const rgb = "34, 211, 238";
+        const grad = ctx.createRadialGradient(bx, by, 4, bx, by, br);
+        grad.addColorStop(0, `rgba(${rgb}, 0.28)`);
+        grad.addColorStop(0.65, `rgba(${rgb}, 0.09)`);
+        grad.addColorStop(1, `rgba(${rgb}, 0.0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = `rgba(${rgb}, 0.55)`;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = `rgba(${rgb}, 0.95)`;
+        ctx.beginPath();
+        ctx.arc(bx, by, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = `rgba(${rgb}, 0.95)`;
+        ctx.textAlign = "center";
+        ctx.fillText("REALITY · DRAG", bx, by - 14);
+        ctx.restore();
+      }
     }
 
     // 4. Local Topological Neighbor Filaments (Murmuration, Millipus & Free-Flying Schismed Units!)
@@ -445,6 +519,7 @@ export function RealmCanvas({
 
     if (unitVis > 0.12) {
       for (const a of agents) {
+        if (!a.alive) continue;
         const unit = units[a.unitId];
         const [ux, uy] = toScreen(unit.x, unit.y, vp);
         const [ax, ay] = toScreen(a.x, a.y, vp);
@@ -710,13 +785,47 @@ export function RealmCanvas({
       ctx.restore();
     }
 
-    // 9. Individual Nodes (24 living agents) with Dual Alignment Arcs + Private Core / Public Mask!
+    // 9. Individual Nodes (24 living agents + fallen casualties) with Dual Alignment Arcs + Private Core / Public Mask!
     for (const a of agents) {
       const [ax, ay] = toScreen(a.x, a.y, vp);
       const isSel = selected?.kind === "agent" && selected.id === a.id;
+
+      // Eliminated / captured casualty rendering (fractured hollow ghost ring)
+      if (!a.alive) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(ax, ay, 7.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = "rgba(244, 63, 94, 0.55)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(ax - 3.5, ay - 3.5);
+        ctx.lineTo(ax + 3.5, ay + 3.5);
+        ctx.moveTo(ax + 3.5, ay - 3.5);
+        ctx.lineTo(ax - 3.5, ay + 3.5);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
       const isFocal = a.id === params.focalNodeId;
       const speed = Math.hypot(a.vx, a.vy);
       const isFlying = speed > 0.11;
+
+      // Active Predator strike distress flare + integrity arc!
+      if (a.underAttack || a.integrity < 0.96) {
+        ctx.save();
+        ctx.strokeStyle = a.underAttack ? "rgba(244, 63, 94, 0.95)" : "rgba(251, 146, 60, 0.72)";
+        ctx.lineWidth = a.underAttack ? 2.6 : 1.8;
+        ctx.beginPath();
+        ctx.arc(ax, ay, 17, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * a.integrity);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // Active policing amber halo (strictly 0 when not policing!)
       if (a.policing > 0.12) {
@@ -838,6 +947,7 @@ export function RealmCanvas({
     // 10. LAYER 1 X-RAY: Spatial Kinetic Force Vectors & Epistemic Tug-of-War Arrows
     if (layer === 1) {
       for (const a of agents) {
+        if (!a.alive) continue;
         const [ax, ay] = toScreen(a.x, a.y, vp);
         const isSel = selected?.kind === "agent" && selected.id === a.id;
         const d = a.decomp;
@@ -1065,8 +1175,9 @@ export function RealmCanvas({
     // 1. Check Beacon handle first
     if (snapshot.beacon.active) {
       const [bx, by] = toScreen(snapshot.beacon.x, snapshot.beacon.y, vp);
-      if (Math.hypot(px - bx, py - by) <= 24) {
+      if (Math.hypot(px - bx, py - by) <= 26) {
         draggingBeaconRef.current = true;
+        onDragBeaconState?.(true);
         canvas.setPointerCapture(e.pointerId);
         return;
       }
@@ -1104,8 +1215,9 @@ export function RealmCanvas({
     // Click empty space: if beacon is active, move beacon there; else clear selection
     if (snapshot.beacon.active) {
       const [wx, wy] = toWorld(px, py, vp);
-      onMoveBeacon(Math.max(-0.92, Math.min(0.92, wx)), Math.max(-0.54, Math.min(0.54, wy)));
       draggingBeaconRef.current = true;
+      onDragBeaconState?.(true);
+      onMoveBeacon(Math.max(-0.92, Math.min(0.92, wx)), Math.max(-0.54, Math.min(0.54, wy)));
       canvas.setPointerCapture(e.pointerId);
     } else {
       onSelect(null);
@@ -1124,7 +1236,10 @@ export function RealmCanvas({
   };
 
   const handlePointerUp = () => {
-    draggingBeaconRef.current = false;
+    if (draggingBeaconRef.current) {
+      draggingBeaconRef.current = false;
+      onDragBeaconState?.(false);
+    }
   };
 
   return (

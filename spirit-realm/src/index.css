@@ -112,7 +112,38 @@ body,
   color: #f8fafc;
 }
 
-/* 4-Layer X-Ray Transparency Switch */
+/* 4-Layer X-Ray Transparency Switch + Pure AIF Strip-the-Scaffolding Toggle */
+.sr-center-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sr-pure-btn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  background: rgba(15, 23, 42, 0.85);
+  color: #94a3b8;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.sr-pure-btn:hover {
+  color: #a7f3d0;
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.sr-pure-btn.active {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.30), rgba(6, 182, 212, 0.26));
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #ecfdf5;
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.26);
+}
+
 .sr-xray-switch {
   display: inline-flex;
   background: rgba(15, 23, 42, 0.88);
@@ -515,6 +546,82 @@ body,
 .sr-segmented button.active {
   background: rgba(34, 211, 238, 0.24);
   color: #fff;
+}
+
+.sr-pred-subrow {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sr-pred-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.sr-pred-meta strong {
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-heal-btn {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sr-heal-btn:hover {
+  background: rgba(16, 185, 129, 0.32);
+  color: #ffffff;
+}
+
+/* Provenance micro-badges inside X-Ray Inspector */
+.sr-head-with-prov {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sr-prov {
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.sr-prov.core {
+  background: rgba(34, 211, 238, 0.16);
+  color: #67e8f9;
+  border: 1px solid rgba(34, 211, 238, 0.32);
+}
+
+.sr-prov.pure {
+  background: rgba(16, 185, 129, 0.20);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.42);
+}
+
+.sr-prov.prior {
+  background: rgba(129, 140, 248, 0.16);
+  color: #c7d2fe;
+  border: 1px solid rgba(129, 140, 248, 0.30);
+}
+
+.sr-prov.bolted {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.38);
 }
 
 /* Right Node & X-Ray Inspector */

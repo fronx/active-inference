@@ -71,10 +71,12 @@ export interface AgentDecomposition {
   fMem: number;
   dsDt: number;
 
-  // Bimodal membrane velocity decomposition: dw/dt = reincCoeff*(1-w) - ostracCoeff*w
+  // Bimodal membrane velocity decomposition: dw/dt = reincCoeff*(1-w) - ostracCoeff*w (or BMS log-odds in Pure AIF)
   reincCoeff: number;
   ostracCoeff: number;
   dwDt: number;
+  /** In Pure AIF Bayesian Model Selection: F(M_in) - F(M_out) free-energy advantage of leaving */
+  bmsDeltaF: number;
   devInd: number;
   perceivedDissent: number;
 
@@ -111,9 +113,13 @@ export interface RealmParams {
   outgroupRepulsion: number;
   /** Bottom-up homophily selective attention / echo-chamber gating (0 = open bridges, 1 = epistemic echo chambers) */
   selectiveAttention: number;
+  /** Strip bolted-on heuristics: pure Bayesian Model Selection, -dF/dp policing, Student-t precision, Langevin noise */
+  pureAIF?: boolean;
   /** Interactive Reality / Predator Beacon on canvas */
   beaconActive: boolean;
   beaconMode: BeaconMode;
+  /** When true and beaconMode === "predator", predator autonomously stalks and strikes prey (still draggable!). */
+  predatorAutoHunt?: boolean;
   beaconX: number;
   beaconY: number;
   beaconRadius: number;
@@ -162,6 +168,12 @@ export interface AgentState {
   strain: number;
   /** Direct external sensory precision currently hitting this agent */
   sensorySignal: number;
+  /** Structural vitality / integrity in [0, 1]; hits 0 when caught by a real Predator strike */
+  integrity: number;
+  /** Whether the agent is still active/intact (false = struck/eliminated by Predator) */
+  alive: boolean;
+  /** True on frames the Predator is actively striking this agent */
+  underAttack: boolean;
   /** Morphogenetic tree slot coordinates */
   treeSlotX: number;
   treeSlotY: number;
@@ -217,6 +229,12 @@ export interface WholeState {
   meanPolicing: number;
   excommunicatedCount: number;
   schismUnitCount: number;
+  /** Number of living / intact agents (out of 24) */
+  aliveCount: number;
+  /** Mean structural integrity across the collective in [0, 1] */
+  meanIntegrity: number;
+  /** Upward threat transmission openness in [0, 1] (0 = blind rigid cult, 1 = adaptive open collective) */
+  evasionOpenness: number;
 }
 
 export interface RealmEvent {
@@ -237,6 +255,12 @@ export interface RealmSnapshot {
     mode: BeaconMode;
     x: number;
     y: number;
+    vx: number;
+    vy: number;
     radius: number;
+    strikeRadius: number;
+    hunting: boolean;
+    targetId: number;
+    attackFlash: number;
   };
 }

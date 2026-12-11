@@ -233,4 +233,108 @@ describe("SpiritRealmEngine (pure-math Active Inference physics)", () => {
     expect(eng.whole.regimeLabel).toBe("Murmuration");
     expect(eng.whole.hierarchyIndex).toBeLessThan(0.05);
   });
+
+  it("Pure AIF mode (Strip the Scaffolding): Bayesian Model Selection reproduces PIMO hysteresis, excommunication, and branch schism with zero Hill switch", () => {
+    const purePimo: RealmParams = {
+      ...BASE,
+      pureAIF: true,
+      normativeSpirit: 0.92,
+      socialAlignment: 0.85,
+      policing: 0.92,
+      exclusivity: 0.80,
+      focalNodeId: 23,
+      focalEvidence: 0.66,
+      focalStartStanding: 1.0,
+    };
+    // 1. Inside PIMO: F_in < F_out -> stays coupled with mask gap!
+    const inEng = new SpiritRealmEngine(purePimo);
+    runSeconds(inEng, 6.0);
+    expect(inEng.agents[23].standing).toBeGreaterThan(0.55);
+    expect(inEng.agents[23].maskGap).toBeGreaterThan(0.24);
+    expect(inEng.agents[23].decomp.bmsDeltaF).toBeLessThan(0);
+
+    // 2. Exact same evidence starting outside: F_in >> F_out -> stays decoupled!
+    const outEng = new SpiritRealmEngine({ ...purePimo, focalStartStanding: 0.04 });
+    runSeconds(outEng, 6.0);
+    expect(outEng.agents[23].standing).toBeLessThan(0.10);
+    expect(outEng.agents[23].maskGap).toBeLessThan(0.06);
+    expect(outEng.agents[23].decomp.bmsDeltaF).toBeGreaterThan(5.0);
+
+    // 3. Super-threshold evidence inside: F_in crosses F_out -> pure BMS excommunication snap-through!
+    const exitEng = new SpiritRealmEngine({ ...purePimo, focalEvidence: 1.0 });
+    runSeconds(exitEng, 8.5);
+    expect(exitEng.agents[23].standing).toBeLessThan(0.15);
+    expect(exitEng.agents[23].belief).toBeLessThan(-0.70);
+
+    // 4. Branch Schism under Pure BMS
+    const schismEng = new SpiritRealmEngine({
+      ...BASE,
+      pureAIF: true,
+      normativeSpirit: 0.90,
+      socialAlignment: 0.88,
+      policing: 0.92,
+      exclusivity: 0.95,
+      awakenedUnitId: 2,
+    });
+    runSeconds(schismEng, 8.5);
+    expect(schismEng.units[2].standing).toBeLessThan(0.20);
+    expect(schismEng.units[0].standing).toBeGreaterThan(0.85);
+  });
+
+  it("real hunting predator: aligned murmuration & open hierarchy evade, whereas a blind rigid cult suffers casualties", () => {
+    // 1. Aligned murmuration evades via lateral alignment waves & confusion effect
+    const flockEng = new SpiritRealmEngine({
+      ...BASE,
+      normativeSpirit: 0,
+      socialAlignment: 0.92,
+      beaconActive: true,
+      beaconMode: "predator",
+      predatorAutoHunt: true,
+      beaconX: 0.20,
+      beaconY: 0.0,
+      beaconRadius: 0.25,
+    });
+    runSeconds(flockEng, 8.0);
+    expect(flockEng.whole.aliveCount).toBeGreaterThanOrEqual(21);
+
+    // 2. Blind rigid cult (realityAccess=0, exclusivity=0.88, selfAutonomy=0) ignores outer alarms and gets torn apart!
+    const blindCult = new SpiritRealmEngine({
+      ...BASE,
+      normativeSpirit: 0.94,
+      socialAlignment: 0.85,
+      policing: 0.85,
+      exclusivity: 0.88,
+      realityAccess: 0,
+      selfAutonomy: 0,
+      beaconActive: true,
+      beaconMode: "predator",
+      predatorAutoHunt: true,
+      beaconX: 0.15,
+      beaconY: 0.10,
+      beaconRadius: 0.25,
+    });
+    runSeconds(blindCult, 10.0);
+    expect(blindCult.whole.evasionOpenness).toBeLessThan(0.15);
+    expect(blindCult.whole.aliveCount).toBeLessThanOrEqual(21);
+
+    // 3. Reality-coupled open hierarchy (matching user screenshot: Spirit 64%, Reality 100%, Exclusivity 0%) coordinates collective evasion!
+    const openTree = new SpiritRealmEngine({
+      ...BASE,
+      normativeSpirit: 0.64,
+      socialAlignment: 0.92,
+      policing: 0,
+      exclusivity: 0,
+      realityAccess: 1.0,
+      selfAutonomy: 0,
+      beaconActive: true,
+      beaconMode: "predator",
+      predatorAutoHunt: true,
+      beaconX: 0.15,
+      beaconY: 0.10,
+      beaconRadius: 0.25,
+    });
+    runSeconds(openTree, 10.0);
+    expect(openTree.whole.evasionOpenness).toBeGreaterThan(0.90);
+    expect(openTree.whole.aliveCount).toBeGreaterThan(blindCult.whole.aliveCount);
+  });
 });

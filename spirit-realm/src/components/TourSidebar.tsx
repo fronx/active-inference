@@ -13,6 +13,7 @@ interface Props {
   onChapterAction: (action: ChapterAction) => void;
   onChangeParams: (patch: Partial<RealmParams>) => void;
   onMorphTo: (preset: MorphPreset) => void;
+  onHealAll: () => void;
   onEnterSandbox: () => void;
 }
 
@@ -57,6 +58,7 @@ export function TourSidebar({
   onChapterAction,
   onChangeParams,
   onMorphTo,
+  onHealAll,
   onEnterSandbox,
 }: Props) {
   const chapter: TourChapter = TOUR_CHAPTERS[chapterIdx] ?? TOUR_CHAPTERS[0];
@@ -251,6 +253,37 @@ export function TourSidebar({
               Reality
             </button>
           </div>
+
+          {beaconState === "predator" && (
+            <div className="sr-pred-subrow">
+              <div className="sr-segmented">
+                <button
+                  type="button"
+                  className={params.predatorAutoHunt !== false ? "active" : ""}
+                  onClick={() => onChangeParams({ predatorAutoHunt: true })}
+                >
+                  Auto-Hunt
+                </button>
+                <button
+                  type="button"
+                  className={params.predatorAutoHunt === false ? "active" : ""}
+                  onClick={() => onChangeParams({ predatorAutoHunt: false })}
+                >
+                  Hold / Drag
+                </button>
+              </div>
+              <div className="sr-pred-meta">
+                <span>
+                  Upward Alarm Openness: <strong>{Math.round(snapshot.whole.evasionOpenness * 100)}%</strong>
+                </span>
+                {snapshot.whole.aliveCount < 24 && (
+                  <button type="button" className="sr-heal-btn" onClick={onHealAll}>
+                    Heal ({snapshot.whole.aliveCount}/24)
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </aside>

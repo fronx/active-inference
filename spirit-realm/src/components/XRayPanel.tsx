@@ -7,8 +7,13 @@ import type {
 interface Props {
   agent: AgentState;
   layer: Exclude<TransparencyLayer, 0>;
+  pureAIF: boolean;
   highlightTerm: HighlightTerm;
   onHoverTerm: (term: HighlightTerm) => void;
+}
+
+function ProvBadge({ kind, label }: { kind: "core" | "prior" | "bolted" | "pure"; label: string }) {
+  return <span className={`sr-prov ${kind}`}>{label}</span>;
 }
 
 function fmtSigned(v: number, digits = 2): string {
@@ -70,7 +75,7 @@ function TugRow({
 }
 
 /** Layer 1: Live Signed Force Tug-of-War & Kinetic Decomposition */
-function ForcesView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
+function ForcesView({ agent, pureAIF, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
   const d = agent.decomp;
   const spiritForce = d.fWhole + d.fSpirit;
   const tribeForce = d.fTribe + d.fRep;
@@ -98,7 +103,13 @@ function ForcesView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
     <div className="sr-xray-stack">
       <section className="sr-xray-card">
         <div className="sr-xray-card-head">
-          <span>Belief Tug-of-War (−∂F/∂b)</span>
+          <span className="sr-head-with-prov">
+            Belief Tug-of-War (−∂F/∂b)
+            <ProvBadge
+              kind={!pureAIF && d.piRep > 0.05 ? "bolted" : "core"}
+              label={!pureAIF && d.piRep > 0.05 ? "AIF + V_rep" : "Core AIF"}
+            />
+          </span>
           <strong className="sr-mono">db/dt {fmtSigned(d.dbDt)}</strong>
         </div>
         <div className="sr-axis-hint">
@@ -168,7 +179,10 @@ function ForcesView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
 
       <section className="sr-xray-card">
         <div className="sr-xray-card-head">
-          <span>Public Mask Pulls (−∂F/∂s)</span>
+          <span className="sr-head-with-prov">
+            Public Mask Pulls (−∂F/∂s)
+            <ProvBadge kind="core" label="Core AIF" />
+          </span>
           <strong className="sr-mono">ds/dt {fmtSigned(d.dsDt)}</strong>
         </div>
         <TugRow
@@ -193,7 +207,13 @@ function ForcesView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
 
       <section className="sr-xray-card">
         <div className="sr-xray-card-head">
-          <span>Spatial Kinetic Forces (dv/dt)</span>
+          <span className="sr-head-with-prov">
+            Spatial Kinetic Forces (dv/dt)
+            <ProvBadge
+              kind={pureAIF ? "pure" : "prior"}
+              label={pureAIF ? "Pure Flocking" : "AIF + Arena"}
+            />
+          </span>
           <strong className="sr-mono">|v| {Math.hypot(agent.vx, agent.vy).toFixed(2)}</strong>
         </div>
         <div className="sr-kin-grid">
@@ -213,7 +233,7 @@ function ForcesView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
 }
 
 /** Layer 2: Precision-Weighted Prediction Error Channels (ξ = Π_eff · |ε|) */
-function ErrorsView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
+function ErrorsView({ agent, pureAIF, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
   const d = agent.decomp;
   const spiritPi = d.piWholeEff + d.piSpiritEff;
   const spiritXi = d.xiWhole + d.piSpiritEff * Math.abs(agent.belief - d.targetSpirit);
@@ -290,7 +310,13 @@ function ErrorsView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
         onMouseLeave={() => onHoverTerm(null)}
       >
         <div className="sr-xray-card-head">
-          <span>{d.echoGateMean < 0.92 ? "Blanket (w²) & Echo Gate" : "Markov Blanket Gate (w²)"}</span>
+          <span className="sr-head-with-prov">
+            {d.echoGateMean < 0.92 ? "Blanket & Echo Gate" : "Markov Blanket (w²)"}
+            <ProvBadge
+              kind={pureAIF ? "pure" : "bolted"}
+              label={pureAIF ? "Pure BMS / t-Prec" : "Bolted-On"}
+            />
+          </span>
           <strong className="sr-mono" style={{ color: wSq < 0.08 || d.echoGateMean < 0.5 ? "#22d3ee" : "#c084fc" }}>
             {d.echoGateMean < 0.92
               ? `w² ${Math.round(wSq * 100)}% · echo ${Math.round(d.echoGateMean * 100)}%`
@@ -312,7 +338,10 @@ function ErrorsView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
         onMouseLeave={() => onHoverTerm(null)}
       >
         <div className="sr-xray-card-head">
-          <span>Kinetic & Policing Surprise</span>
+          <span className="sr-head-with-prov">
+            Policing & Model Evidence
+            <ProvBadge kind={pureAIF ? "pure" : "bolted"} label={pureAIF ? "−∂F/∂p" : "Heuristic"} />
+          </span>
           <strong className="sr-mono">ε_v {d.errHeading.toFixed(2)}</strong>
         </div>
         <div className="sr-mini-pair">
@@ -321,9 +350,9 @@ function ErrorsView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
             <strong>{Math.abs(d.devInd).toFixed(2)}</strong>
           </div>
           <div>
-            <span>Ostracism Rate</span>
-            <strong style={{ color: d.ostracCoeff > 0.2 ? "#fbbf24" : "#94a3b8" }}>
-              {d.ostracCoeff.toFixed(2)}/s
+            <span>{pureAIF ? "BMS ΔF (F_in−F_out)" : "Ostracism Rate"}</span>
+            <strong style={{ color: (pureAIF ? d.bmsDeltaF > 0 : d.ostracCoeff > 0.2) ? "#fbbf24" : "#94a3b8" }}>
+              {pureAIF ? fmtSigned(d.bmsDeltaF) : `${d.ostracCoeff.toFixed(2)}/s`}
             </strong>
           </div>
         </div>
@@ -333,7 +362,7 @@ function ErrorsView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
 }
 
 /** Layer 3: Real-time 60fps SVG Free-Energy Bowls F(b), F(s), Membrane Phase Line dw/dt, & Hover Equations */
-function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
+function LandscapeView({ agent, pureAIF, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
   const d = agent.decomp;
   const W = 304;
 
@@ -503,9 +532,15 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
       {/* SVG 1: Belief Free-Energy Bowl F(b) */}
       <section className="sr-xray-card sr-plot-card">
         <div className="sr-xray-card-head">
-          <span>{isDoubleWell ? "Belief Double-Well F(b)" : "Belief Energy Bowl F(b)"}</span>
+          <span className="sr-head-with-prov">
+            {isDoubleWell ? "Double-Well F(b)" : "Belief Bowl F(b)"}
+            <ProvBadge
+              kind={!pureAIF && d.piRep > 0.05 ? "bolted" : "core"}
+              label={!pureAIF && d.piRep > 0.05 ? "AIF+V_rep" : "Core AIF"}
+            />
+          </span>
           <strong className="sr-mono" style={{ color: isDoubleWell ? "#f59e0b" : d.beliefFloorF > 0.35 ? "#fbbf24" : "#94a3b8" }}>
-            {isDoubleWell ? `2-WELL · F_min ${d.beliefFloorF.toFixed(1)}` : `F_min ${d.beliefFloorF.toFixed(2)}`}
+            {isDoubleWell ? `2-WELL · ${d.beliefFloorF.toFixed(1)}` : `F_min ${d.beliefFloorF.toFixed(2)}`}
           </strong>
         </div>
         <svg viewBox={`0 0 ${W} ${H1}`} className="sr-svg-plot" role="img" aria-label="Belief Free Energy Bowl">
@@ -661,12 +696,15 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
         </svg>
       </section>
 
-      {/* SVG 3: Bimodal Membrane Phase Line dw/dt */}
+      {/* SVG 3: Membrane Phase Line dw/dt (Pure Bayesian Model Selection vs Bolted-On Hill Switch) */}
       <section className="sr-xray-card sr-plot-card">
         <div className="sr-xray-card-head">
-          <span>Membrane Phase Line dw/dt</span>
+          <span className="sr-head-with-prov">
+            {pureAIF ? "BMS Log-Odds dw/dt" : "Membrane dw/dt"}
+            <ProvBadge kind={pureAIF ? "pure" : "bolted"} label={pureAIF ? "Pure BMS" : "Hill Switch"} />
+          </span>
           <strong className="sr-mono" style={{ color: d.dwDt < -0.05 ? "#fb7185" : d.dwDt > 0.05 ? "#34d399" : "#94a3b8" }}>
-            {fmtSigned(d.dwDt)}/s
+            {pureAIF ? `ΔF ${fmtSigned(d.bmsDeltaF)}` : `${fmtSigned(d.dwDt)}/s`}
           </strong>
         </div>
         <svg viewBox={`0 0 ${W} ${H3}`} className="sr-svg-plot" role="img" aria-label="Membrane Phase Line">
@@ -719,12 +757,12 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
   );
 }
 
-export function XRayPanel({ agent, layer, highlightTerm, onHoverTerm }: Props) {
+export function XRayPanel({ agent, layer, pureAIF, highlightTerm, onHoverTerm }: Props) {
   if (layer === 1) {
-    return <ForcesView agent={agent} highlightTerm={highlightTerm} onHoverTerm={onHoverTerm} />;
+    return <ForcesView agent={agent} pureAIF={pureAIF} highlightTerm={highlightTerm} onHoverTerm={onHoverTerm} />;
   }
   if (layer === 2) {
-    return <ErrorsView agent={agent} highlightTerm={highlightTerm} onHoverTerm={onHoverTerm} />;
+    return <ErrorsView agent={agent} pureAIF={pureAIF} highlightTerm={highlightTerm} onHoverTerm={onHoverTerm} />;
   }
-  return <LandscapeView agent={agent} highlightTerm={highlightTerm} onHoverTerm={onHoverTerm} />;
+  return <LandscapeView agent={agent} pureAIF={pureAIF} highlightTerm={highlightTerm} onHoverTerm={onHoverTerm} />;
 }

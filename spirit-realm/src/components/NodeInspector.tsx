@@ -157,14 +157,17 @@ export function NodeInspector({
   const unit = snapshot.units[a.unitId];
   const isFocal = params.focalNodeId === a.id;
 
-  const statusText =
-    a.standing < 0.2
-      ? "Excommunicated · Free"
-      : a.maskGap > 0.24
-        ? "PIMO · Private Doubt / Public Mask"
-        : a.policing > 0.25
-          ? "Actively Policing Dissent"
-          : "Inside Collective Blanket";
+  const statusText = !a.alive
+    ? "Eliminated by Predator Strike"
+    : a.underAttack
+      ? "Under Predator Attack!"
+      : a.standing < 0.2
+        ? "Excommunicated · Free"
+        : a.maskGap > 0.24
+          ? "PIMO · Private Doubt / Public Mask"
+          : a.policing > 0.25
+            ? "Actively Policing Dissent"
+            : "Inside Collective Blanket";
 
   const xrayTitle =
     layer === 1 ? "Layer 1 · Force Vectors" : layer === 2 ? "Layer 2 · Error Flow" : "Layer 3 · Energy Landscape";
@@ -268,6 +271,7 @@ export function NodeInspector({
           <XRayPanel
             agent={a}
             layer={layer}
+            pureAIF={Boolean(params.pureAIF)}
             highlightTerm={highlightTerm}
             onHoverTerm={onHoverTerm}
           />

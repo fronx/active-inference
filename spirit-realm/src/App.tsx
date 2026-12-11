@@ -205,7 +205,7 @@ export default function App() {
   const loadChapter = useCallback((idx: number) => {
     const clamped = Math.max(0, Math.min(TOUR_CHAPTERS.length - 1, idx));
     const ch = TOUR_CHAPTERS[clamped];
-    const nextParams = { ...ch.params };
+    const nextParams = { ...ch.params, pureAIF: paramsRef.current.pureAIF };
     morphRef.current = null;
     setActiveMorphLabel(null);
     setChapterIdx(clamped);
@@ -261,10 +261,25 @@ export default function App() {
     setParams((prev) => {
       if (!prev.beaconActive) return prev;
       const next = { ...prev, beaconX: x, beaconY: y };
-      engineRef.current?.setParams({ beaconX: x, beaconY: y });
+      engineRef.current?.setBeaconDragged(true, x, y);
       return next;
     });
   }, []);
+
+  const handleDragBeaconState = useCallback((dragging: boolean) => {
+    engineRef.current?.setBeaconDragged(dragging);
+  }, []);
+
+  const handleHealAll = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.healAll();
+    setSnapshot(eng.snapshot());
+  }, []);
+
+  const handleTogglePureAIF = useCallback(() => {
+    handlePatchParams({ pureAIF: !paramsRef.current.pureAIF }, false);
+  }, [handlePatchParams]);
 
   const handleStepOnce = useCallback(() => {
     const eng = engineRef.current;
@@ -317,6 +332,7 @@ export default function App() {
         highlightTerm={highlightTerm}
         onSelect={setSelected}
         onMoveBeacon={handleMoveBeacon}
+        onDragBeaconState={handleDragBeaconState}
       />
 
       {/* Top HUD */}
@@ -342,22 +358,45 @@ export default function App() {
           </nav>
         </div>
 
-        {/* 4-Layer Incremental Transparency Ladder */}
-        <nav className="sr-xray-switch" aria-label="X-Ray transparency depth">
-          {XRAY_LAYERS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              title={item.tip}
-              className={layer === item.id ? "active" : ""}
-              onClick={() => handleChangeLayer(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
+        {/* 4-Layer Incremental Transparency Ladder + Pure AIF Scaffolding Strip Toggle */}
+        <div className="sr-center-controls">
+          <nav className="sr-xray-switch" aria-label="X-Ray transparency depth">
+            {XRAY_LAYERS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                title={item.tip}
+                className={layer === item.id ? "active" : ""}
+                onClick={() => handleChangeLayer(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <button
+            type="button"
+            className={`sr-pure-btn${params.pureAIF ? " active" : ""}`}
+            onClick={handleTogglePureAIF}
+            title="Strip bolted-on heuristics: switches to pure Bayesian Model Selection, -dF/dp policing, Student-t precision, mixture-only double-well & Langevin noise"
+          >
+            {params.pureAIF ? "Pure AIF: ON" : "Pure AIF"}
+          </button>
+        </div>
 
         <div className="sr-hud-metrics">
+          {displayedSnapshot.beacon.active && displayedSnapshot.beacon.mode === "predator" && (
+            <div className="sr-hud-pill" title="Living intact agents surviving predator strikes">
+              <span>Alive</span>
+              <strong
+                className={
+                  w.aliveCount === 24 ? "mint" : w.aliveCount > 18 ? "amber" : "coral"
+                }
+              >
+                {w.aliveCount}/24
+              </strong>
+            </div>
+          )}
           <div className="sr-hud-pill" title="Local bundle alignment minus internal PIMO strain">
             <span>Coherence</span>
             <strong className="mint">{Math.round(w.coherence * 100)}%</strong>
@@ -373,10 +412,6 @@ export default function App() {
           <div className="sr-hud-pill" title="Degree of collapse into a rigid top-down tree">
             <span>Hierarchy</span>
             <strong className="amber">{Math.round(w.hierarchyIndex * 100)}%</strong>
-          </div>
-          <div className="sr-hud-pill" title="Mean variational free energy / internal tension">
-            <span>Strain F</span>
-            <strong>{w.meanFreeEnergy.toFixed(2)}</strong>
           </div>
         </div>
 
@@ -401,6 +436,7 @@ export default function App() {
         onChapterAction={handleChapterAction}
         onChangeParams={(p) => handlePatchParams(p, false)}
         onMorphTo={handleMorphPreset}
+        onHealAll={handleHealAll}
         onEnterSandbox={() => setMode("sandbox")}
       />
 

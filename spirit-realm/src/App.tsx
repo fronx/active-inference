@@ -63,6 +63,7 @@ export default function App() {
     ...DEFAULT_EMERGENT_PARAMS,
   }));
   const [emergentSelectedId, setEmergentSelectedId] = useState<number | null>(null);
+  const [emergentPreset, setEmergentPreset] = useState<string | null>("pyramid");
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
@@ -409,21 +410,83 @@ export default function App() {
     const em = emergentRef.current;
     if (!em || !emergentParamsRef.current.beaconActive) return;
     emergentParamsRef.current = { ...emergentParamsRef.current, beaconX: x, beaconY: y };
-    em.setParams({ beaconX: x, beaconY: y });
+    em.setBeaconDragged(true, x, y);
     emergentDrawRef.current?.(em.liveView(), emergentParamsRef.current);
   }, []);
+
+  const handleDragEmergentBeacon = useCallback((dragging: boolean) => {
+    emergentRef.current?.setBeaconDragged(dragging);
+  }, []);
+
+  const handleTriggerEdgePimo = useCallback(() => {
+    const em = emergentRef.current;
+    if (!em) return;
+    // If not currently in a formed pyramid, spin up a clean pyramid first so Mask on the Edge works from any state!
+    if (em.metrics.hierarchyAsymmetry < 0.30 || em.metrics.treeDepth < 2) {
+      const base: EmergentParams = {
+        ...emergentParamsRef.current,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.40,
+        conformityCost: 0.94,
+        realityExposure: 0.72,
+        beaconActive: false,
+        authorityElevation: true,
+      };
+      em.reset(base, 42);
+      for (let i = 0; i < 90; i++) em.step(0.035);
+    }
+    // Find an outer leaf whose mentor is firmly crimson (+), and drop a focused Reality Beacon right onto that leaf!
+    const leaf =
+      [...em.agents]
+        .filter((a) => a.parentId >= 0 && em.agents[a.parentId].expression > 0.25)
+        .sort((a, b) => b.tierDepth - a.tierDepth || b.sigma2 - a.sigma2)[0] ??
+      [...em.agents].sort((a, b) => b.tierDepth - a.tierDepth || b.sigma2 - a.sigma2)[0];
+    handleChangeEmergentParams(
+      {
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.40,
+        conformityCost: 0.94,
+        realityExposure: 0.72,
+        beaconActive: true,
+        beaconMode: "reality",
+        beaconX: leaf.x,
+        beaconY: leaf.y,
+        beaconRadius: 0.115,
+      },
+      false,
+    );
+    setEmergentSelectedId(leaf.id);
+  }, [handleChangeEmergentParams]);
 
   const handleDethroneApex = useCallback(() => {
     const em = emergentRef.current;
     if (!em) return;
+    if (em.metrics.hierarchyAsymmetry < 0.30 || em.metrics.apexId < 0) {
+      const base: EmergentParams = {
+        ...emergentParamsRef.current,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.42,
+        conformityCost: 0.82,
+        realityExposure: 0.78,
+        beaconActive: false,
+        authorityElevation: true,
+      };
+      em.reset(base, 42);
+      for (let i = 0; i < 90; i++) em.step(0.035);
+    }
     const apexId = em.metrics.apexId >= 0 ? em.metrics.apexId : 0;
     const apex = em.agents[apexId];
     handleChangeEmergentParams(
       {
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.42,
+        conformityCost: 0.82,
+        realityExposure: 0.78,
         beaconActive: true,
+        beaconMode: "reality",
         beaconX: apex.x,
         beaconY: apex.y,
-        beaconRadius: 0.24,
+        beaconRadius: 0.22,
       },
       false,
     );
@@ -499,6 +562,7 @@ export default function App() {
           hasRightPanel={emergentSelectedId !== null}
           onSelect={setEmergentSelectedId}
           onMoveBeacon={handleMoveEmergentBeacon}
+          onDragBeaconState={handleDragEmergentBeacon}
           registerDraw={registerEmergentDraw}
         />
       ) : (
@@ -551,7 +615,7 @@ export default function App() {
         {isEmergent ? (
           <div className="sr-center-controls">
             <span className="sr-lab-banner-chip">
-              Pure Pairwise Bayes · 24 Unlabeled Agents · W_ij
+              Zero Seating Chart · {emM.treeDepth >= 2 ? `${emM.treeDepth + 1}-Tier Self-Made Tree` : emM.regimeLabel}
             </span>
           </div>
         ) : (
@@ -662,7 +726,10 @@ export default function App() {
         <EmergentLabSidebar
           params={emergentParams}
           snapshot={emergentSnap}
+          activePreset={emergentPreset}
+          onSelectPreset={setEmergentPreset}
           onChangeParams={handleChangeEmergentParams}
+          onTriggerEdgePimo={handleTriggerEdgePimo}
           onDethroneApex={handleDethroneApex}
         />
       ) : (

@@ -1,39 +1,48 @@
 /**
- * Zero-Seating-Chart Pure Active Inference Engine ("Emergent Lab").
+ * Zero-Seating-Chart Pure Active Inference Engine ("Zero-Scaffold").
  *
  * ZERO pre-assigned unitId. ZERO treeSlotX/Y. ZERO hardcoded "Whole" crown.
  * ZERO Hill switches. ZERO spatial camp choreography.
  *
- * 24 identical, symmetric agents interact ONLY through a directed pairwise
- * precision-trust matrix W_ij in [0, 1] governed by:
- *   1. Exact Bayesian belief descent:      db_i/dt = -k_b * dF_i/db_i
- *   2. Active public expression (mask):    ds_i/dt = -k_s * dF_i/ds_i
- *   3. Variational uncertainty update:     d(sigma_i^2)/dt from prediction-error volatility + insulation
- *   4. Pairwise Bayesian Model Selection + Exact Kalman/Bayesian precision asymmetry:
- *        K_ij = sigma_i^2 / (sigma_i^2 + sigma_j^2)
- *        W_ij = sigma(ell_ij) driven by (C_0 - 0.5*Pi_bms*(s_i - s_j)^2) + alpha_cert * (K_ij - 0.5)
+ * 24 identical, unlabeled agents interact ONLY through local neighborhoods
+ * (topological k-NN locality + pairwise directed trust W_ij in [0, 1]):
+ *   1. Variational belief descent:      db_i/dt = -k_b * dF_i/db_i
+ *   2. Active public expression (mask): ds_i/dt = -k_s * dF_i/ds_i
+ *   3. Variational uncertainty:         sigma_i^2 rises with reality error, shrinks with insulation & endorsement
+ *   4. Pairwise BMS + Exact Bayes Log-Precision Ratio on local peers:
+ *        ell_ij* = C_0 - 0.5*Pi_bms*(s_i - s_j)^2 + alpha * ln(sigma_i^2 / sigma_j^2)
+ *        W_ij = sigmoid(ell_ij)
  *
- * Everything else — flat webs, rival cliques/tribes, spontaneous authority pyramids,
- * peripheral PIMO masks, excommunication, and apex dethroning — must emerge on its own.
+ * Key mathematical insight:
+ *   - All-to-all (K_24) + certainty feedback produces a flat celebrity oligarchy.
+ *   - Local k-NN interaction + certainty feedback produces a GENUINE MULTI-TIER TREE
+ *     (Apex -> Mid-Tier Lieutenants -> Leaves) where authority propagates transitively!
+ *   - When trust is symmetric (alpha = 0), agents fly freely as a living murmuration;
+ *     as directed hierarchy emerges, they settle cleanly under their self-chosen mentor!
  */
 
 export const EMERGENT_N = 24;
+const LOCAL_K = 8;
+const TRAIL_LEN = 12;
+
+export type EmergentBeaconMode = "reality" | "predator";
 
 export interface EmergentParams {
-  /** Strength of Bayesian precision asymmetry (K_ij = sigma_i^2/(sigma_i^2 + sigma_j^2)): 0 = symmetric, 1 = strong authority feedback */
+  /** 0 = symmetric equals (flying flock/cliques) · 1 = uncertain minds defer to unwavering ones (ln σᵢ²/σⱼ²) */
   certaintyFeedback: number;
-  /** Pairwise Bayesian Model Selection selectivity: how sharply disagreement cuts trust W_ij */
+  /** 0 = open trusting web · 1 = disagreement sharply severs pairwise trust W_ij */
   bmsSelectivity: number;
-  /** Mutual social conformity cost on public expression s_i (drives spontaneous PIMO when high) */
+  /** Social conformity cost on public expression s_i (creates spontaneous PIMO masks) */
   conformityCost: number;
-  /** Fraction/intensity of heterogeneous external reality exposure across agents (drives insulation gradient!) */
+  /** Heterogeneous contact with messy, changing external reality (creates insulation gradient!) */
   realityExposure: number;
-  /** Live draggable Reality Beacon (floods nearby agents with direct unpredictable reality, raising their sigma^2!) */
+  /** Interactive canvas beacon: "reality" (raises sigma^2 / pulls belief cyan) or "predator" (hunting threat!) */
   beaconActive: boolean;
+  beaconMode: EmergentBeaconMode;
   beaconX: number;
   beaconY: number;
   beaconRadius: number;
-  /** Visual layout: smoothly lift nodes by emergent directed authority vs pure 2D force-directed graph */
+  /** Smoothly fan out nodes vertically under their emergent mentor when hierarchy rises */
   authorityElevation: boolean;
 }
 
@@ -43,7 +52,8 @@ export interface EmergentAgent {
   y: number;
   vx: number;
   vy: number;
-  /** Private belief b_i in [-1, +1] */
+  trail: Array<{ x: number; y: number }>;
+  /** Private belief b_i in [-1, +1] (-1 cyan reality, +1 crimson orthodoxy) */
   belief: number;
   /** Public expression / mask s_i in [-1, +1] */
   expression: number;
@@ -51,17 +61,21 @@ export interface EmergentAgent {
   sigma2: number;
   /** Direct external sensory precision currently hitting agent i */
   piExt: number;
-  /** External sensory target y_i (reality) */
+  /** External sensory target y_i */
   realityTarget: number;
-  /** Instantaneous squared prediction error (drives volatility -> sigma_i^2!) */
+  /** Instantaneous surprise */
   surprise: number;
-  /** Mean incoming trust from peers (how much others listen to i) */
+  /** Mean incoming trust from local peers (how much others defer to i) */
   inTrust: number;
-  /** Mean outgoing trust to peers (how much i defers to others) */
+  /** Mean outgoing trust to local peers (how much i defers to others) */
   outTrust: number;
-  /** Emergent directed authority score in [0, 1] (PageRank + net asymmetry of W!) */
+  /** Emergent directed PageRank authority score in [0, 1] */
   authority: number;
-  /** Emergent connected cluster ID (detected live from W_ij > 0.35 — NEVER pre-assigned!) */
+  /** Emergent primary mentor ID (-1 if apex, flat peer, or isolated!) — NEVER pre-assigned! */
+  parentId: number;
+  /** Emergent tree tier depth (0 = Apex, 1 = Inner Tier, 2+ = Leaves) computed purely from parentId! */
+  tierDepth: number;
+  /** Emergent cluster ID detected live via BFS on mutual trust W_ij > 0.38 */
   clusterId: number;
   /** PIMO mask gap |s_i - b_i| / 2 */
   maskGap: number;
@@ -70,30 +84,33 @@ export interface EmergentAgent {
 }
 
 export interface EmergentEdge {
-  from: number; // listener i
-  to: number;   // trusted source j
-  weight: number; // W_ij
-  asymmetry: number; // W_ij - W_ji (> 0 means one-way deference i -> j!)
+  from: number;
+  to: number;
+  weight: number;
+  asymmetry: number;
+  isPrimaryBranch: boolean;
+}
+
+export interface EmergentClusterHull {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  meanBelief: number;
+  size: number;
 }
 
 export interface EmergentMetrics {
-  /** Emergent Hierarchy Index: normalized directed asymmetry + authority Gini of W (0 = flat symmetric, 1 = steep pyramid) */
   hierarchyAsymmetry: number;
-  /** Authority concentration (Gini coefficient of PageRank authority in [0, 1]) */
   authorityGini: number;
-  /** Number of emergent clusters / cliques with >= 2 nodes (detected purely from W!) */
+  /** Maximum emergent chain depth from Apex to Leaves (0 = flat, >= 2 = genuine multi-tier tree!) */
+  treeDepth: number;
   clusterCount: number;
-  /** Number of spontaneously isolated / excommunicated nodes (inTrust < 0.14) */
   isolatedCount: number;
-  /** Number of spontaneous PIMO nodes (maskGap > 0.18) */
   pimoCount: number;
-  /** Global belief consensus in [0, 1] */
   consensus: number;
-  /** ID of the spontaneously emerged highest-authority agent (-1 if flat) */
   apexId: number;
-  /** Top authority value minus median authority */
   apexGap: number;
-  /** Emergent qualitative classification */
   regimeLabel: string;
 }
 
@@ -101,13 +118,16 @@ export interface EmergentSnapshot {
   t: number;
   step: number;
   agents: EmergentAgent[];
-  /** Sparse list of visible directed edges (W_ij > 0.24) */
   edges: EmergentEdge[];
+  clusters: EmergentClusterHull[];
   metrics: EmergentMetrics;
   beacon: {
     active: boolean;
+    mode: EmergentBeaconMode;
     x: number;
     y: number;
+    vx: number;
+    vy: number;
     radius: number;
   };
 }
@@ -128,14 +148,15 @@ function mulberry32(seed: number): () => number {
 }
 
 export const DEFAULT_EMERGENT_PARAMS: EmergentParams = {
-  certaintyFeedback: 0.85,
+  certaintyFeedback: 0.90,
   bmsSelectivity: 0.45,
-  conformityCost: 0.70,
-  realityExposure: 0.65,
+  conformityCost: 0.80,
+  realityExposure: 0.72,
   beaconActive: true,
-  beaconX: 0.68,
-  beaconY: 0.34,
-  beaconRadius: 0.24,
+  beaconMode: "reality",
+  beaconX: 0.48,
+  beaconY: 0.30,
+  beaconRadius: 0.22,
   authorityElevation: true,
 };
 
@@ -144,15 +165,22 @@ export class EmergentActiveInferenceEngine {
   public t = 0;
   public stepCount = 0;
   public agents: EmergentAgent[] = [];
-  /** Directed log-odds matrix ell[i*N + j] and trust weights W[i*N + j] = sigmoid(ell_ij) */
   public ell = new Float64Array(EMERGENT_N * EMERGENT_N);
   public W = new Float64Array(EMERGENT_N * EMERGENT_N);
+  /** Symmetric adjacency mask (local topological k-NN channel availability) */
+  public localMask = new Uint8Array(EMERGENT_N * EMERGENT_N);
   public metrics: EmergentMetrics;
 
   private priorBelief = new Float64Array(EMERGENT_N);
   private ambientExposure = new Float64Array(EMERGENT_N);
   private noiseRand = mulberry32(101);
-  // Pre-allocated scratch buffers (zero GC churn!)
+  private predX = 0.22;
+  private predY = 0.0;
+  private predVx = -0.20;
+  private predVy = 0.09;
+  private beaconDragged = false;
+
+  // Scratch buffers
   private nextB = new Float64Array(EMERGENT_N);
   private nextS = new Float64Array(EMERGENT_N);
   private nextSig2 = new Float64Array(EMERGENT_N);
@@ -162,7 +190,10 @@ export class EmergentActiveInferenceEngine {
   private nextY = new Float64Array(EMERGENT_N);
   private pageRank = new Float64Array(EMERGENT_N);
   private pageRankTmp = new Float64Array(EMERGENT_N);
+  private layoutTargetX = new Float64Array(EMERGENT_N);
+  private layoutTargetY = new Float64Array(EMERGENT_N);
   private cachedEdges: EmergentEdge[] = [];
+  private cachedClusters: EmergentClusterHull[] = [];
 
   constructor(initialParams: EmergentParams = DEFAULT_EMERGENT_PARAMS, seed = 42) {
     this.params = { ...initialParams };
@@ -174,13 +205,14 @@ export class EmergentActiveInferenceEngine {
     return {
       hierarchyAsymmetry: 0,
       authorityGini: 0,
+      treeDepth: 0,
       clusterCount: 1,
       isolatedCount: 0,
       pimoCount: 0,
       consensus: 0.5,
       apexId: -1,
       apexGap: 0,
-      regimeLabel: "Flat Symmetric Web",
+      regimeLabel: "Living Flock",
     };
   }
 
@@ -190,8 +222,22 @@ export class EmergentActiveInferenceEngine {
     return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
   }
 
+  public setBeaconDragged(dragging: boolean, x?: number, y?: number): void {
+    this.beaconDragged = dragging;
+    if (x !== undefined && y !== undefined) {
+      this.predVx = clamp((x - this.predX) * 10, -0.7, 0.7);
+      this.predVy = clamp((y - this.predY) * 10, -0.7, 0.7);
+      this.predX = x;
+      this.predY = y;
+      this.params.beaconX = x;
+      this.params.beaconY = y;
+    }
+  }
+
   public setParams(patch: Partial<EmergentParams>): void {
     this.params = { ...this.params, ...patch };
+    if (patch.beaconX !== undefined) this.predX = patch.beaconX;
+    if (patch.beaconY !== undefined) this.predY = patch.beaconY;
   }
 
   public reset(params: EmergentParams, seed = 42): void {
@@ -200,54 +246,107 @@ export class EmergentActiveInferenceEngine {
     this.stepCount = 0;
     const rand = mulberry32(seed);
     this.noiseRand = mulberry32(seed + 4219);
+    this.predX = params.beaconX;
+    this.predY = params.beaconY;
+    this.predVx = -0.20;
+    this.predVy = 0.08;
+    this.beaconDragged = false;
     this.agents = [];
 
-    // 24 symmetric unlabeled agents placed cleanly on a flat jittered ring/disc (NO tree slots, NO unitId!)
+    const startPolarized = params.bmsSelectivity > 0.78 && params.certaintyFeedback < 0.25;
+    const startFlock = params.certaintyFeedback < 0.15 && params.bmsSelectivity < 0.55;
+
     for (let i = 0; i < EMERGENT_N; i++) {
-      const ang = (i / EMERGENT_N) * Math.PI * 2 + (rand() - 0.5) * 0.14;
-      const rad = 0.24 + (i % 3) * 0.11 + (rand() - 0.5) * 0.04;
-      const x = Math.cos(ang) * rad * 1.25;
+      const ang = (i / EMERGENT_N) * Math.PI * 2 + (rand() - 0.5) * 0.16;
+      const rad = 0.14 + (i % 4) * 0.10 + (rand() - 0.5) * 0.04;
+      const x = Math.cos(ang) * rad * 1.45;
       const y = Math.sin(ang) * rad * 0.78;
-      // Smooth continuous distribution of initial beliefs in [-0.85, +0.85]
-      const b0 = (rand() * 2 - 1) * 0.85;
+      const heading = startFlock ? (rand() - 0.5) * 0.5 : rand() * Math.PI * 2;
+      const initSp = startFlock ? 0.30 : 0.08;
+
+      // Balanced initial beliefs:
+      // - In Tribes: balanced across [-0.95, +0.95] so Crimson & Cyan camps emerge vividly
+      // - In Hierarchy/PIMO: mostly warm conviction (+0.55..+0.90) with diverse spread so crimson orthodoxy contrasts sharply against cyan reality!
+      let b0: number;
+      if (startPolarized) {
+        b0 = (i % 2 === 0 ? 1 : -1) * (0.45 + 0.50 * rand());
+      } else if (startFlock) {
+        b0 = (rand() - 0.5) * 0.25;
+      } else {
+        b0 = 0.45 + 0.45 * rand() - 0.35 * Math.pow(rand(), 2);
+      }
       this.priorBelief[i] = b0;
-      // Continuous natural spectrum of environmental exposure (0 = sheltered, 1 = exposed to noisy reality)
-      // Notice: NOT discrete roles — just a smooth power-law gradient of contact with the outside world!
-      this.ambientExposure[i] = Math.pow(rand(), 1.6);
+
+      // Smooth continuous gradient of contact with external reality (0 = single most-insulated core, 1 = exposed periphery)
+      // Zero discrete roles — pure continuous spectrum with genuine precision slope all the way to the top!
+      const rawExp = Math.pow(i / (EMERGENT_N - 1), 1.38);
+      this.ambientExposure[i] = clamp(rawExp + (rand() - 0.5) * 0.03, 0, 1);
 
       this.agents.push({
         id: i,
         x,
         y,
-        vx: 0,
-        vy: 0,
+        vx: Math.cos(heading) * initSp,
+        vy: Math.sin(heading) * initSp,
+        trail: [{ x, y }],
         belief: b0,
         expression: b0,
-        sigma2: 0.35,
+        sigma2: 0.14 + 0.34 * this.ambientExposure[i],
         piExt: 0,
-        realityTarget: -0.9,
+        realityTarget: -1.0,
         surprise: 0,
         inTrust: 0.5,
         outTrust: 0.5,
         authority: 1 / EMERGENT_N,
+        parentId: -1,
+        tierDepth: 0,
         clusterId: 0,
         maskGap: 0,
         freeEnergy: 0,
       });
     }
 
-    // Initialize trust matrix W 100% SYMMETRICALLY (W_ij = W_ji = 0.50 for all i != j!)
-    this.ell.fill(0);
+    // Initialize trust matrix W 100% SYMMETRICALLY (W_ij = W_ji = 0.50 on initial local peers!)
+    this.ell.fill(-1.5);
     this.W.fill(0);
+    this.rebuildLocalMask();
     for (let i = 0; i < EMERGENT_N; i++) {
       for (let j = 0; j < EMERGENT_N; j++) {
         if (i === j) continue;
-        this.ell[i * EMERGENT_N + j] = 0.2;
-        this.W[i * EMERGENT_N + j] = 1 / (1 + Math.exp(-0.2));
+        const local = this.localMask[i * EMERGENT_N + j] === 1;
+        this.ell[i * EMERGENT_N + j] = local ? 0.35 : -2.2;
+        this.W[i * EMERGENT_N + j] = 1 / (1 + Math.exp(-this.ell[i * EMERGENT_N + j]));
       }
     }
 
     this.recomputeGraphMetrics();
+  }
+
+  /** Local topological k-NN interaction graph (Ballerini locality -> enables BOTH murmurations AND multi-tier trees!). */
+  private rebuildLocalMask(): void {
+    const N = EMERGENT_N;
+    const isElevated = this.params.authorityElevation && this.metrics.hierarchyAsymmetry > 0.22;
+    this.localMask.fill(0);
+    const dists: Array<{ j: number; d2: number }> = [];
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      dists.length = 0;
+      for (let j = 0; j < N; j++) {
+        if (j === i) continue;
+        const b = this.agents[j];
+        const dx = b.x - a.x;
+        const dy = (b.y - a.y) * (isElevated ? 0.62 : 1.0);
+        // Blend spatial proximity with epistemic proximity so peers inside same emergent camp/tier stay reachable
+        const db = (b.expression - a.expression) * (this.params.bmsSelectivity > 0.72 ? 0.65 : 0.32);
+        dists.push({ j, d2: dx * dx + dy * dy + db * db });
+      }
+      dists.sort((p1, p2) => p1.d2 - p2.d2);
+      for (let k = 0; k < Math.min(LOCAL_K, dists.length); k++) {
+        const j = dists[k].j;
+        this.localMask[i * N + j] = 1;
+        this.localMask[j * N + i] = 1;
+      }
+    }
   }
 
   public step(dt: number): void {
@@ -258,6 +357,16 @@ export class EmergentActiveInferenceEngine {
       this.integrateStep(h);
     }
     this.stepCount += 1;
+    if (this.stepCount % 2 === 0) {
+      for (let i = 0; i < EMERGENT_N; i++) {
+        const a = this.agents[i];
+        a.trail.push({ x: a.x, y: a.y });
+        if (a.trail.length > TRAIL_LEN) a.trail.shift();
+      }
+    }
+    if (this.stepCount % 3 === 0) {
+      this.rebuildLocalMask();
+    }
     this.recomputeGraphMetrics();
   }
 
@@ -269,54 +378,100 @@ export class EmergentActiveInferenceEngine {
     const selAmt = clamp(P.bmsSelectivity, 0, 1);
     const confAmt = clamp(P.conformityCost, 0, 1);
     const expAmt = clamp(P.realityExposure, 0, 1);
+    const predActive = P.beaconActive && P.beaconMode === "predator";
 
-    // 1. Update each agent's direct sensory reality precision & belief/expression/uncertainty
-    const piSocTotal = 2.2; // normalized total social precision (independent of clique degree!)
-    const piAuth = 1.9;
-    const piConfTotal = 4.2 * confAmt * (0.35 + 0.65 * selAmt + 0.35 * certAmt);
-    const piSelf = 0.45;
+    // Optional autonomous hunting Predator (identical Generative Process to main studio!)
+    if (predActive && !this.beaconDragged) {
+      let bestId = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < N; i++) {
+        const d = Math.hypot(this.agents[i].x - this.predX, this.agents[i].y - this.predY);
+        if (d < bestDist) {
+          bestDist = d;
+          bestId = i;
+        }
+      }
+      const tgt = this.agents[bestId];
+      const dx = tgt.x - this.predX;
+      const dy = tgt.y - this.predY;
+      const d = Math.hypot(dx, dy) + 1e-4;
+      const maxSp = 0.36;
+      this.predVx += dt * 1.9 * ((dx / d) * maxSp - this.predVx);
+      this.predVy += dt * 1.9 * ((dy / d) * maxSp - this.predVy);
+      const sp = Math.hypot(this.predVx, this.predVy) + 1e-4;
+      if (sp > maxSp) {
+        this.predVx = (this.predVx / sp) * maxSp;
+        this.predVy = (this.predVy / sp) * maxSp;
+      }
+      this.predX = clamp(this.predX + dt * this.predVx, -0.88, 0.88);
+      this.predY = clamp(this.predY + dt * this.predVy, -0.48, 0.48);
+      this.params.beaconX = this.predX;
+      this.params.beaconY = this.predY;
+    }
 
-    // Gentle time-varying external reality signal (real world has ongoing change -> nonzero error for exposed nodes!)
-    const realityNow = -0.88 + 0.14 * Math.sin(this.t * 1.15);
+    const piSocTotal = 2.4;
+    const piAuth = 1.65;
+    const piConfTotal = 7.4 * confAmt * (0.35 + 0.65 * Math.max(selAmt, certAmt));
+    const piSelf = 0.42;
+    const realityNow = -1.0;
 
+    // 1. Variational belief descent, active mask expression, and Bayesian uncertainty update
     for (let i = 0; i < N; i++) {
       const a = this.agents[i];
-      // Direct sensory exposure: natural ambient exposure gradient + interactive draggable Reality Beacon!
-      let piExt = 0.02 + 2.8 * expAmt * this.ambientExposure[i];
+      // Ambient reality hits exposed outer minds more than sheltered inner core (smooth gradient, zero hard roles)
+      const ambientSense = expAmt * Math.max(0, this.ambientExposure[i] - 0.14) * 1.15;
+      let piExt = 0.008 + 1.05 * ambientSense;
       let beaconHit = 0;
+      let predAvoidX = 0;
+      let predAvoidY = 0;
+
       if (P.beaconActive) {
-        const dxB = a.x - P.beaconX;
-        const dyB = a.y - P.beaconY;
+        const bx = predActive ? this.predX : P.beaconX;
+        const by = predActive ? this.predY : P.beaconY;
+        const dxB = a.x - bx;
+        const dyB = a.y - by;
+        const distSq = dxB * dxB + dyB * dyB;
         const r = Math.max(0.08, P.beaconRadius);
-        const prox = Math.exp(-(dxB * dxB + dyB * dyB) / (2 * r * r));
+        const prox = Math.exp(-distSq / (2 * r * r));
         if (prox > 0.03) {
           beaconHit = prox;
-          piExt += 11.5 * prox;
+          if (predActive) {
+            const dist = Math.sqrt(distSq) + 1e-4;
+            const rx = dxB / dist;
+            const ry = dyB / dist;
+            const gain = 4.6 * prox * (1 - 0.72 * clamp(this.metrics.hierarchyAsymmetry, 0, 1));
+            predAvoidX = (0.75 * rx - 0.55 * ry) * gain;
+            predAvoidY = (0.75 * ry + 0.55 * rx) * gain;
+            piExt += 6.0 * prox;
+          } else {
+            // Reality Beacon floods nearby agents with strong empirical cyan reality & raises their sigma^2!
+            piExt += 13.0 * prox;
+          }
         }
       }
       a.piExt = piExt;
       a.realityTarget = realityNow;
 
-      // --- 1A. Pure Variational Belief Descent (degree-normalized Bayesian peer weighting!) ---
       let wRowSum = 0;
       let confRowSum = 0;
       const rowOff = i * N;
       for (let j = 0; j < N; j++) {
-        if (j === i) continue;
+        if (j === i || this.localMask[rowOff + j] === 0) continue;
         const wij = this.W[rowOff + j];
         const wji = this.W[j * N + i];
         wRowSum += wij;
-        confRowSum += 0.45 * wij * wji + 0.55 * wij;
+        // Public mask obeys who you strongly defer to (wij^2) plus mutual peers (wij*wji)
+        confRowSum += 0.25 * wij * wji + 0.75 * wij * wij;
       }
 
-      const socNorm = piSocTotal / (wRowSum + 1.2);
-      const confNorm = piConfTotal / (confRowSum + 1.2);
+      const socNorm = piSocTotal / (wRowSum + 0.9);
+      const confNorm = piConfTotal / (confRowSum + 0.55);
       let socPullB = 0;
       let socSurprise = 0;
       let confPullS = 0;
 
       for (let j = 0; j < N; j++) {
-        if (j === i) continue;
+        if (j === i || this.localMask[rowOff + j] === 0) continue;
         const wij = this.W[rowOff + j];
         const wji = this.W[j * N + i];
         const sj = this.agents[j].expression;
@@ -325,59 +480,52 @@ export class EmergentActiveInferenceEngine {
         socPullB += -pij * (a.belief - sj);
         socSurprise += pij * (a.belief - sj) * (a.belief - sj);
 
-        const cWeight = confNorm * (0.45 * wij * wji + 0.55 * wij);
+        const cWeight = confNorm * (0.25 * wij * wji + 0.75 * wij * wij);
         confPullS += -cWeight * (a.expression - sj);
       }
 
       const fExt = -piExt * (a.belief - realityNow);
       const fSelf = -piSelf * (a.belief - this.priorBelief[i]);
-      const dFdb = -(fExt + fSelf + socPullB) + 0.04 * a.belief;
-      const noiseB = 0.022 * Math.sqrt(dt) * this.nextGaussian();
-      const bNext = clamp(a.belief - dt * 1.15 * dFdb + noiseB, -1.15, 1.15);
+      const dFdb = -(fExt + fSelf + socPullB) + 0.03 * a.belief;
+      const noiseB = 0.018 * Math.sqrt(dt) * this.nextGaussian();
+      const bNext = clamp(a.belief - dt * 1.18 * dFdb + noiseB, -1.12, 1.12);
 
-      // --- 1B. Pure Active Public Expression: ds_i/dt = -k_s * dF_i/ds_i ---
       const fAuth = -piAuth * (a.expression - bNext);
       const dFds = -(fAuth + confPullS);
-      const sNext = clamp(a.expression - dt * 1.55 * dFds, -1.15, 1.15);
+      const sNext = clamp(a.expression - dt * 1.75 * dFds, -1.12, 1.12);
 
-      // --- 1C. Variational Uncertainty / Volatility Update (sigma_i^2) ---
-      // Insulation Paradox (pure Bayes!):
-      //   - Exposed to noisy/contradictory reality -> higher error volatility -> HIGHER sigma_i^2!
-      //   - Insulated from reality AND corroborated by incoming peer endorsements (inTrust) -> LOWER sigma_i^2!
+      // Insulation Paradox (exact variance dynamics):
+      // Smooth floor down to 0.012 so the single most-insulated core mind separates cleanly from Tier 1!
       const extErr = piExt * (bNext - realityNow) ** 2;
-      const envVolatility =
-        (0.75 * expAmt * this.ambientExposure[i] + 1.65 * beaconHit) *
-        (0.45 + 0.55 * Math.min(2.2, extErr * 0.45 + 0.4));
-      const socialErrMean = socSurprise / Math.max(0.5, piSocTotal);
-      // Corroboration / echo-endorsement shrinks subjective uncertainty when peers agree with you!
-      const endorsementPrecision = 0.85 + certAmt * (4.8 * a.inTrust + 0.8 * Math.min(1, wRowSum / 8));
-      const varEq = clamp(
-        (0.14 + 1.15 * envVolatility + 0.45 * socialErrMean) / endorsementPrecision,
-        0.03,
-        0.92,
-      );
-      const sig2Next = clamp(a.sigma2 + dt * 1.8 * (varEq - a.sigma2), 0.03, 0.92);
+      const envVol =
+        (1.05 * expAmt * this.ambientExposure[i] + 2.1 * beaconHit) *
+        (0.45 + 0.55 * Math.min(2.2, extErr * 0.35 + 0.45));
+      const socialErr = socSurprise / Math.max(0.5, piSocTotal);
+      const endorsement = 0.85 + certAmt * (4.8 * a.inTrust + 0.55 * Math.min(1, wRowSum / 4));
+      const varEq = clamp((0.048 + 1.25 * envVol + 0.42 * socialErr) / endorsement, 0.012, 0.92);
+      const sig2Next = clamp(a.sigma2 + dt * 1.9 * (varEq - a.sigma2), 0.012, 0.92);
 
-      a.surprise = extErr + socialErrMean;
+      a.surprise = extErr + socialErr;
       a.freeEnergy =
         0.5 * piExt * (bNext - realityNow) ** 2 +
         0.5 * piSelf * (bNext - this.priorBelief[i]) ** 2 +
         0.5 * socSurprise +
-        0.5 * piAuth * (sNext - bNext) ** 2 +
-        0.5 * piConfTotal * (sNext - bNext) ** 2 * 0.15;
+        0.5 * piAuth * (sNext - bNext) ** 2;
 
       this.nextB[i] = bNext;
       this.nextS[i] = sNext;
       this.nextSig2[i] = sig2Next;
+
+      // Store temporary predator dodge in nextVx/nextVy slots until step 3 reads them
+      this.nextVx[i] = predAvoidX;
+      this.nextVy[i] = predAvoidY;
     }
 
-    // 2. Pairwise Trust Graph Update W_ij: Pure Bayesian Model Selection + Exact Log-Precision Bayes Factor ln(sigma_i^2 / sigma_j^2)!
-    //   - Symmetric BMS term:       C_0 - 0.5 * Pi_bms * (s_i - s_j)^2   (splits tribes & excommunicates!)
-    //   - Exact Bayes factor term:  alpha_cert * ln(sigma_i^2 / sigma_j^2) (asymmetric authority!)
-    //     Notice: When certAmt === 0, ell_ij is 100% symmetric (W_ij === W_ji) -> ZERO hierarchy!
-    const piBms = 0.6 + 48.0 * selAmt * selAmt * selAmt;
-    const cPrior = 1.15 - 0.90 * selAmt;
-    const asymScale = 1.85 * certAmt;
+    // 2. Local Pairwise Trust Update W_ij: Exact BMS + Exact Gaussian Log-Precision Ratio ln(sigma_i^2 / sigma_j^2)
+    //    Local k-NN restriction forces genuine MULTI-TIER TRANSITIVE CHAINS (Apex -> Inner -> Leaves)!
+    const piBms = 0.6 + 44.0 * selAmt * selAmt * selAmt;
+    const cPrior = 1.15 - 0.88 * selAmt;
+    const asymScale = 1.90 * certAmt;
 
     for (let i = 0; i < N; i++) {
       const si = this.nextS[i];
@@ -385,33 +533,50 @@ export class EmergentActiveInferenceEngine {
       const rowOff = i * N;
       for (let j = 0; j < N; j++) {
         if (i === j) continue;
+        const idx = rowOff + j;
+        if (this.localMask[idx] === 0) {
+          // Non-local pair gently decays out of active attention
+          this.ell[idx] = clamp(this.ell[idx] + dt * 2.2 * (-3.2 - this.ell[idx]), -5.0, 5.0);
+          this.W[idx] = 1 / (1 + Math.exp(-this.ell[idx]));
+          continue;
+        }
         const sj = this.nextS[j];
         const vJ = this.nextSig2[j];
         const diff = si - sj;
         const fIn = 0.5 * piBms * diff * diff;
-
-        // Exact Gaussian log-precision ratio: > 0 iff j is more certain than i, strictly 0 when certAmt === 0!
         const logPrecRatio = Math.log(vI / vJ);
-        const asymEvidence = asymScale * logPrecRatio;
-
-        const targetEll = clamp(cPrior - fIn + asymEvidence, -5.0, 5.0);
-        const idx = rowOff + j;
-        const nextEll = clamp(this.ell[idx] + dt * 3.2 * (targetEll - this.ell[idx]), -5.0, 5.0);
+        const targetEll = clamp(cPrior - fIn + asymScale * logPrecRatio, -5.0, 5.0);
+        const nextEll = clamp(this.ell[idx] + dt * 3.0 * (targetEll - this.ell[idx]), -5.0, 5.0);
         this.ell[idx] = nextEll;
         this.W[idx] = 1 / (1 + Math.exp(-nextEll));
       }
     }
 
-    // 3. Pure Force-Directed Spatial Physics of the Emergent Trust Matrix W (ZERO treeSlotX/Y, ZERO unitId!)
-    //    - Attractive spring strictly proportional to live mutual trust (W_ij + W_ji)
-    //    - Short-range node separation so nodes stay readable
-    //    - Optional vertical authority elevation driven strictly by live PageRank / net directed authority!
+    // 3. Unified Living Flight + Emergent Multi-Tier Tree Spatial Physics!
+    //    - Flat symmetric trust (hierarchy ~ 0) OR excommunicated isolated nodes -> FLY freely like a murmuration!
+    //    - High emergent hierarchy (hierarchy > 0.25) -> smoothly fan out into an airy, wide tree under self-chosen parentId!
+    const hierAnchor = P.authorityElevation
+      ? clamp((this.metrics.hierarchyAsymmetry - 0.16) / 0.42, 0, 1)
+      : 0;
+
     for (let i = 0; i < N; i++) {
       const a = this.agents[i];
-      let fx = 0;
-      let fy = 0;
+      const predAx = this.nextVx[i];
+      const predAy = this.nextVy[i];
       const rowOff = i * N;
-      let totalBond = 0;
+
+      // Isolated/excommunicated agents decouple from the tree anchor and fly free!
+      const connectedFrac = clamp((a.inTrust + a.outTrust) * 2.4, 0, 1);
+      const anchor = hierAnchor * connectedFrac;
+      const flyFrac = (1 - anchor) * (1 - anchor);
+
+      let nbW = 0;
+      let nbVx = 0;
+      let nbVy = 0;
+      let nbX = 0;
+      let nbY = 0;
+      let sepX = 0;
+      let sepY = 0;
 
       for (let j = 0; j < N; j++) {
         if (i === j) continue;
@@ -424,57 +589,74 @@ export class EmergentActiveInferenceEngine {
         const uy = dy / d;
 
         const bond = 0.5 * (this.W[rowOff + j] + this.W[j * N + i]);
-        totalBond += bond;
-
-        // Connected peers pull toward ideal social spacing (~0.22); disconnected peers gently repel so cliques separate cleanly!
-        if (bond > 0.25) {
-          const rest = 0.20;
-          const kSpring = 0.55 * bond;
-          fx += kSpring * (d - rest) * ux;
-          fy += kSpring * (d - rest) * uy;
-        } else {
-          // Gentle spatial separation between disconnected cliques / excommunicated nodes
-          if (d < 0.55) {
-            const rep = 0.16 * (0.55 - d);
-            fx -= rep * ux;
-            fy -= rep * uy;
-          }
+        if (this.localMask[rowOff + j] === 1 && bond > 0.24) {
+          nbW += bond;
+          nbVx += bond * b.vx;
+          nbVy += bond * b.vy;
+          nbX += bond * b.x;
+          nbY += bond * b.y;
+        } else if (selAmt > 0.55 && bond < 0.18 && d < 0.62) {
+          // Disconnected rival cliques smoothly drift apart into distinct orbiting camps (contained cleanly inside safe viewport!)
+          const rep = 0.34 * selAmt * (0.62 - d);
+          sepX -= rep * ux;
+          sepY -= rep * uy;
         }
 
-        // Universal personal-space collision avoidance
-        if (d < 0.13) {
-          const push = (0.13 - d) * 3.8;
-          fx -= push * ux;
-          fy -= push * uy;
+        // Airy personal space separation (wider when anchored so tree never cramps into a broom!)
+        const rMin = 0.10 + 0.055 * anchor;
+        if (d < rMin) {
+          const push = (rMin - d) * 6.0;
+          sepX -= push * ux;
+          sepY -= push * uy;
         }
       }
 
-      // Gentle centering gravity (stronger for connected core, weak for excommunicated nodes so they drift to periphery)
-      const corePull = 0.28 + 0.55 * clamp(totalBond / 8, 0, 1);
-      fx += -corePull * a.x;
+      let ax = sepX + predAx;
+      let ay = sepY + predAy;
 
-      if (P.authorityElevation) {
-        // Pure visual projection of emergent directed authority onto Y:
-        // When hierarchyAsymmetry ~ 0 (symmetric!), all agents share the SAME target y ~ 0 (flat web!).
-        // As asymmetry grows, high-authority nodes naturally float to the top (-0.38) and leaves settle below (+0.34)!
-        const elevStrength = clamp(this.metrics.hierarchyAsymmetry * 1.9, 0, 1);
-        const relAuth = clamp((a.inTrust - a.outTrust) * 1.85, -1, 1);
-        const targetY = -0.34 * relAuth * elevStrength;
-        fy += (0.35 + 2.8 * elevStrength) * (targetY - a.y);
-      } else {
-        fy += -corePull * a.y;
+      // Living flocking heading alignment & cohesion (purely weighted by live W_ij!)
+      if (nbW > 0.05 && flyFrac > 0.08) {
+        const avgVx = nbVx / nbW;
+        const avgVy = nbVy / nbW;
+        const avgX = nbX / nbW;
+        const avgY = nbY / nbW;
+        ax += flyFrac * (3.6 * (avgVx - a.vx) + 1.45 * (avgX - a.x));
+        ay += flyFrac * (3.6 * (avgVy - a.vy) + 1.45 * (avgY - a.y));
       }
 
-      // Smooth viscous damping
-      const vxNew = clamp(a.vx + dt * (fx - 2.9 * a.vx), -0.65, 0.65);
-      const vyNew = clamp(a.vy + dt * (fy - 2.9 * a.vy), -0.65, 0.65);
+      // Emergent multi-tier tree layout target (computed purely from live emergent parentId/tierDepth — ZERO pre-assigned slots!)
+      if (anchor > 0.02) {
+        const kTree = 5.6 * anchor;
+        ax += kTree * (this.layoutTargetX[i] - a.x) - 4.6 * anchor * a.vx;
+        ay += kTree * (this.layoutTargetY[i] - a.y) - 4.6 * anchor * a.vy;
+      }
+
+      // Cruising speed homeostasis when flying (Murmuration, orbiting Tribes, or freed Excommunicated nodes!)
+      if (flyFrac > 0.25) {
+        const sp = Math.hypot(a.vx, a.vy) + 1e-4;
+        const targetSp = (selAmt > 0.7 ? 0.16 : 0.30) * flyFrac;
+        const corr = 2.6 * (targetSp - sp);
+        ax += (a.vx / sp) * corr;
+        ay += (a.vy / sp) * corr;
+        // Tiny organic Langevin banking fluctuation
+        ax += 0.10 * flyFrac * this.nextGaussian();
+        ay += 0.10 * flyFrac * this.nextGaussian();
+      }
+
+      // Gentle arena containment walls keeping all flying camps & hulls 100% inside the visible canvas!
+      if (a.x > 0.68) ax -= 6.5 * (a.x - 0.68);
+      if (a.x < -0.68) ax -= 6.5 * (a.x + 0.68);
+      if (a.y > 0.34) ay -= 6.5 * (a.y - 0.34);
+      if (a.y < -0.34) ay -= 6.5 * (a.y + 0.34);
+
+      const vxNew = clamp(a.vx + dt * ax, -0.68, 0.68);
+      const vyNew = clamp(a.vy + dt * ay, -0.68, 0.68);
       this.nextVx[i] = vxNew;
       this.nextVy[i] = vyNew;
-      this.nextX[i] = clamp(a.x + dt * vxNew, -0.88, 0.88);
-      this.nextY[i] = clamp(a.y + dt * vyNew, -0.47, 0.47);
+      this.nextX[i] = clamp(a.x + dt * vxNew, -0.78, 0.78);
+      this.nextY[i] = clamp(a.y + dt * vyNew, -0.40, 0.40);
     }
 
-    // Commit synchronous state updates
     for (let i = 0; i < N; i++) {
       const a = this.agents[i];
       a.belief = this.nextB[i];
@@ -491,45 +673,48 @@ export class EmergentActiveInferenceEngine {
   private recomputeGraphMetrics(): void {
     const N = EMERGENT_N;
     let asymSum = 0;
-    let edgePairs = 0;
+    let activePairs = 0;
     let meanB = 0;
 
-    // 1. In-trust, out-trust, and pairwise directed asymmetry of W
+    // 1. Local inTrust, outTrust, and directed asymmetry on live local links
     for (let i = 0; i < N; i++) {
       let inS = 0;
       let outS = 0;
+      let deg = 0;
+      const rowOff = i * N;
       for (let j = 0; j < N; j++) {
-        if (i === j) continue;
-        const wij = this.W[i * N + j];
+        if (i === j || this.localMask[rowOff + j] === 0) continue;
+        const wij = this.W[rowOff + j];
         const wji = this.W[j * N + i];
         outS += wij;
         inS += wji;
+        deg += 1;
         if (j > i) {
           asymSum += Math.abs(wij - wji);
-          edgePairs += 1;
+          activePairs += 1;
         }
       }
-      this.agents[i].inTrust = inS / (N - 1);
-      this.agents[i].outTrust = outS / (N - 1);
+      this.agents[i].inTrust = deg > 0 ? inS / deg : 0;
+      this.agents[i].outTrust = deg > 0 ? outS / deg : 0;
       meanB += this.agents[i].belief / N;
     }
 
     // 2. Directed PageRank authority on W (edges i -> j mean i defers to j!)
     const pr = this.pageRank.fill(1 / N);
     const tmp = this.pageRankTmp;
-    const damp = 0.82;
-    for (let iter = 0; iter < 10; iter++) {
+    const damp = 0.84;
+    for (let iter = 0; iter < 12; iter++) {
       tmp.fill((1 - damp) / N);
       for (let i = 0; i < N; i++) {
         let rowSum = 0;
         const rowOff = i * N;
         for (let j = 0; j < N; j++) {
-          if (i !== j) rowSum += this.W[rowOff + j];
+          if (i !== j && this.localMask[rowOff + j] === 1) rowSum += this.W[rowOff + j];
         }
         if (rowSum > 1e-5) {
           const share = (damp * pr[i]) / rowSum;
           for (let j = 0; j < N; j++) {
-            if (i !== j) tmp[j] += share * this.W[rowOff + j];
+            if (i !== j && this.localMask[rowOff + j] === 1) tmp[j] += share * this.W[rowOff + j];
           }
         } else {
           const share = (damp * pr[i]) / N;
@@ -539,7 +724,6 @@ export class EmergentActiveInferenceEngine {
       for (let i = 0; i < N; i++) pr[i] = tmp[i];
     }
 
-    // Normalize authority & compute Gini coefficient
     let maxAuth = 0;
     let apexId = -1;
     let giniNum = 0;
@@ -551,101 +735,220 @@ export class EmergentActiveInferenceEngine {
         maxAuth = pr[i];
         apexId = i;
       }
-      for (let j = 0; j < N; j++) {
-        giniNum += Math.abs(pr[i] - pr[j]);
-      }
+      for (let j = 0; j < N; j++) giniNum += Math.abs(pr[i] - pr[j]);
     }
     const authorityGini = clamp(giniNum / (2 * N * Math.max(1e-5, sumAuth)), 0, 1);
-
-    // Median authority for apexGap
     const sortedPr = Array.from(pr).sort((a, b) => a - b);
-    const medianAuth = sortedPr[Math.floor(N / 2)];
-    const apexGap = maxAuth - medianAuth;
+    const apexGap = maxAuth - sortedPr[Math.floor(N / 2)];
+    const meanAsym = asymSum / Math.max(1, activePairs);
+    const dirGate = clamp(meanAsym / 0.08, 0, 1);
+    const hierarchyAsymmetry = clamp(meanAsym * 1.9 + dirGate * authorityGini * 0.85, 0, 1);
 
-    const meanAsym = asymSum / Math.max(1, edgePairs);
-    // Combined Emergent Hierarchy Index: strictly 0 when W is symmetric!
-    const hierarchyAsymmetry = clamp(meanAsym * 2.1 + authorityGini * 0.75, 0, 1);
+    // 3. Extract the EMERGENT DIRECTED SPANNING TREE purely from live W_ij (ZERO pre-assigned slots!)
+    //    Each node picks its strongest strictly-more-authoritative local mentor (acyclic by sigma^2/authority ordering!).
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      let bestParent = -1;
+      let bestScore = 0;
+      const rowOff = i * N;
+      for (let j = 0; j < N; j++) {
+        if (j === i || this.localMask[rowOff + j] === 0) continue;
+        const wij = this.W[rowOff + j];
+        const wji = this.W[j * N + i];
+        const asym = wij - wji;
+        // Parent must be trusted (W_ij > 0.40), asymmetric (i defers to j), AND strictly lower uncertainty/higher authority to guarantee an acyclic tree!
+        const jHigher =
+          this.agents[j].sigma2 < a.sigma2 - 0.003 ||
+          (Math.abs(this.agents[j].sigma2 - a.sigma2) <= 0.003 && this.agents[j].authority > a.authority);
+        if (wij > 0.40 && asym > 0.06 && jHigher) {
+          // Prefer strong trust W_ij + clear asymmetry toward the most authoritative local mentor
+          const score = wij + 0.65 * asym + 0.35 * this.agents[j].authority - 0.18 * Math.abs(a.sigma2 - this.agents[j].sigma2);
+          if (score > bestScore) {
+            bestScore = score;
+            bestParent = j;
+          }
+        }
+      }
+      a.parentId = bestParent;
+    }
 
-    // 3. Detect Emergent Clusters / Cliques purely from live mutual trust W_ij > 0.36 (BFS, zero unitId!)
+    // Compute exact emergent tierDepth (0 = root/apex, 1 = mid-tier, 2+ = leaves) + airy wide fan-out target coordinates!
+    let maxDepth = 0;
+    const byDepth: number[][] = [];
+    for (let i = 0; i < N; i++) {
+      let depth = 0;
+      let cur = this.agents[i].parentId;
+      let guard = 0;
+      while (cur >= 0 && guard < 8) {
+        depth += 1;
+        cur = this.agents[cur].parentId;
+        guard += 1;
+      }
+      this.agents[i].tierDepth = depth;
+      if (depth > maxDepth) maxDepth = depth;
+      while (byDepth.length <= depth) byDepth.push([]);
+      byDepth[depth].push(i);
+    }
+
+    // Assign airy horizontal tree fan coordinates strictly from emergent parent-child tree order (smooth, wide, zero cramping!)
+    const totalLevels = Math.max(1, maxDepth);
+    for (let d = 0; d <= maxDepth; d++) {
+      const row = byDepth[d] ?? [];
+      // Sort children by their parent's x (so branches never cross!) and id for stability
+      row.sort((ia, ib) => {
+        const pa = this.agents[ia].parentId;
+        const pb = this.agents[ib].parentId;
+        const xa = pa >= 0 ? this.layoutTargetX[pa] : this.agents[ia].x;
+        const xb = pb >= 0 ? this.layoutTargetX[pb] : this.agents[ib].x;
+        return Math.abs(xa - xb) > 0.02 ? xa - xb : ia - ib;
+      });
+      const count = row.length;
+      const width = d === 0 ? Math.min(0.36, (count - 1) * 0.20) : Math.min(1.26, (count - 1) * 0.18);
+      const yLevel = -0.33 + (d / Math.max(1, totalLevels)) * 0.64;
+      for (let idx = 0; idx < count; idx++) {
+        const id = row[idx];
+        const frac = count === 1 ? 0 : idx / (count - 1) - 0.5;
+        const arch = d > 0 ? (0.25 - frac * frac) * 0.05 : 0;
+        this.layoutTargetX[id] = frac * width;
+        this.layoutTargetY[id] = clamp(yLevel - arch, -0.35, 0.33);
+      }
+    }
+
+    // 4. Emergent Clusters / Cliques purely via BFS on mutual trust W_ij > 0.38 (ZERO unitId!)
     const visited = new Uint8Array(N);
     let nextCluster = 0;
     let multiNodeClusters = 0;
     let isolatedCount = 0;
     let pimoCount = 0;
     let varB = 0;
+    const hulls: EmergentClusterHull[] = [];
 
     for (let i = 0; i < N; i++) {
       const a = this.agents[i];
       varB += (a.belief - meanB) ** 2;
-      if (a.inTrust < 0.14) isolatedCount += 1;
+      if (a.inTrust < 0.14 && a.outTrust < 0.22) isolatedCount += 1;
       if (a.maskGap > 0.18) pimoCount += 1;
 
       if (visited[i]) continue;
       const queue = [i];
+      const members: number[] = [];
       visited[i] = 1;
-      let size = 0;
       while (queue.length > 0) {
         const cur = queue.pop()!;
         this.agents[cur].clusterId = nextCluster;
-        size += 1;
+        members.push(cur);
         for (let nb = 0; nb < N; nb++) {
-          if (visited[nb] || nb === cur) continue;
+          if (visited[nb] || nb === cur || this.localMask[cur * N + nb] === 0) continue;
           const bond = Math.max(this.W[cur * N + nb], this.W[nb * N + cur]);
-          if (bond > 0.36) {
+          if (bond > 0.38) {
             visited[nb] = 1;
             queue.push(nb);
           }
         }
       }
-      if (size >= 2) multiNodeClusters += 1;
+      if (members.length >= 2) {
+        multiNodeClusters += 1;
+        let cx = 0;
+        let cy = 0;
+        let mb = 0;
+        for (const id of members) {
+          cx += this.agents[id].x;
+          cy += this.agents[id].y;
+          mb += this.agents[id].belief;
+        }
+        cx /= members.length;
+        cy /= members.length;
+        mb /= members.length;
+        let maxR = 0.09;
+        for (const id of members) {
+          const d = Math.hypot(this.agents[id].x - cx, this.agents[id].y - cy);
+          if (d > maxR) maxR = d;
+        }
+        hulls.push({
+          id: nextCluster,
+          x: cx,
+          y: cy,
+          radius: Math.min(0.28, maxR + 0.055),
+          meanBelief: mb,
+          size: members.length,
+        });
+      }
       nextCluster += 1;
     }
+    this.cachedClusters = hulls;
 
-    const consensus = Math.exp(-1.5 * (varB / N));
-
-    // Collect top sparse visible directed edges (top 4 strongest outgoing links per node with W_ij > 0.28)
+    // 5. Build clean visual edge list: primary emergent tree branches + subtle symmetric peer filaments (NO laser hairballs!)
     const edges: EmergentEdge[] = [];
     for (let i = 0; i < N; i++) {
-      const rowOff = i * N;
-      const cands: Array<{ j: number; w: number }> = [];
-      for (let j = 0; j < N; j++) {
-        if (i === j) continue;
-        const w = this.W[rowOff + j];
-        if (w > 0.30) cands.push({ j, w });
-      }
-      cands.sort((a, b) => b.w - a.w);
-      const keep = Math.min(4, cands.length);
-      for (let k = 0; k < keep; k++) {
-        const { j, w } = cands[k];
+      const a = this.agents[i];
+      if (a.parentId >= 0) {
+        const p = a.parentId;
         edges.push({
           from: i,
-          to: j,
-          weight: w,
-          asymmetry: w - this.W[j * N + i],
+          to: p,
+          weight: this.W[i * N + p],
+          asymmetry: this.W[i * N + p] - this.W[p * N + i],
+          isPrimaryBranch: true,
         });
+      }
+      // Subtle mutual peer links (drawn undirected once for j > i)
+      const rowOff = i * N;
+      for (let j = i + 1; j < N; j++) {
+        if (this.localMask[rowOff + j] === 0) continue;
+        if (a.parentId === j || this.agents[j].parentId === i) continue;
+        const w = 0.5 * (this.W[rowOff + j] + this.W[j * N + i]);
+        if (w > 0.34) {
+          edges.push({
+            from: i,
+            to: j,
+            weight: w,
+            asymmetry: Math.abs(this.W[rowOff + j] - this.W[j * N + i]),
+            isPrimaryBranch: false,
+          });
+        }
       }
     }
     this.cachedEdges = edges;
 
-    let regimeLabel = "Flat Symmetric Web";
-    if (hierarchyAsymmetry > 0.38 && authorityGini > 0.16) {
-      regimeLabel = pimoCount > 0 || isolatedCount > 0 ? "Emergent Cult Pyramid" : "Emergent Hierarchy";
+    const consensus = Math.exp(-1.5 * (varB / N));
+    let regimeLabel = "Living Flock";
+    if (hierarchyAsymmetry > 0.34 && maxDepth >= 1) {
+      regimeLabel = pimoCount > 0 || isolatedCount > 0 ? "Cult Pyramid" : "Self-Made Tree";
     } else if (multiNodeClusters >= 2) {
-      regimeLabel = "Emergent Tribal Cliques";
+      regimeLabel = "Self-Made Tribes";
     } else if (isolatedCount >= 4) {
       regimeLabel = "Fragmented / Shunned";
     } else if (consensus > 0.80) {
-      regimeLabel = "Egalitarian Consensus";
+      regimeLabel = "Living Flock";
+    }
+
+    // Prefer a true tree root (tierDepth === 0 with children) if one has top authority
+    let rootedApex = apexId;
+    if (hierarchyAsymmetry > 0.22 && maxDepth >= 1) {
+      let bestRootScore = -1;
+      for (let i = 0; i < N; i++) {
+        if (this.agents[i].tierDepth !== 0) continue;
+        let childCount = 0;
+        for (let k = 0; k < N; k++) {
+          if (this.agents[k].parentId === i) childCount += 1;
+        }
+        const s = this.agents[i].authority * (childCount > 0 ? 2.5 : 0.6) + childCount * 0.04;
+        if (s > bestRootScore) {
+          bestRootScore = s;
+          rootedApex = i;
+        }
+      }
     }
 
     this.metrics = {
       hierarchyAsymmetry,
       authorityGini,
+      treeDepth: maxDepth,
       clusterCount: multiNodeClusters,
       isolatedCount,
       pimoCount,
       consensus,
-      apexId: hierarchyAsymmetry > 0.22 ? apexId : -1,
+      apexId: hierarchyAsymmetry > 0.22 ? rootedApex : -1,
       apexGap,
       regimeLabel,
     };
@@ -657,11 +960,15 @@ export class EmergentActiveInferenceEngine {
       step: this.stepCount,
       agents: this.agents,
       edges: this.cachedEdges,
+      clusters: this.cachedClusters,
       metrics: this.metrics,
       beacon: {
         active: this.params.beaconActive,
-        x: this.params.beaconX,
-        y: this.params.beaconY,
+        mode: this.params.beaconMode,
+        x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
+        y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
+        vx: this.predVx,
+        vy: this.predVy,
         radius: this.params.beaconRadius,
       },
     };
@@ -671,13 +978,17 @@ export class EmergentActiveInferenceEngine {
     return {
       t: this.t,
       step: this.stepCount,
-      agents: this.agents.map((a) => ({ ...a })),
+      agents: this.agents.map((a) => ({ ...a, trail: [...a.trail] })),
       edges: this.cachedEdges,
+      clusters: this.cachedClusters,
       metrics: { ...this.metrics },
       beacon: {
         active: this.params.beaconActive,
-        x: this.params.beaconX,
-        y: this.params.beaconY,
+        mode: this.params.beaconMode,
+        x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
+        y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
+        vx: this.predVx,
+        vy: this.predVy,
         radius: this.params.beaconRadius,
       },
     };

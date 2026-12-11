@@ -2318,7 +2318,8 @@ export class UnifiedFieldEngine {
         const dPred = Math.hypot(ag.x - this.predX, ag.y - this.predY);
         const dbp = (bix - this.predBx) ** 2 + (biy - this.predBy) ** 2;
         const logPredRatio = Math.log(vI / Math.max(0.012, this.predSigma2));
-        const predAsym = ag.certaintyTrust !== null ? 2.60 * nodeCert : 1.45 + 1.15 * certAmt;
+        // Exact same Bayesian certainty deferral (no hidden floor when Trust in Certainty alpha_i = 0!)
+        const predAsym = 2.60 * nodeCert;
         const ellPred = clamp(
           0.45 -
             0.55 * selAmt -
@@ -2331,6 +2332,7 @@ export class UnifiedFieldEngine {
         const targetPredW = 1 / (1 + Math.exp(-ellPred));
         ag.predTrust = clamp(ag.predTrust + dt * 3.2 * (targetPredW - ag.predTrust), 0, 1);
         ag.followsPredator =
+          nodeCert > 0.12 &&
           ag.predTrust > 0.58 &&
           Math.sqrt(dbp) < 0.72 &&
           this.predSigma2 < vI * 0.65;

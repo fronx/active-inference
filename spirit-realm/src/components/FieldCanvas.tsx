@@ -1098,7 +1098,8 @@ export function FieldCanvas({
         );
         const [pr, pg, pb] = beliefVecRGB(beacon.predBx, beacon.predBy);
         const isTamed = beacon.predConverted;
-        const isRivalLeader = metrics.predFollowersCount > 0 && !isTamed;
+        const isPredLeader = metrics.predFollowersCount > 0 && !isTamed;
+        const hasInternalLeader = metrics.apexId >= 0 && apexPresence > 0.15;
 
         for (const ag of agents) {
           if (!ag.alive || !ag.followsPredator) continue;
@@ -1115,7 +1116,7 @@ export function FieldCanvas({
 
         ctx.save();
         ctx.globalAlpha = bs;
-        if (isRivalLeader) {
+        if (isPredLeader) {
           ctx.strokeStyle = "rgba(251, 191, 36, 0.85)";
           ctx.lineWidth = 2.0;
           ctx.beginPath();
@@ -1131,17 +1132,19 @@ export function FieldCanvas({
         ctx.closePath();
         ctx.fillStyle = `rgb(${pr}, ${pg}, ${pb})`;
         ctx.fill();
-        ctx.strokeStyle = isTamed ? "#6ee7b7" : isRivalLeader ? "#fbbf24" : "#fb923c";
+        ctx.strokeStyle = isTamed ? "#6ee7b7" : isPredLeader ? "#fbbf24" : "#fb923c";
         ctx.lineWidth = 2;
         ctx.stroke();
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.fillStyle = isTamed ? "#6ee7b7" : isRivalLeader ? "#fde68a" : "#fdba74";
+        ctx.fillStyle = isTamed ? "#6ee7b7" : isPredLeader ? "#fde68a" : "#fdba74";
         ctx.textAlign = "center";
         ctx.fillText(
           isTamed
             ? "PREDATOR · CONVERTED"
-            : isRivalLeader
-              ? `RIVAL LEADER · ${metrics.predFollowersCount}`
+            : isPredLeader
+              ? hasInternalLeader
+                ? `RIVAL LEADER · ${metrics.predFollowersCount}`
+                : `EXTERNAL LEADER · ${metrics.predFollowersCount}`
               : "PREDATOR bₚ",
           0,
           -18,
@@ -1890,7 +1893,8 @@ export function FieldCanvas({
       const h = clamp(beacon.predHostility, 0, 1);
       const isTamed = beacon.predConverted;
       const suscOn = curParams.predatorSusceptibility > 0.02;
-      const isRivalLeader = !isTamed && metrics.predFollowersCount > 0;
+      const isPredLeader = !isTamed && metrics.predFollowersCount > 0;
+      const hasInternalLeader = metrics.apexId >= 0 && apexPresence > 0.15;
       const br = beacon.radius * vp.scale * (0.7 + 0.3 * bs);
       const effBr = br * (0.56 + 0.44 * h);
 
@@ -1899,15 +1903,17 @@ export function FieldCanvas({
       ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
       const labelTxt = isTamed
         ? "CONVERTED · JOINED"
-        : isRivalLeader
-          ? `RIVAL LEADER · ${metrics.predFollowersCount} RECRUITS`
+        : isPredLeader
+          ? hasInternalLeader
+            ? `RIVAL LEADER · ${metrics.predFollowersCount} RECRUITS`
+            : `EXTERNAL LEADER · ${metrics.predFollowersCount} FOLLOWERS`
           : curParams.predatorConfidence < 0.25
             ? `LIBERATOR (σ² ${beacon.predSigma2.toFixed(2)}) · DRAG`
             : suscOn && h < 0.96
               ? `PREDATOR · H ${Math.round(h * 100)}%`
               : "PREDATOR · DRAG";
       const labelY = by - effBr - 10 > vp.padTop + 14 ? by - effBr - 10 : by + effBr + 14;
-      if (isTamed || isRivalLeader) {
+      if (isTamed || isPredLeader) {
         const tw = ctx.measureText(labelTxt).width + 12;
         ctx.fillStyle = "rgba(7, 11, 20, 0.92)";
         ctx.beginPath();

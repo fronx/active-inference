@@ -10,6 +10,38 @@ function runSec(eng: EmergentActiveInferenceEngine, seconds: number, dt = 1 / 60
   for (let i = 0; i < steps; i++) eng.step(dt);
 }
 
+function glideParams(
+  eng: EmergentActiveInferenceEngine,
+  target: Partial<EmergentParams>,
+  glideSec = 2.4,
+  settleSec = 4.5,
+  dt = 1 / 60,
+): void {
+  const start = { ...eng.params };
+  const keys = [
+    "certaintyFeedback",
+    "bmsSelectivity",
+    "conformityCost",
+    "realityExposure",
+  ] as const;
+  if (target.beaconActive !== undefined) eng.setParams({ beaconActive: target.beaconActive });
+  if (target.beaconMode !== undefined) eng.setParams({ beaconMode: target.beaconMode });
+  const gSteps = Math.round(glideSec / dt);
+  for (let i = 1; i <= gSteps; i++) {
+    const u = i / gSteps;
+    const s = u * u * (3 - 2 * u);
+    const patch: Partial<EmergentParams> = {};
+    for (const k of keys) {
+      if (target[k] !== undefined) {
+        patch[k] = start[k] + (target[k]! - start[k]) * s;
+      }
+    }
+    eng.setParams(patch);
+    eng.step(dt);
+  }
+  runSec(eng, settleSec, dt);
+}
+
 describe("EmergentActiveInferenceEngine (Zero-Seating-Chart Pure AIF)", () => {
   it("Seam proof + Living Flock: with certaintyFeedback=0, trust stays symmetric, hierarchy=0, and agents fly coherently", () => {
     const params: EmergentParams = {
@@ -55,8 +87,8 @@ describe("EmergentActiveInferenceEngine (Zero-Seating-Chart Pure AIF)", () => {
     const leaf = sortedBySig[0];
     expect(apex.sigma2).toBeLessThan(leaf.sigma2 * 0.55);
     expect(apex.inTrust).toBeGreaterThan(apex.outTrust + 0.12);
-    // Warm crimson core contrasts cleanly against cyan reality!
-    expect(apex.belief).toBeGreaterThan(0.20);
+    // Sheltered low-sigma^2 Apex crystallizes vivid symmetric conviction (either Pole +1 or Pole -1, never muddy neutral)!
+    expect(Math.abs(apex.belief)).toBeGreaterThan(0.30);
   });
 
   it("Self-Made Tribes: high dissent intolerance splits 24 unlabeled agents into opposing crimson vs. cyan camps", () => {
@@ -119,5 +151,81 @@ describe("EmergentActiveInferenceEngine (Zero-Seating-Chart Pure AIF)", () => {
     runSec(eng, 6.0);
     expect(eng.agents[oldApexId].sigma2).toBeGreaterThan(oldSig2 * 1.8);
     expect(eng.agents[oldApexId].authority).toBeLessThan(oldAuth * 0.78);
+  });
+
+  it("Continuous Zero-Reset Transitions: ONE unbroken run glides Living Flock -> Self-Made Tribes -> Multi-Tier Pyramid -> Flat Equals", () => {
+    const eng = new EmergentActiveInferenceEngine(
+      {
+        ...DEFAULT_EMERGENT_PARAMS,
+        certaintyFeedback: 0,
+        bmsSelectivity: 0.18,
+        conformityCost: 0.15,
+        realityExposure: 0.18,
+        beaconActive: true,
+        beaconMode: "predator",
+      },
+      42,
+    );
+    // Phase 1: Living Flock (coherent flying murmuration)
+    runSec(eng, 4.0);
+    const flockSpeed =
+      eng.agents.reduce((acc, a) => acc + Math.hypot(a.vx, a.vy), 0) / eng.agents.length;
+    expect(flockSpeed).toBeGreaterThan(0.14);
+    expect(eng.metrics.hierarchyAsymmetry).toBeLessThan(0.06);
+    expect(eng.metrics.treeDepth).toBe(0);
+
+    // Phase 2 (ZERO reset!): Glide dials to Self-Made Tribes -> spontaneous fission into opposing + vs - camps!
+    glideParams(
+      eng,
+      {
+        certaintyFeedback: 0.02,
+        bmsSelectivity: 0.86,
+        conformityCost: 0.35,
+        realityExposure: 0.06,
+        beaconActive: false,
+      },
+      2.4,
+      5.5,
+    );
+    expect(eng.metrics.clusterCount).toBeGreaterThanOrEqual(2);
+    const tribeBeliefs = eng.liveView().clusters.map((c) => c.meanBelief);
+    expect(Math.max(...tribeBeliefs)).toBeGreaterThan(0.25);
+    expect(Math.min(...tribeBeliefs)).toBeLessThan(-0.25);
+
+    // Phase 3 (ZERO reset!): Glide dials to Birth of a Pyramid -> tribes condense into a multi-tier tree!
+    glideParams(
+      eng,
+      {
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.34,
+        conformityCost: 0.82,
+        realityExposure: 0.78,
+        beaconActive: false,
+      },
+      2.6,
+      6.5,
+    );
+    expect(eng.metrics.hierarchyAsymmetry).toBeGreaterThan(0.40);
+    expect(eng.metrics.treeDepth).toBeGreaterThanOrEqual(2);
+    expect(eng.metrics.apexId).toBeGreaterThanOrEqual(0);
+
+    // Phase 4 (ZERO reset!): Glide Trust in Certainty back to 0 -> pyramid dissolves & lifts off into Flat Equals flock!
+    glideParams(
+      eng,
+      {
+        certaintyFeedback: 0,
+        bmsSelectivity: 0.22,
+        conformityCost: 0.20,
+        realityExposure: 0.65,
+        beaconActive: false,
+      },
+      2.4,
+      5.0,
+    );
+    const flatSpeed =
+      eng.agents.reduce((acc, a) => acc + Math.hypot(a.vx, a.vy), 0) / eng.agents.length;
+    expect(eng.metrics.hierarchyAsymmetry).toBeLessThan(0.06);
+    expect(eng.metrics.treeDepth).toBe(0);
+    expect(flatSpeed).toBeGreaterThan(0.14);
   });
 });

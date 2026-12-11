@@ -57,7 +57,7 @@ export interface EmergentAgent {
   belief: number;
   /** Public expression / mask s_i in [-1, +1] */
   expression: number;
-  /** Posterior belief variance / epistemic uncertainty sigma_i^2 in [0.03, 0.95] */
+  /** Posterior belief variance / epistemic uncertainty sigma_i^2 in [0.012, 0.92] */
   sigma2: number;
   /** Direct external sensory precision currently hitting agent i */
   piExt: number;
@@ -81,6 +81,12 @@ export interface EmergentAgent {
   maskGap: number;
   /** Free energy F_i */
   freeEnergy: number;
+  /** Continuous tree anchorage in [0, 1] (0 = free flying, 1 = perched in emergent tree) */
+  treeAnchor: number;
+  /** Continuous visual wing-extension state in [0, 1] (0 = orb, 1 = swept wings) */
+  wingMorph: number;
+  /** Smoothed velocity heading angle (radians) for silky wing transitions */
+  heading: number;
 }
 
 export interface EmergentEdge {
@@ -123,7 +129,9 @@ export interface EmergentSnapshot {
   metrics: EmergentMetrics;
   beacon: {
     active: boolean;
+    strength: number;
     mode: EmergentBeaconMode;
+    realityPole: number;
     x: number;
     y: number;
     vx: number;
@@ -148,15 +156,15 @@ function mulberry32(seed: number): () => number {
 }
 
 export const DEFAULT_EMERGENT_PARAMS: EmergentParams = {
-  certaintyFeedback: 0.90,
-  bmsSelectivity: 0.45,
-  conformityCost: 0.80,
-  realityExposure: 0.72,
-  beaconActive: true,
+  certaintyFeedback: 0.92,
+  bmsSelectivity: 0.36,
+  conformityCost: 0.82,
+  realityExposure: 0.78,
+  beaconActive: false,
   beaconMode: "reality",
-  beaconX: 0.48,
-  beaconY: 0.30,
-  beaconRadius: 0.22,
+  beaconX: 0.42,
+  beaconY: 0.24,
+  beaconRadius: 0.14,
   authorityElevation: true,
 };
 
@@ -179,6 +187,9 @@ export class EmergentActiveInferenceEngine {
   private predVx = -0.20;
   private predVy = 0.09;
   private beaconDragged = false;
+  /** Smooth continuous beacon fade in [0, 1] so beacons fade in/out cleanly instead of snapping */
+  private beaconStrength = 0;
+  private lastBeaconPole = -1;
 
   // Scratch buffers
   private nextB = new Float64Array(EMERGENT_N);
@@ -251,30 +262,26 @@ export class EmergentActiveInferenceEngine {
     this.predVx = -0.20;
     this.predVy = 0.08;
     this.beaconDragged = false;
+    this.beaconStrength = params.beaconActive ? 1 : 0;
     this.agents = [];
 
-    const startPolarized = params.bmsSelectivity > 0.78 && params.certaintyFeedback < 0.25;
-    const startFlock = params.certaintyFeedback < 0.15 && params.bmsSelectivity < 0.55;
-
+    // ONE universal, preset-agnostic initial state (ZERO secret startPolarized / startFlock cheats!):
+    // Every regime (Flock, Tribes, Pyramid, PIMO, Flat Equals) emerges purely from the live dynamics!
     for (let i = 0; i < EMERGENT_N; i++) {
-      const ang = (i / EMERGENT_N) * Math.PI * 2 + (rand() - 0.5) * 0.16;
-      const rad = 0.14 + (i % 4) * 0.10 + (rand() - 0.5) * 0.04;
-      const x = Math.cos(ang) * rad * 1.45;
-      const y = Math.sin(ang) * rad * 0.78;
-      const heading = startFlock ? (rand() - 0.5) * 0.5 : rand() * Math.PI * 2;
-      const initSp = startFlock ? 0.30 : 0.08;
+      const ang = (i / EMERGENT_N) * Math.PI * 2 + (rand() - 0.5) * 0.18;
+      const rad = 0.14 + (i % 4) * 0.09 + (rand() - 0.5) * 0.04;
+      const x = Math.cos(ang) * rad * 1.35;
+      const y = Math.sin(ang) * rad * 0.72;
+      const heading = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.35;
+      const initSp = 0.16;
 
-      // Balanced initial beliefs:
-      // - In Tribes: balanced across [-0.95, +0.95] so Crimson & Cyan camps emerge vividly
-      // - In Hierarchy/PIMO: mostly warm conviction (+0.55..+0.90) with diverse spread so crimson orthodoxy contrasts sharply against cyan reality!
-      let b0: number;
-      if (startPolarized) {
-        b0 = (i % 2 === 0 ? 1 : -1) * (0.45 + 0.50 * rand());
-      } else if (startFlock) {
-        b0 = (rand() - 0.5) * 0.25;
-      } else {
-        b0 = 0.45 + 0.45 * rand() - 0.35 * Math.pow(rand(), 2);
-      }
+      // Balanced innate temperaments across [-0.85, +0.85]:
+      // Agent #0 (most sheltered) starts warm-orthodox (+0.78); overall mean is balanced near zero
+      // so consensus flocks average neutrally, high intolerance splits 12 Red vs 12 Blue,
+      // and high certainty-feedback pulls the whole pyramid warm crimson from the sheltered core!
+      const sign = i % 2 === 0 ? 1 : -1;
+      const mag = i < 3 ? 0.72 + 0.15 * rand() : 0.42 + 0.44 * rand();
+      const b0 = sign * mag;
       this.priorBelief[i] = b0;
 
       // Smooth continuous gradient of contact with external reality (0 = single most-insulated core, 1 = exposed periphery)
@@ -303,6 +310,9 @@ export class EmergentActiveInferenceEngine {
         clusterId: 0,
         maskGap: 0,
         freeEnergy: 0,
+        treeAnchor: 0,
+        wingMorph: 0.35,
+        heading,
       });
     }
 
@@ -326,6 +336,9 @@ export class EmergentActiveInferenceEngine {
   private rebuildLocalMask(): void {
     const N = EMERGENT_N;
     const isElevated = this.params.authorityElevation && this.metrics.hierarchyAsymmetry > 0.22;
+    const sel = clamp(this.params.bmsSelectivity, 0, 1);
+    // Epistemic attention focus scales smoothly with Intolerance of Dissent (echo-chamber selectivity when high; open spatial mixing when low!)
+    const dbWeight = 0.12 + 0.78 * sel * sel;
     this.localMask.fill(0);
     const dists: Array<{ j: number; d2: number }> = [];
     for (let i = 0; i < N; i++) {
@@ -336,8 +349,7 @@ export class EmergentActiveInferenceEngine {
         const b = this.agents[j];
         const dx = b.x - a.x;
         const dy = (b.y - a.y) * (isElevated ? 0.62 : 1.0);
-        // Blend spatial proximity with epistemic proximity so peers inside same emergent camp/tier stay reachable
-        const db = (b.expression - a.expression) * (this.params.bmsSelectivity > 0.72 ? 0.65 : 0.32);
+        const db = (b.expression - a.expression) * dbWeight;
         dists.push({ j, d2: dx * dx + dy * dy + db * db });
       }
       dists.sort((p1, p2) => p1.d2 - p2.d2);
@@ -378,7 +390,10 @@ export class EmergentActiveInferenceEngine {
     const selAmt = clamp(P.bmsSelectivity, 0, 1);
     const confAmt = clamp(P.conformityCost, 0, 1);
     const expAmt = clamp(P.realityExposure, 0, 1);
-    const predActive = P.beaconActive && P.beaconMode === "predator";
+    const beaconTarget = P.beaconActive ? 1 : 0;
+    this.beaconStrength = clamp(this.beaconStrength + dt * 2.4 * (beaconTarget - this.beaconStrength), 0, 1);
+    const bStrength = this.beaconStrength;
+    const predActive = bStrength > 0.02 && P.beaconMode === "predator";
 
     // Optional autonomous hunting Predator (identical Generative Process to main studio!)
     if (predActive && !this.beaconDragged) {
@@ -395,7 +410,7 @@ export class EmergentActiveInferenceEngine {
       const dx = tgt.x - this.predX;
       const dy = tgt.y - this.predY;
       const d = Math.hypot(dx, dy) + 1e-4;
-      const maxSp = 0.36;
+      const maxSp = 0.36 * (0.4 + 0.6 * bStrength);
       this.predVx += dt * 1.9 * ((dx / d) * maxSp - this.predVx);
       this.predVy += dt * 1.9 * ((dy / d) * maxSp - this.predVy);
       const sp = Math.hypot(this.predVx, this.predVy) + 1e-4;
@@ -403,8 +418,8 @@ export class EmergentActiveInferenceEngine {
         this.predVx = (this.predVx / sp) * maxSp;
         this.predVy = (this.predVy / sp) * maxSp;
       }
-      this.predX = clamp(this.predX + dt * this.predVx, -0.88, 0.88);
-      this.predY = clamp(this.predY + dt * this.predVy, -0.48, 0.48);
+      this.predX = clamp(this.predX + dt * this.predVx, -0.70, 0.70);
+      this.predY = clamp(this.predY + dt * this.predVy, -0.36, 0.36);
       this.params.beaconX = this.predX;
       this.params.beaconY = this.predY;
     }
@@ -412,28 +427,68 @@ export class EmergentActiveInferenceEngine {
     const piSocTotal = 2.4;
     const piAuth = 1.65;
     const piConfTotal = 7.4 * confAmt * (0.35 + 0.65 * Math.max(selAmt, certAmt));
-    const piSelf = 0.42;
-    const realityNow = -1.0;
+    // Base prior precision: mild in consensus, sharp as dissent intolerance wakes up innate temperaments!
+    const basePiSelf = 0.16 + 1.42 * selAmt * selAmt;
+    // Exact Bayesian two-camp Gaussian-mixture prior (-d/db ln[0.5 N(+m,v) + 0.5 N(-m,v)])
+    // Turns on smoothly as Intolerance of Dissent rises -> allows a unified flock to SPONTANEOUSLY fission into Tribes with ZERO reset!
+    const mixGain = 2.15 * Math.pow(selAmt, 3) * (1 - 0.72 * certAmt);
+    const mixPole = 0.86;
+    const mixBeta = 3.2;
 
     // 1. Variational belief descent, active mask expression, and Bayesian uncertainty update
+    //    - Ambient Reality Exposure is BELIEF-SYMMETRIC noisy contact with shifting world reality (centered at 0):
+    //      neither Cyan (-1) nor Crimson (+1) gets a hidden stability bias!
+    //    - Interactive Reality Beacon broadcasts steady COUNTER-EVIDENCE opposite the root/sheltered authority
+    //      of whichever branch/cluster is nearest the beacon (never flip-flopping as the local leaf updates!).
+    let refSpeech = 0;
+    if (bStrength > 0.02 && !predActive) {
+      let nearId = 0;
+      let nearD2 = Infinity;
+      for (let i = 0; i < N; i++) {
+        const dx = this.agents[i].x - P.beaconX;
+        const dy = this.agents[i].y - P.beaconY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < nearD2) {
+          nearD2 = d2;
+          nearId = i;
+        }
+      }
+      // Walk up to the sheltered root mentor of that branch (if any) so persuading a leaf never flips the beacon!
+      let root = nearId;
+      for (let g = 0; g < 8; g++) {
+        const p = this.agents[root].parentId;
+        if (p < 0) break;
+        root = p;
+      }
+      refSpeech = this.agents[root].expression;
+    } else if (this.metrics.apexId >= 0) {
+      refSpeech = this.agents[this.metrics.apexId].expression;
+    }
+    if (refSpeech > 0.14) this.lastBeaconPole = -1.0;
+    else if (refSpeech < -0.14) this.lastBeaconPole = 1.0;
+    const beaconRealityPole = this.lastBeaconPole;
+
     for (let i = 0; i < N; i++) {
       const a = this.agents[i];
-      // Ambient reality hits exposed outer minds more than sheltered inner core (smooth gradient, zero hard roles)
-      const ambientSense = expAmt * Math.max(0, this.ambientExposure[i] - 0.14) * 1.15;
-      let piExt = 0.008 + 1.05 * ambientSense;
+      // Ambient reality hits exposed outer minds symmetrically (zero bias toward Cyan or Crimson!)
+      const ambientSense = expAmt * Math.max(0, this.ambientExposure[i] - 0.14) * 0.95;
+      const piAmbient = 0.01 + 0.55 * ambientSense;
+      // Shifting stochastic external observation around 0 so contact with reality keeps epistemic variance alive
+      const ambientTarget = 0.22 * Math.sin(this.t * 0.85 + i * 1.37);
+      let piBeacon = 0;
       let beaconHit = 0;
       let predAvoidX = 0;
       let predAvoidY = 0;
 
-      if (P.beaconActive) {
+      if (bStrength > 0.02) {
         const bx = predActive ? this.predX : P.beaconX;
         const by = predActive ? this.predY : P.beaconY;
         const dxB = a.x - bx;
         const dyB = a.y - by;
         const distSq = dxB * dxB + dyB * dyB;
         const r = Math.max(0.08, P.beaconRadius);
-        const prox = Math.exp(-distSq / (2 * r * r));
-        if (prox > 0.03) {
+        const prox = Math.exp(-distSq / (2 * r * r)) * bStrength;
+        if (prox > 0.02) {
           beaconHit = prox;
           if (predActive) {
             const dist = Math.sqrt(distSq) + 1e-4;
@@ -442,15 +497,18 @@ export class EmergentActiveInferenceEngine {
             const gain = 4.6 * prox * (1 - 0.72 * clamp(this.metrics.hierarchyAsymmetry, 0, 1));
             predAvoidX = (0.75 * rx - 0.55 * ry) * gain;
             predAvoidY = (0.75 * ry + 0.55 * rx) * gain;
-            piExt += 6.0 * prox;
+            piBeacon += 3.5 * prox;
           } else {
-            // Reality Beacon floods nearby agents with strong empirical cyan reality & raises their sigma^2!
-            piExt += 13.0 * prox;
+            // Reality Beacon floods nearby agents with strong disconfirming empirical evidence & raises sigma^2!
+            piBeacon += 13.5 * prox;
           }
         }
       }
+      const piExt = piAmbient + piBeacon;
+      const realityTarget =
+        piBeacon > 0.05 ? beaconRealityPole : ambientTarget;
       a.piExt = piExt;
-      a.realityTarget = realityNow;
+      a.realityTarget = realityTarget;
 
       let wRowSum = 0;
       let confRowSum = 0;
@@ -484,9 +542,18 @@ export class EmergentActiveInferenceEngine {
         confPullS += -cWeight * (a.expression - sj);
       }
 
-      const fExt = -piExt * (a.belief - realityNow);
+      // Uncertain minds in a high-certainty hierarchy yield their own prior precision to confident mentors (pure Bayes precision weighting!)
+      const piSelf = basePiSelf * (1 - 0.72 * certAmt * clamp(a.sigma2 / 0.25, 0, 1));
+      const fAmb = -piAmbient * (a.belief - ambientTarget);
+      const fBeac = -piBeacon * (a.belief - beaconRealityPole);
       const fSelf = -piSelf * (a.belief - this.priorBelief[i]);
-      const dFdb = -(fExt + fSelf + socPullB) + 0.03 * a.belief;
+      // Exact score function of 2-component Gaussian mixture prior: -g * (b - m * tanh(beta * b))
+      // Wakes up symmetrically for EITHER high dissent intolerance (Tribes) OR crystallized low-sigma^2 certainty (Pyramid Apex)
+      // — ZERO hardcoded preference for Red (+1) or Blue (-1)!
+      const certaintyConviction = 1.15 * certAmt * clamp((0.18 - a.sigma2) / 0.14, 0, 1);
+      const effMixGain = mixGain + certaintyConviction;
+      const fMix = effMixGain > 0.001 ? -effMixGain * (a.belief - mixPole * Math.tanh(mixBeta * a.belief)) : 0;
+      const dFdb = -(fAmb + fBeac + fSelf + fMix + socPullB) + 0.03 * a.belief;
       const noiseB = 0.018 * Math.sqrt(dt) * this.nextGaussian();
       const bNext = clamp(a.belief - dt * 1.18 * dFdb + noiseB, -1.12, 1.12);
 
@@ -494,12 +561,14 @@ export class EmergentActiveInferenceEngine {
       const dFds = -(fAuth + confPullS);
       const sNext = clamp(a.expression - dt * 1.75 * dFds, -1.12, 1.12);
 
-      // Insulation Paradox (exact variance dynamics):
-      // Smooth floor down to 0.012 so the single most-insulated core mind separates cleanly from Tier 1!
-      const extErr = piExt * (bNext - realityNow) ** 2;
+      // Insulation Paradox (exact belief-symmetric variance dynamics):
+      // Exposed minds absorb unbiased world volatility; sheltered & peer-endorsed minds converge to tiny sigma^2
+      // regardless of whether they hold Pole +1 (Crimson) or Pole -1 (Cyan)!
+      const extErr =
+        piAmbient * (bNext - ambientTarget) ** 2 + piBeacon * (bNext - beaconRealityPole) ** 2;
       const envVol =
-        (1.05 * expAmt * this.ambientExposure[i] + 2.1 * beaconHit) *
-        (0.45 + 0.55 * Math.min(2.2, extErr * 0.35 + 0.45));
+        1.15 * expAmt * this.ambientExposure[i] +
+        2.35 * beaconHit * (0.55 + 0.45 * Math.min(2.2, extErr * 0.25 + 0.35));
       const socialErr = socSurprise / Math.max(0.5, piSocTotal);
       const endorsement = 0.85 + certAmt * (4.8 * a.inTrust + 0.55 * Math.min(1, wRowSum / 4));
       const varEq = clamp((0.048 + 1.25 * envVol + 0.42 * socialErr) / endorsement, 0.012, 0.92);
@@ -507,7 +576,7 @@ export class EmergentActiveInferenceEngine {
 
       a.surprise = extErr + socialErr;
       a.freeEnergy =
-        0.5 * piExt * (bNext - realityNow) ** 2 +
+        0.5 * extErr +
         0.5 * piSelf * (bNext - this.priorBelief[i]) ** 2 +
         0.5 * socSurprise +
         0.5 * piAuth * (sNext - bNext) ** 2;
@@ -569,6 +638,8 @@ export class EmergentActiveInferenceEngine {
       const connectedFrac = clamp((a.inTrust + a.outTrust) * 2.4, 0, 1);
       const anchor = hierAnchor * connectedFrac;
       const flyFrac = (1 - anchor) * (1 - anchor);
+      // Smoothly track per-agent treeAnchor so visuals morph continuously instead of snapping!
+      a.treeAnchor = clamp(a.treeAnchor + dt * 3.8 * (anchor - a.treeAnchor), 0, 1);
 
       let nbW = 0;
       let nbVx = 0;
@@ -615,13 +686,20 @@ export class EmergentActiveInferenceEngine {
       let ay = sepY + predAy;
 
       // Living flocking heading alignment & cohesion (purely weighted by live W_ij!)
-      if (nbW > 0.05 && flyFrac > 0.08) {
+      if (nbW > 0.05 && flyFrac > 0.05) {
         const avgVx = nbVx / nbW;
         const avgVy = nbVy / nbW;
         const avgX = nbX / nbW;
         const avgY = nbY / nbW;
         ax += flyFrac * (3.6 * (avgVx - a.vx) + 1.45 * (avgX - a.x));
         ay += flyFrac * (3.6 * (avgVy - a.vy) + 1.45 * (avgY - a.y));
+      }
+
+      // Gentle arena-center attraction when intolerance is low so previously split camps gracefully reunite!
+      const reunitePull = flyFrac * clamp((0.55 - selAmt) / 0.55, 0, 1) * 0.42;
+      if (reunitePull > 0.01) {
+        ax += -reunitePull * a.x;
+        ay += -reunitePull * a.y;
       }
 
       // Emergent multi-tier tree layout target (computed purely from live emergent parentId/tierDepth — ZERO pre-assigned slots!)
@@ -631,13 +709,20 @@ export class EmergentActiveInferenceEngine {
         ay += kTree * (this.layoutTargetY[i] - a.y) - 4.6 * anchor * a.vy;
       }
 
-      // Cruising speed homeostasis when flying (Murmuration, orbiting Tribes, or freed Excommunicated nodes!)
-      if (flyFrac > 0.25) {
-        const sp = Math.hypot(a.vx, a.vy) + 1e-4;
-        const targetSp = (selAmt > 0.7 ? 0.16 : 0.30) * flyFrac;
-        const corr = 2.6 * (targetSp - sp);
-        ax += (a.vx / sp) * corr;
-        ay += (a.vy / sp) * corr;
+      // Cruising speed homeostasis when flying (Murmuration, orbiting Tribes, or liftoff out of a dissolving Pyramid!)
+      if (flyFrac > 0.18) {
+        const sp = Math.hypot(a.vx, a.vy);
+        const targetSp = (selAmt > 0.7 ? 0.17 : 0.30) * flyFrac;
+        if (sp < 0.04) {
+          // Graceful liftoff swirl when birds launch off a dissolving canopy!
+          const launchAng = a.heading + 0.35;
+          ax += Math.cos(launchAng) * 1.1 * flyFrac;
+          ay += Math.sin(launchAng) * 1.1 * flyFrac;
+        } else {
+          const corr = 2.8 * (targetSp - sp);
+          ax += (a.vx / sp) * corr;
+          ay += (a.vy / sp) * corr;
+        }
         // Tiny organic Langevin banking fluctuation
         ax += 0.10 * flyFrac * this.nextGaussian();
         ay += 0.10 * flyFrac * this.nextGaussian();
@@ -667,6 +752,20 @@ export class EmergentActiveInferenceEngine {
       a.x = this.nextX[i];
       a.y = this.nextY[i];
       a.maskGap = clamp(Math.abs(a.expression - a.belief) / 2, 0, 1);
+
+      // Smooth continuous heading & wing extension (0 = perched orb, 1 = swept wings in flight)
+      const sp = Math.hypot(a.vx, a.vy);
+      if (sp > 0.025) {
+        const targetAng = Math.atan2(a.vy, a.vx);
+        let diffAng = targetAng - a.heading;
+        while (diffAng > Math.PI) diffAng -= Math.PI * 2;
+        while (diffAng < -Math.PI) diffAng += Math.PI * 2;
+        a.heading += diffAng * Math.min(1, dt * 10);
+      }
+      const isIso = a.inTrust < 0.14 && a.outTrust < 0.22;
+      const freeFactor = isIso ? 1 : 1 - a.treeAnchor;
+      const targetWing = clamp(freeFactor * clamp((sp - 0.035) / 0.11, 0, 1), 0, 1);
+      a.wingMorph = clamp(a.wingMorph + dt * 4.5 * (targetWing - a.wingMorph), 0, 1);
     }
   }
 
@@ -963,8 +1062,10 @@ export class EmergentActiveInferenceEngine {
       clusters: this.cachedClusters,
       metrics: this.metrics,
       beacon: {
-        active: this.params.beaconActive,
+        active: this.params.beaconActive || this.beaconStrength > 0.02,
+        strength: this.beaconStrength,
         mode: this.params.beaconMode,
+        realityPole: this.lastBeaconPole,
         x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
         y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
         vx: this.predVx,
@@ -983,8 +1084,10 @@ export class EmergentActiveInferenceEngine {
       clusters: this.cachedClusters,
       metrics: { ...this.metrics },
       beacon: {
-        active: this.params.beaconActive,
+        active: this.params.beaconActive || this.beaconStrength > 0.02,
+        strength: this.beaconStrength,
         mode: this.params.beaconMode,
+        realityPole: this.lastBeaconPole,
         x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
         y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
         vx: this.predVx,

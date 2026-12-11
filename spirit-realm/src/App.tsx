@@ -15,7 +15,11 @@ import type {
 } from "./engine/types";
 import { RealmCanvas, type SelectedEntity } from "./components/RealmCanvas";
 import { EmergentCanvas } from "./components/EmergentCanvas";
-import { EmergentInspector, EmergentLabSidebar } from "./components/EmergentLabPanel";
+import {
+  EmergentInspector,
+  EmergentLabSidebar,
+  type EmergentTransitionRequest,
+} from "./components/EmergentLabPanel";
 import { TourSidebar } from "./components/TourSidebar";
 import type { MorphPreset } from "./components/PhaseCompass";
 import { NodeInspector } from "./components/NodeInspector";
@@ -30,6 +34,24 @@ interface ActiveMorph {
   duration: number;
   stagedCapture: boolean;
 }
+
+interface ActiveEmergentMorph {
+  label: string;
+  start: EmergentParams;
+  target: EmergentParams;
+  elapsed: number;
+  duration: number;
+  trackBeacon?: "edgeLeaf" | "apex";
+  targetAgentId?: number;
+}
+
+const EMERGENT_SMOOTH_KEYS: Array<keyof EmergentParams> = [
+  "certaintyFeedback",
+  "bmsSelectivity",
+  "conformityCost",
+  "realityExposure",
+  "beaconRadius",
+];
 
 const SMOOTH_KEYS: Array<keyof RealmParams> = [
   "normativeSpirit",
@@ -64,6 +86,7 @@ export default function App() {
   }));
   const [emergentSelectedId, setEmergentSelectedId] = useState<number | null>(null);
   const [emergentPreset, setEmergentPreset] = useState<string | null>("pyramid");
+  const [emergentMorphLabel, setEmergentMorphLabel] = useState<string | null>(null);
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
@@ -93,6 +116,7 @@ export default function App() {
   const paramsRef = useRef(params);
   const emergentParamsRef = useRef(emergentParams);
   const morphRef = useRef<ActiveMorph | null>(null);
+  const emergentMorphRef = useRef<ActiveEmergentMorph | null>(null);
   const canvasDrawRef = useRef<((snap: RealmSnapshot, p: RealmParams) => void) | null>(null);
   const emergentDrawRef = useRef<((snap: EmergentSnapshot, p: EmergentParams) => void) | null>(
     null,
@@ -158,10 +182,70 @@ export default function App() {
       if (modeRef.current === "emergent") {
         const em = emergentRef.current;
         if (em && playingRef.current) {
-          em.step(elapsed * speedRef.current);
+          const dtSim = elapsed * speedRef.current;
+          const emMorph = emergentMorphRef.current;
+          let morphedEm: EmergentParams | null = null;
+          if (emMorph) {
+            emMorph.elapsed += dtSim;
+            const u = Math.min(1, emMorph.elapsed / emMorph.duration);
+            const s = smoothstep(u);
+            const nextE: EmergentParams = { ...emergentParamsRef.current };
+            for (const key of EMERGENT_SMOOTH_KEYS) {
+              const aVal = emMorph.start[key] as number;
+              const bVal = emMorph.target[key] as number;
+              (nextE as unknown as Record<string, number>)[key] = aVal + (bVal - aVal) * s;
+            }
+            nextE.beaconActive = emMorph.target.beaconActive;
+            nextE.beaconMode = emMorph.target.beaconMode;
+
+            // Smoothly glide beacon coordinates right onto the live outer leaf or live Apex (ZERO snap/teleport!)
+            if (emMorph.trackBeacon) {
+              let tx = emMorph.target.beaconX;
+              let ty = emMorph.target.beaconY;
+              let chosenId = emMorph.targetAgentId;
+              if (emMorph.trackBeacon === "apex") {
+                const apexId = em.metrics.apexId >= 0 ? em.metrics.apexId : 0;
+                chosenId = apexId;
+                tx = em.agents[apexId].x;
+                ty = em.agents[apexId].y;
+              } else if (emMorph.trackBeacon === "edgeLeaf") {
+                const leaf =
+                  [...em.agents]
+                    .filter((a) => a.parentId >= 0)
+                    .sort((a, b) => b.tierDepth - a.tierDepth || b.sigma2 - a.sigma2)[0] ??
+                  [...em.agents].sort((a, b) => b.sigma2 - a.sigma2)[0];
+                if (leaf) {
+                  chosenId = leaf.id;
+                  tx = leaf.x;
+                  ty = leaf.y;
+                }
+              }
+              emMorph.targetAgentId = chosenId;
+              nextE.beaconX = emMorph.start.beaconX + (tx - emMorph.start.beaconX) * s;
+              nextE.beaconY = emMorph.start.beaconY + (ty - emMorph.start.beaconY) * s;
+            } else if (emMorph.target.beaconActive && emMorph.target.beaconMode !== "predator") {
+              nextE.beaconX =
+                emMorph.start.beaconX + (emMorph.target.beaconX - emMorph.start.beaconX) * s;
+              nextE.beaconY =
+                emMorph.start.beaconY + (emMorph.target.beaconY - emMorph.start.beaconY) * s;
+            }
+
+            em.setParams(nextE);
+            emergentParamsRef.current = nextE;
+            morphedEm = nextE;
+            if (u >= 1) {
+              const selTarget = emMorph.targetAgentId;
+              emergentMorphRef.current = null;
+              setEmergentMorphLabel(null);
+              setEmergentParams(nextE);
+              if (selTarget !== undefined) setEmergentSelectedId(selTarget);
+            }
+          }
+          em.step(dtSim);
           emergentDrawRef.current?.(em.liveView(), emergentParamsRef.current);
           if (now - lastUiTs >= 84) {
             lastUiTs = now;
+            if (morphedEm) setEmergentParams(morphedEm);
             setEmergentSnap(em.snapshot());
           }
         }
@@ -385,6 +469,8 @@ export default function App() {
 
   const handleChangeEmergentParams = useCallback(
     (patch: Partial<EmergentParams>, reset = false) => {
+      emergentMorphRef.current = null;
+      setEmergentMorphLabel(null);
       setEmergentParams((prev) => {
         const next = { ...prev, ...patch };
         emergentParamsRef.current = next;
@@ -406,9 +492,52 @@ export default function App() {
     [],
   );
 
+  const handleTransitionEmergent = useCallback((req: EmergentTransitionRequest) => {
+    const em = emergentRef.current;
+    if (!em) return;
+    const cur = { ...emergentParamsRef.current };
+    const liveBeacon = em.liveView().beacon;
+    const start: EmergentParams = {
+      ...cur,
+      beaconX: liveBeacon.x,
+      beaconY: liveBeacon.y,
+    };
+    const target: EmergentParams = { ...start, ...req.target };
+    if (req.target.beaconActive && req.target.beaconMode === "predator" && !cur.beaconActive) {
+      // Enter smoothly from the flank rather than snapping on top of agents
+      start.beaconX = target.beaconX;
+      start.beaconY = target.beaconY;
+    }
+
+    // Immediate non-numeric toggle switches (beaconActive/beaconMode smoothly fade via engine.beaconStrength!)
+    em.setParams({
+      beaconActive: target.beaconActive,
+      beaconMode: target.beaconMode,
+      beaconX: start.beaconX,
+      beaconY: start.beaconY,
+    });
+
+    emergentMorphRef.current = {
+      label: req.label,
+      start,
+      target,
+      elapsed: 0,
+      duration: req.duration ?? 2.6,
+      trackBeacon: req.trackBeacon,
+    };
+    setEmergentPreset(req.id);
+    setEmergentMorphLabel(req.label);
+    if (!req.trackBeacon) {
+      setEmergentSelectedId(null);
+    }
+    setPlaying(true);
+  }, []);
+
   const handleMoveEmergentBeacon = useCallback((x: number, y: number) => {
     const em = emergentRef.current;
     if (!em || !emergentParamsRef.current.beaconActive) return;
+    emergentMorphRef.current = null;
+    setEmergentMorphLabel(null);
     emergentParamsRef.current = { ...emergentParamsRef.current, beaconX: x, beaconY: y };
     em.setBeaconDragged(true, x, y);
     emergentDrawRef.current?.(em.liveView(), emergentParamsRef.current);
@@ -417,81 +546,6 @@ export default function App() {
   const handleDragEmergentBeacon = useCallback((dragging: boolean) => {
     emergentRef.current?.setBeaconDragged(dragging);
   }, []);
-
-  const handleTriggerEdgePimo = useCallback(() => {
-    const em = emergentRef.current;
-    if (!em) return;
-    // If not currently in a formed pyramid, spin up a clean pyramid first so Mask on the Edge works from any state!
-    if (em.metrics.hierarchyAsymmetry < 0.30 || em.metrics.treeDepth < 2) {
-      const base: EmergentParams = {
-        ...emergentParamsRef.current,
-        certaintyFeedback: 0.92,
-        bmsSelectivity: 0.40,
-        conformityCost: 0.94,
-        realityExposure: 0.72,
-        beaconActive: false,
-        authorityElevation: true,
-      };
-      em.reset(base, 42);
-      for (let i = 0; i < 90; i++) em.step(0.035);
-    }
-    // Find an outer leaf whose mentor is firmly crimson (+), and drop a focused Reality Beacon right onto that leaf!
-    const leaf =
-      [...em.agents]
-        .filter((a) => a.parentId >= 0 && em.agents[a.parentId].expression > 0.25)
-        .sort((a, b) => b.tierDepth - a.tierDepth || b.sigma2 - a.sigma2)[0] ??
-      [...em.agents].sort((a, b) => b.tierDepth - a.tierDepth || b.sigma2 - a.sigma2)[0];
-    handleChangeEmergentParams(
-      {
-        certaintyFeedback: 0.92,
-        bmsSelectivity: 0.40,
-        conformityCost: 0.94,
-        realityExposure: 0.72,
-        beaconActive: true,
-        beaconMode: "reality",
-        beaconX: leaf.x,
-        beaconY: leaf.y,
-        beaconRadius: 0.115,
-      },
-      false,
-    );
-    setEmergentSelectedId(leaf.id);
-  }, [handleChangeEmergentParams]);
-
-  const handleDethroneApex = useCallback(() => {
-    const em = emergentRef.current;
-    if (!em) return;
-    if (em.metrics.hierarchyAsymmetry < 0.30 || em.metrics.apexId < 0) {
-      const base: EmergentParams = {
-        ...emergentParamsRef.current,
-        certaintyFeedback: 0.92,
-        bmsSelectivity: 0.42,
-        conformityCost: 0.82,
-        realityExposure: 0.78,
-        beaconActive: false,
-        authorityElevation: true,
-      };
-      em.reset(base, 42);
-      for (let i = 0; i < 90; i++) em.step(0.035);
-    }
-    const apexId = em.metrics.apexId >= 0 ? em.metrics.apexId : 0;
-    const apex = em.agents[apexId];
-    handleChangeEmergentParams(
-      {
-        certaintyFeedback: 0.92,
-        bmsSelectivity: 0.42,
-        conformityCost: 0.82,
-        realityExposure: 0.78,
-        beaconActive: true,
-        beaconMode: "reality",
-        beaconX: apex.x,
-        beaconY: apex.y,
-        beaconRadius: 0.22,
-      },
-      false,
-    );
-    setEmergentSelectedId(apexId);
-  }, [handleChangeEmergentParams]);
 
   const handleStepOnce = useCallback(() => {
     if (modeRef.current === "emergent") {
@@ -559,7 +613,7 @@ export default function App() {
           snapshot={emergentSnap}
           params={emergentParams}
           selectedId={emergentSelectedId}
-          hasRightPanel={emergentSelectedId !== null}
+          hasRightPanel={emergentSelectedId !== null || keyOpen}
           onSelect={setEmergentSelectedId}
           onMoveBeacon={handleMoveEmergentBeacon}
           onDragBeaconState={handleDragEmergentBeacon}
@@ -615,7 +669,9 @@ export default function App() {
         {isEmergent ? (
           <div className="sr-center-controls">
             <span className="sr-lab-banner-chip">
-              Zero Seating Chart · {emM.treeDepth >= 2 ? `${emM.treeDepth + 1}-Tier Self-Made Tree` : emM.regimeLabel}
+              {emergentMorphLabel
+                ? `Gliding Dials → ${emergentMorphLabel}`
+                : `Zero Seating Chart · ${emM.treeDepth >= 2 ? `${emM.treeDepth + 1}-Tier Self-Made Tree` : emM.regimeLabel}`}
             </span>
           </div>
         ) : (
@@ -710,15 +766,13 @@ export default function App() {
           </div>
         )}
 
-        {!isEmergent && (
-          <button
-            type="button"
-            className={`sr-key-btn${keyOpen ? " active" : ""}`}
-            onClick={() => setKeyOpen((o) => !o)}
-          >
-            Key
-          </button>
-        )}
+        <button
+          type="button"
+          className={`sr-key-btn${keyOpen ? " active" : ""}`}
+          onClick={() => setKeyOpen((o) => !o)}
+        >
+          Key
+        </button>
       </header>
 
       {/* Left floating panel */}
@@ -729,8 +783,7 @@ export default function App() {
           activePreset={emergentPreset}
           onSelectPreset={setEmergentPreset}
           onChangeParams={handleChangeEmergentParams}
-          onTriggerEdgePimo={handleTriggerEdgePimo}
-          onDethroneApex={handleDethroneApex}
+          onTransitionTo={handleTransitionEmergent}
         />
       ) : (
         <TourSidebar
@@ -777,7 +830,11 @@ export default function App() {
       )}
 
       {/* Visual Key Popover */}
-      {!isEmergent && <VisualKey open={keyOpen} onClose={() => setKeyOpen(false)} />}
+      <VisualKey
+        open={keyOpen}
+        mode={isEmergent ? "emergent" : "studio"}
+        onClose={() => setKeyOpen(false)}
+      />
 
       {/* Bottom Timeline Dock */}
       <TimelineDock

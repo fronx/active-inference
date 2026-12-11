@@ -1,10 +1,84 @@
 interface Props {
   open: boolean;
+  mode?: "studio" | "emergent";
   onClose: () => void;
 }
 
-export function VisualKey({ open, onClose }: Props) {
+export function VisualKey({ open, mode = "studio", onClose }: Props) {
   if (!open) return null;
+
+  if (mode === "emergent") {
+    return (
+      <div className="sr-key-popover" role="dialog" aria-label="Zero-Scaffold Color & State Key">
+        <div className="sr-insp-head">
+          <h3>Zero-Scaffold State &amp; Color Key</h3>
+          <button type="button" className="sr-close-btn" onClick={onClose} aria-label="Close">
+            ×
+          </button>
+        </div>
+
+        <div className="sr-key-section-title">Local Dynamical State</div>
+        <ul className="sr-key-list">
+          <li>
+            <span className="dot cyan-rose" />
+            <span>
+              <strong>Blue (−1) ↔ Red (+1)</strong> = Symmetric 1D belief axis (core = private{" "}
+              <em>b</em>, rim = public speech <em>s</em>). Neither color is a built-in “normative”
+              side.
+            </span>
+          </li>
+          <li>
+            <span className="dot violet" />
+            <span>
+              <strong>Violet halo &amp; branch</strong> = PIMO mask tension (|<em>s</em> −{" "}
+              <em>b</em>|, core ≠ rim).
+            </span>
+          </li>
+          <li>
+            <span className="dot amber" />
+            <span>
+              <strong>Gold ring &amp; pill</strong> = Emergent Apex (lowest variance{" "}
+              <em>σ²</em> &amp; top incoming trust — can be Red or Blue).
+            </span>
+          </li>
+          <li>
+            <span className="dot dashed" />
+            <span>
+              <strong>Dashed halo around node</strong> = Local epistemic uncertainty (<em>σ²</em>).
+            </span>
+          </li>
+        </ul>
+
+        <div className="sr-key-section-title" style={{ marginTop: 10 }}>
+          Emergent Graph &amp; Beacons
+        </div>
+        <ul className="sr-key-list">
+          <li>
+            <span className="dot emerald" />
+            <span>
+              <strong>Emerald ring</strong> = Counter-Reality Beacon (dot shows empirical pole it
+              broadcasts).
+            </span>
+          </li>
+          <li>
+            <span className="dot dashed" />
+            <span>
+              <strong>Dashed cluster hull</strong> = Disconnected trust clique (tinted by that
+              cluster’s mean belief).
+            </span>
+          </li>
+          <li>
+            <span className="dot slate-line" />
+            <span>
+              <strong>Curved branch vs faint line</strong> = Asymmetric deference (
+              <em>W</em>ᵢⱼ &gt; <em>W</em>ⱼᵢ) vs symmetric peers; wings unfold smoothly with speed.
+            </span>
+          </li>
+        </ul>
+      </div>
+    );
+  }
+
   return (
     <div className="sr-key-popover" role="dialog" aria-label="How to read Spirit Realm">
       <div className="sr-insp-head">

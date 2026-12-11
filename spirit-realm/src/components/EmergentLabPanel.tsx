@@ -4,14 +4,21 @@ import type {
   EmergentSnapshot,
 } from "../engine/emergentEngine";
 
+export interface EmergentTransitionRequest {
+  id: string;
+  label: string;
+  target: Partial<EmergentParams>;
+  trackBeacon?: "edgeLeaf" | "apex";
+  duration?: number;
+}
+
 interface SidebarProps {
   params: EmergentParams;
   snapshot: EmergentSnapshot;
   activePreset: string | null;
   onSelectPreset: (id: string | null) => void;
   onChangeParams: (patch: Partial<EmergentParams>, reset?: boolean) => void;
-  onTriggerEdgePimo: () => void;
-  onDethroneApex: () => void;
+  onTransitionTo: (req: EmergentTransitionRequest) => void;
 }
 
 interface InspectorProps {
@@ -58,8 +65,7 @@ export function EmergentLabSidebar({
   activePreset,
   onSelectPreset,
   onChangeParams,
-  onTriggerEdgePimo,
-  onDethroneApex,
+  onTransitionTo,
 }: SidebarProps) {
   const m = snapshot.metrics;
   const beaconState: "off" | EmergentBeaconMode = !params.beaconActive ? "off" : params.beaconMode;
@@ -85,100 +91,130 @@ export function EmergentLabSidebar({
         <button
           type="button"
           className={`sr-chip${activePreset === "flock" ? " active" : ""}`}
-          onClick={() => {
-            onSelectPreset("flock");
-            onChangeParams(
-              {
+          onClick={() =>
+            onTransitionTo({
+              id: "flock",
+              label: "Living Flock",
+              target: {
                 certaintyFeedback: 0,
-                bmsSelectivity: 0.20,
+                bmsSelectivity: 0.18,
                 conformityCost: 0.15,
-                realityExposure: 0.20,
+                realityExposure: 0.18,
                 beaconActive: true,
                 beaconMode: "predator",
                 beaconX: 0.24,
                 beaconY: 0,
                 beaconRadius: 0.24,
               },
-              true,
-            );
-          }}
+              duration: 2.5,
+            })
+          }
         >
           Living Flock
         </button>
         <button
           type="button"
           className={`sr-chip${activePreset === "tribes" ? " active" : ""}`}
-          onClick={() => {
-            onSelectPreset("tribes");
-            onChangeParams(
-              {
-                certaintyFeedback: 0.03,
+          onClick={() =>
+            onTransitionTo({
+              id: "tribes",
+              label: "Self-Made Tribes",
+              target: {
+                certaintyFeedback: 0.02,
                 bmsSelectivity: 0.86,
                 conformityCost: 0.35,
                 realityExposure: 0.06,
                 beaconActive: false,
               },
-              true,
-            );
-          }}
+              duration: 2.6,
+            })
+          }
         >
           Self-Made Tribes
         </button>
         <button
           type="button"
           className={`sr-chip${activePreset === "pyramid" ? " active" : ""}`}
-          onClick={() => {
-            onSelectPreset("pyramid");
-            onChangeParams(
-              {
+          onClick={() =>
+            onTransitionTo({
+              id: "pyramid",
+              label: "Birth of a Pyramid",
+              target: {
                 certaintyFeedback: 0.92,
-                bmsSelectivity: 0.42,
+                bmsSelectivity: 0.34,
                 conformityCost: 0.82,
                 realityExposure: 0.78,
                 beaconActive: false,
               },
-              true,
-            );
-          }}
+              duration: 2.8,
+            })
+          }
         >
           Birth of a Pyramid
         </button>
         <button
           type="button"
           className={`sr-chip${activePreset === "pimo" ? " active" : ""}`}
-          onClick={() => {
-            onSelectPreset("pimo");
-            onTriggerEdgePimo();
-          }}
+          onClick={() =>
+            onTransitionTo({
+              id: "pimo",
+              label: "Mask on the Edge",
+              target: {
+                certaintyFeedback: 0.92,
+                bmsSelectivity: 0.36,
+                conformityCost: 0.94,
+                realityExposure: 0.72,
+                beaconActive: true,
+                beaconMode: "reality",
+                beaconRadius: 0.115,
+              },
+              trackBeacon: "edgeLeaf",
+              duration: 2.6,
+            })
+          }
         >
           Mask on the Edge
         </button>
         <button
           type="button"
           className={`sr-chip${activePreset === "dethrone" ? " active" : ""}`}
-          onClick={() => {
-            onSelectPreset("dethrone");
-            onDethroneApex();
-          }}
+          onClick={() =>
+            onTransitionTo({
+              id: "dethrone",
+              label: "Dethrone Apex",
+              target: {
+                certaintyFeedback: 0.92,
+                bmsSelectivity: 0.34,
+                conformityCost: 0.82,
+                realityExposure: 0.78,
+                beaconActive: true,
+                beaconMode: "reality",
+                beaconRadius: 0.22,
+              },
+              trackBeacon: "apex",
+              duration: 2.5,
+            })
+          }
         >
           Dethrone Apex
         </button>
         <button
           type="button"
           className={`sr-chip${activePreset === "flat" ? " active" : ""}`}
-          onClick={() => {
-            onSelectPreset("flat");
-            onChangeParams(
-              {
+          onClick={() =>
+            onTransitionTo({
+              id: "flat",
+              label: "Flat Equals (α=0)",
+              target: {
                 certaintyFeedback: 0,
-                bmsSelectivity: 0.25,
+                bmsSelectivity: 0.22,
                 conformityCost: 0.20,
                 realityExposure: 0.65,
                 beaconActive: false,
               },
-              true,
-            );
-          }}
+              duration: 2.4,
+            })
+          }
         >
           Flat Equals (α=0)
         </button>
@@ -279,6 +315,22 @@ export function EmergentLabSidebar({
           </div>
         </div>
       </div>
+
+      <div className="sr-color-strip" aria-label="Color semantics legend">
+        <div className="sr-color-strip-row">
+          <span className="dot cyan-rose" />
+          <span>
+            <strong>Blue (−1) ↔ Red (+1)</strong> = belief / speech (symmetric)
+          </span>
+        </div>
+        <div className="sr-color-strip-row">
+          <span className="dot amber" />
+          <span>
+            <strong>Gold</strong> Apex · <strong style={{ color: "#d8b4fe" }}>Violet</strong> PIMO ·{" "}
+            <strong style={{ color: "#6ee7b7" }}>Green</strong> Reality
+          </span>
+        </div>
+      </div>
     </aside>
   );
 }
@@ -322,7 +374,7 @@ export function EmergentInspector({
     : a.inTrust < 0.14 && a.outTrust < 0.22
       ? "Spontaneously Shunned · Flying Free"
       : a.maskGap > 0.18
-        ? "Spontaneous PIMO (Cyan Doubt · Crimson Mask)"
+        ? "Spontaneous PIMO (Private Doubt ≠ Public Mask)"
         : a.tierDepth === 1
           ? "Emergent Middle Tier (Relays Up & Down)"
           : a.tierDepth >= 2

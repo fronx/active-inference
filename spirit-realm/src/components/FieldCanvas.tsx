@@ -4,22 +4,26 @@ import {
   beliefVecRGB,
   clamp,
   FIELD_N,
+  hasCustomAgentOverrides,
   type FieldParams,
   type FieldSnapshot,
 } from "../engine/fieldEngine";
+import type { ContextMenuState } from "./NodeContextMenu";
 
 export type ViewProjection = "space" | "belief" | "tree";
 
 interface Props {
   snapshot: FieldSnapshot;
   params: FieldParams;
-  selectedId: number | null;
+  selectedIds: number[];
   showForces: boolean;
   showErrors: boolean;
   projection: ViewProjection;
   hasRightPanel: boolean;
   hasWideLeftPanel?: boolean;
-  onSelect: (id: number | null) => void;
+  onSelect: (id: number | null, toggle?: boolean) => void;
+  onSelectMany?: (ids: number[], additive?: boolean) => void;
+  onOpenContextMenu?: (menu: ContextMenuState | null) => void;
   onMoveBeacon: (x: number, y: number) => void;
   onDragBeaconState?: (dragging: boolean) => void;
   onDragBelief?: (agentId: number | null, bx?: number, by?: number) => void;
@@ -306,13 +310,15 @@ function computeProjectionTargets(
 export function FieldCanvas({
   snapshot,
   params,
-  selectedId,
+  selectedIds,
   showForces,
   showErrors,
   projection,
   hasRightPanel,
   hasWideLeftPanel = false,
   onSelect,
+  onSelectMany,
+  onOpenContextMenu,
   onMoveBeacon,
   onDragBeaconState,
   onDragBelief,
@@ -327,6 +333,15 @@ export function FieldCanvas({
   const draggingBeliefIdRef = useRef<number | null>(null);
   const draggingInfIdRef = useRef<number | null>(null);
   const draggingInfBeliefIdRef = useRef<number | null>(null);
+  const marqueeRef = useRef<{
+    active: boolean;
+    additive: boolean;
+    isShiftOnly: boolean;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  }>({ active: false, additive: false, isShiftOnly: false, x0: 0, y0: 0, x1: 0, y1: 0 });
   const panningRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -354,7 +369,7 @@ export function FieldCanvas({
   const sizeRef = useRef<{ w: number; h: number }>({ w: 1200, h: 760 });
   const latestSnapRef = useRef<FieldSnapshot>(snapshot);
   const uiRef = useRef({
-    selectedId,
+    selectedIds,
     showForces,
     showErrors,
     projection,
@@ -385,7 +400,7 @@ export function FieldCanvas({
     dispRef.current.morphFrames = 32;
   }
   uiRef.current = {
-    selectedId,
+    selectedIds,
     showForces,
     showErrors,
     projection,
@@ -416,13 +431,15 @@ export function FieldCanvas({
 
     latestSnapRef.current = snap;
     const {
-      selectedId: selId,
+      selectedIds: selIds,
       showForces: forcesOn,
       showErrors: errorsOn,
       projection: curProj,
       hasRightPanel: hasRight,
       hasWideLeftPanel: wideLeft,
     } = uiRef.current;
+    const selSet = new Set(selIds);
+    const hasSel = selSet.size > 0;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cw = sizeRef.current.w;
     const ch = sizeRef.current.h;
@@ -989,7 +1006,7 @@ export function FieldCanvas({
       const b = agents[e.to];
       const [x1, y1] = toScreen(disp.x[e.from], disp.y[e.from], vp);
       const [x2, y2] = toScreen(disp.x[e.to], disp.y[e.to], vp);
-      const isTouchingSel = selId !== null && (e.from === selId || e.to === selId);
+      const isTouchingSel = hasSel && (selSet.has(e.from) || selSet.has(e.to));
 
       if (errorsOn) {
         // Predictive Silence: silent when errorFlux ~ 0, bright amber-coral when surprise spikes!
@@ -1023,7 +1040,7 @@ export function FieldCanvas({
       if (asymFade < 0.02) continue;
       const [px, py] = toScreen(disp.x[e.to], disp.y[e.to], vp);
       const [cx, cy] = toScreen(disp.x[e.from], disp.y[e.from], vp);
-      const isTouchingSel = selId !== null && (e.from === selId || e.to === selId);
+      const isTouchingSel = hasSel && (selSet.has(e.from) || selSet.has(e.to));
 
       const tierThickness = parent.tierDepth === 0 ? 3.2 : parent.tierDepth === 1 ? 2.1 : 1.35;
       const lw =
@@ -1096,7 +1113,7 @@ export function FieldCanvas({
     if (curProj === "space" && curParams.enablePlanning) {
       for (const a of agents) {
         if (!a.alive || !a.plan || a.plan.spatialRollouts.length === 0) continue;
-        const showThis = selId === a.id || (selId === null && a.id % 3 === 0);
+        const showThis = selSet.has(a.id) || (!hasSel && a.id % 3 === 0);
         if (!showThis) continue;
         for (const r of a.plan.spatialRollouts) {
           if (r.points.length < 2) continue;
@@ -1166,7 +1183,8 @@ export function FieldCanvas({
         continue;
       }
 
-      const isSel = selId === a.id;
+      const isSel = selSet.has(a.id);
+      const isCustom = hasCustomAgentOverrides(a);
       const isApex = metrics.apexId === a.id && apexPresence > 0.05;
       const isApostate = a.stage === "apostate";
       const isPomo = a.stage === "pomo";
@@ -1216,7 +1234,7 @@ export function FieldCanvas({
       }
 
       // Forces (−∇F): Live gradient arrows when the Forces collapsible card is expanded!
-      if (forcesOn && (isSel || (selId === null && a.id % 4 === 0))) {
+      if (forcesOn && (isSel || (!hasSel && a.id % 4 === 0))) {
         if (curProj === "belief") {
           const sB = 22;
           drawArrow(
@@ -1323,8 +1341,8 @@ export function FieldCanvas({
         ctx.stroke();
       }
 
-      // Custom per-node alpha_i override ring (crisp dashed cyan indicator so skeptics/deferrers stand out!)
-      if (a.certaintyTrust !== null) {
+      // Custom per-node override ring (crisp dashed cyan indicator so customized skeptics/honest/open minds stand out!)
+      if (isCustom) {
         ctx.setLineDash([2.5, 2.5]);
         ctx.strokeStyle = "#38bdf8";
         ctx.lineWidth = 1.8;
@@ -1429,27 +1447,33 @@ export function FieldCanvas({
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(txt, ax, ay - r - 16.5);
-      } else if (a.maskGap > 0.22 && selId === null) {
+      } else if (a.maskGap > 0.22 && !hasSel) {
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.fillStyle = "#d8b4fe";
         ctx.textAlign = "center";
         ctx.fillText("PIMO MASK", ax, ay - r - 10);
-      } else if (isSel) {
+      } else if (isSel && selSet.size <= 5) {
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.fillStyle = "#f8fafc";
         ctx.textAlign = "center";
-        ctx.fillText(
+        const tag =
           a.certaintyTrust !== null
             ? `Mind #${a.id} · αᵢ ${Math.round(a.certaintyTrust * 100)}%`
-            : `Mind #${a.id}`,
-          ax,
-          ay + r + 15,
-        );
-      } else if (a.certaintyTrust !== null) {
+            : isCustom
+              ? `Mind #${a.id} · custom`
+              : `Mind #${a.id}`;
+        ctx.fillText(tag, ax, ay + r + 15);
+      } else if (isCustom && !hasSel) {
         ctx.font = "600 8.5px ui-monospace, SFMono-Regular, monospace";
         ctx.fillStyle = "#7dd3fc";
         ctx.textAlign = "center";
-        ctx.fillText(`α ${Math.round(a.certaintyTrust * 100)}%`, ax, ay + r + 13);
+        const badge =
+          a.certaintyTrust !== null
+            ? `α ${Math.round(a.certaintyTrust * 100)}%`
+            : a.conformityCost !== null
+              ? `λ ${Math.round(a.conformityCost * 100)}%`
+              : `Π ${Math.round((a.bmsSelectivity ?? 0) * 100)}%`;
+        ctx.fillText(badge, ax, ay + r + 13);
       }
       ctx.restore();
     }
@@ -1581,14 +1605,32 @@ export function FieldCanvas({
       }
     }
 
+    // 8C. Live Marquee Multi-Selection Rectangle (Shift+drag or Cmd/Ctrl+drag on canvas!)
+    const mq = marqueeRef.current;
+    if (mq.active && Math.hypot(mq.x1 - mq.x0, mq.y1 - mq.y0) > 4) {
+      const rx = Math.min(mq.x0, mq.x1);
+      const ry = Math.min(mq.y0, mq.y1);
+      const rw = Math.abs(mq.x1 - mq.x0);
+      const rh = Math.abs(mq.y1 - mq.y0);
+      ctx.save();
+      ctx.fillStyle = "rgba(56, 189, 248, 0.10)";
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.85)";
+      ctx.lineWidth = 1.3;
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     // 9. Explicit Coordinate Caption (directly answers "What do x and y mean?")
     ctx.save();
     const axisCaption =
       curProj === "space"
-        ? "x, y = physical & social proximity  ·  Shift-click = place External Influence (right-click ◆ to remove)"
+        ? "Shift+drag = box-select minds  ·  Right-click = node menu  ·  Shift+click empty = place ◆ Influence"
         : curProj === "belief"
-          ? "x, y = private stance b ∈ ℝ² (drag dots or ◆ influences!)  ·  dashed violet = public mask s"
-          : "y = emergent deference tier · x = branch order (read-only · physics unchanged)";
+          ? "x, y = private stance b ∈ ℝ² (drag dots/selection or ◆)  ·  Shift+drag = box-select  ·  Right-click = menu"
+          : "y = emergent deference tier (read-only)  ·  Shift+drag = box-select  ·  Right-click = node menu";
     ctx.font = "500 10px ui-monospace, SFMono-Regular, monospace";
     ctx.fillStyle = "rgba(148, 163, 184, 0.68)";
     ctx.textAlign = "center";
@@ -1655,7 +1697,7 @@ export function FieldCanvas({
     drawFrame,
     snapshot,
     params,
-    selectedId,
+    selectedIds,
     showForces,
     showErrors,
     projection,
@@ -1667,6 +1709,8 @@ export function FieldCanvas({
     if (e.button === 2) return; // Right-click is handled cleanly by onContextMenu
     const canvas = canvasRef.current;
     if (!canvas) return;
+    e.preventDefault();
+    onOpenContextMenu?.(null);
     const rect = canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
@@ -1674,6 +1718,7 @@ export function FieldCanvas({
     const live = latestSnapRef.current;
     const curProj = uiRef.current.projection;
     const disp = dispRef.current;
+    const modKey = e.shiftKey || e.metaKey || e.ctrlKey;
 
     // 1. User-Placeable External Influence diamond hit-test (Interaction Space OR Belief Space!)
     if (curProj === "space" && live.influences.length > 0 && onMoveInfluence) {
@@ -1714,8 +1759,13 @@ export function FieldCanvas({
       if (!a.alive) continue;
       const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
       if (Math.hypot(px - ax, py - ay) <= 20) {
-        onSelect(a.id);
-        if (curProj === "belief" && onDragBelief) {
+        const alreadyInMulti = uiRef.current.selectedIds.length > 1 && uiRef.current.selectedIds.includes(a.id);
+        if (modKey) {
+          onSelect(a.id, true);
+        } else if (!alreadyInMulti || curProj !== "belief") {
+          onSelect(a.id, false);
+        }
+        if (curProj === "belief" && onDragBelief && !modKey) {
           draggingBeliefIdRef.current = a.id;
           const [wx, wy] = toWorld(px, py, vp);
           onDragBelief(a.id, wx / BELIEF_PLANE_R, -wy / BELIEF_PLANE_R);
@@ -1725,14 +1775,23 @@ export function FieldCanvas({
       }
     }
 
-    // Shift-click empty Interaction Space drops a fresh External Influence right at the cursor!
-    if (curProj === "space" && e.shiftKey && onAddInfluence) {
-      const [wx, wy] = toWorld(px, py, vp);
-      onAddInfluence(clamp(wx, -0.78, 0.78), clamp(wy, -0.44, 0.44));
+    // Shift+drag or Cmd/Ctrl+drag on empty canvas starts Marquee box-select!
+    // (A stationary Shift+click on empty Interaction Space still drops an External Influence on pointerUp!)
+    if (modKey) {
+      marqueeRef.current = {
+        active: true,
+        additive: e.metaKey || e.ctrlKey || (e.shiftKey && uiRef.current.selectedIds.length > 0),
+        isShiftOnly: e.shiftKey && !e.metaKey && !e.ctrlKey,
+        x0: px,
+        y0: py,
+        x1: px,
+        y1: py,
+      };
+      canvas.setPointerCapture(e.pointerId);
       return;
     }
 
-    // Drag empty canvas to pan smoothly!
+    // Plain drag empty canvas pans smoothly!
     panningRef.current = {
       active: true,
       moved: false,
@@ -1746,26 +1805,59 @@ export function FieldCanvas({
 
   const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
-    if (!canvas || !onRemoveInfluence) return;
+    if (!canvas) return;
+    e.preventDefault();
     const live = latestSnapRef.current;
-    if (live.influences.length === 0) return;
     const rect = canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
     const vp = vpRef.current;
     const curProj = uiRef.current.projection;
-    for (let idx = live.influences.length - 1; idx >= 0; idx--) {
-      const inf = live.influences[idx];
-      const [ix, iy] =
-        curProj === "belief"
-          ? toScreen(inf.bx * BELIEF_PLANE_R, -inf.by * BELIEF_PLANE_R, vp)
-          : toScreen(inf.x, inf.y, vp);
-      if (Math.hypot(px - ix, py - iy) <= 24) {
-        e.preventDefault();
-        onRemoveInfluence(inf.id);
+    const disp = dispRef.current;
+
+    // 1. Right-click External Influence diamond -> Influence context menu (or direct remove fallback)
+    if (live.influences.length > 0 && (curProj === "space" || curProj === "belief")) {
+      for (let idx = live.influences.length - 1; idx >= 0; idx--) {
+        const inf = live.influences[idx];
+        const [ix, iy] =
+          curProj === "belief"
+            ? toScreen(inf.bx * BELIEF_PLANE_R, -inf.by * BELIEF_PLANE_R, vp)
+            : toScreen(inf.x, inf.y, vp);
+        if (Math.hypot(px - ix, py - iy) <= 24) {
+          if (onOpenContextMenu) {
+            onOpenContextMenu({ kind: "influence", x: e.clientX, y: e.clientY, influenceId: inf.id });
+          } else {
+            onRemoveInfluence?.(inf.id);
+          }
+          return;
+        }
+      }
+    }
+
+    // 2. Right-click a mind -> preserve multi-selection if already inside it, else focus this mind & open menu!
+    for (const a of live.agents) {
+      if (!a.alive) continue;
+      const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
+      if (Math.hypot(px - ax, py - ay) <= 22) {
+        const curSel = uiRef.current.selectedIds;
+        const targets = curSel.includes(a.id) && curSel.length > 1 ? curSel : [a.id];
+        if (!curSel.includes(a.id)) {
+          onSelect(a.id, false);
+        }
+        onOpenContextMenu?.({ kind: "agents", x: e.clientX, y: e.clientY, agentIds: targets });
         return;
       }
     }
+
+    // 3. Right-click empty canvas -> World context menu (place influence here, select all, reset priors!)
+    const [wx, wy] = toWorld(px, py, vp);
+    onOpenContextMenu?.({
+      kind: "canvas",
+      x: e.clientX,
+      y: e.clientY,
+      worldX: curProj === "space" ? clamp(wx, -0.78, 0.78) : undefined,
+      worldY: curProj === "space" ? clamp(wy, -0.44, 0.44) : undefined,
+    });
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1774,6 +1866,13 @@ export function FieldCanvas({
     const rect = canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
+
+    if (marqueeRef.current.active) {
+      marqueeRef.current.x1 = px;
+      marqueeRef.current.y1 = py;
+      drawFrame(latestSnapRef.current, params);
+      return;
+    }
 
     if (draggingInfIdRef.current !== null && onMoveInfluence) {
       const [wx, wy] = toWorld(px, py, vpRef.current);
@@ -1814,6 +1913,36 @@ export function FieldCanvas({
   };
 
   const handlePointerUp = () => {
+    if (marqueeRef.current.active) {
+      const mq = marqueeRef.current;
+      marqueeRef.current.active = false;
+      const dragDist = Math.hypot(mq.x1 - mq.x0, mq.y1 - mq.y0);
+      if (dragDist <= 5) {
+        // Stationary Shift+click on empty Interaction Space -> place External Influence right there!
+        if (mq.isShiftOnly && uiRef.current.projection === "space" && onAddInfluence) {
+          const [wx, wy] = toWorld(mq.x0, mq.y0, vpRef.current);
+          onAddInfluence(clamp(wx, -0.78, 0.78), clamp(wy, -0.44, 0.44));
+        }
+      } else if (onSelectMany) {
+        const minX = Math.min(mq.x0, mq.x1);
+        const maxX = Math.max(mq.x0, mq.x1);
+        const minY = Math.min(mq.y0, mq.y1);
+        const maxY = Math.max(mq.y0, mq.y1);
+        const vp = vpRef.current;
+        const disp = dispRef.current;
+        const hits: number[] = [];
+        for (const a of latestSnapRef.current.agents) {
+          if (!a.alive) continue;
+          const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
+          if (ax >= minX && ax <= maxX && ay >= minY && ay <= maxY) {
+            hits.push(a.id);
+          }
+        }
+        onSelectMany(hits, mq.additive);
+      }
+      drawFrame(latestSnapRef.current, params);
+      return;
+    }
     if (draggingInfIdRef.current !== null) {
       draggingInfIdRef.current = null;
     }
@@ -1831,7 +1960,7 @@ export function FieldCanvas({
     if (panningRef.current.active) {
       const wasClick = !panningRef.current.moved;
       panningRef.current.active = false;
-      if (wasClick) onSelect(null);
+      if (wasClick) onSelect(null, false);
     }
   };
 

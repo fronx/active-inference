@@ -21,6 +21,8 @@ body,
   width: 100vw;
   height: 100vh;
   overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .realm-canvas {
@@ -818,6 +820,241 @@ body,
   justify-content: space-between;
   font-size: 9.2px;
   color: #64748b;
+}
+
+.sr-node-overrides {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sr-hud-sel-pill {
+  cursor: pointer;
+  border-color: rgba(56, 189, 248, 0.48) !important;
+  background: rgba(14, 165, 233, 0.16) !important;
+}
+
+.sr-hud-sel-pill:hover {
+  background: rgba(14, 165, 233, 0.28) !important;
+}
+
+.sr-hud-pill strong.cyan {
+  color: #7dd3fc;
+}
+
+/* Floating Right-Click Context Menu (zero backdrop-filter for silky 60fps!) */
+.sr-ctx-menu {
+  position: fixed;
+  z-index: 60;
+  border-radius: 12px;
+  padding: 10px;
+  background: rgba(9, 14, 26, 0.97);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #e2e8f0;
+}
+
+.sr-ctx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.sr-ctx-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: #f8fafc;
+}
+
+.sr-ctx-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  color: #bae6fd;
+}
+
+.sr-ctx-swatches {
+  display: inline-flex;
+  align-items: center;
+}
+
+.sr-ctx-swatches i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid #090e1a;
+  margin-left: -3px;
+}
+
+.sr-ctx-swatches i:first-child {
+  margin-left: 0;
+}
+
+.sr-ctx-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sr-ctx-slider {
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sr-ctx-slider.custom {
+  border-color: rgba(56, 189, 248, 0.48);
+  background: rgba(14, 165, 233, 0.11);
+}
+
+.sr-ctx-slider-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+
+.sr-ctx-slider-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sr-ctx-slider-right strong {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #94a3b8;
+}
+
+.sr-ctx-slider.custom .sr-ctx-slider-right strong {
+  color: #7dd3fc;
+}
+
+.sr-ctx-slider input[type="range"] {
+  width: 100%;
+  accent-color: #38bdf8;
+  height: 14px;
+}
+
+.sr-ctx-slider-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: #64748b;
+}
+
+.sr-ctx-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.sr-ctx-act {
+  padding: 5px 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.85);
+  color: #e2e8f0;
+  font-size: 10.2px;
+  font-weight: 550;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.sr-ctx-act:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(30, 41, 59, 0.95);
+  color: #ffffff;
+}
+
+.sr-ctx-act.warn {
+  border-color: rgba(251, 191, 36, 0.42);
+  color: #fde68a;
+}
+
+.sr-ctx-act:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.sr-ctx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sr-ctx-item {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sr-ctx-item:hover {
+  background: rgba(30, 41, 59, 0.95);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: #ffffff;
+}
+
+.sr-ctx-item.accent {
+  color: #bae6fd;
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.sr-ctx-item.danger:hover {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #fda4af;
+}
+
+.sr-ctx-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.sr-ctx-foot-btn {
+  flex: 1;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.65);
+  color: #94a3b8;
+  font-size: 10px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.sr-ctx-foot-btn:hover {
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.42);
 }
 
 /* Provenance micro-badges inside X-Ray Inspector */

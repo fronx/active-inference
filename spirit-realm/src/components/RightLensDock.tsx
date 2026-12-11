@@ -4,10 +4,15 @@ import {
   beliefVecRGB,
   clamp,
   FIELD_N,
+  hasCustomAgentOverrides,
+  type AgentContextAction,
+  type AgentOverridePatch,
+  type FieldAgent,
   type FieldParams,
   type FieldSnapshot,
 } from "../engine/fieldEngine";
 import type { ViewProjection } from "./FieldCanvas";
+import type { ContextMenuState } from "./NodeContextMenu";
 import {
   EfePolicyBars,
   FreeEnergyBowlSvg,
@@ -27,15 +32,18 @@ interface Props {
   snapshot: FieldSnapshot;
   params: FieldParams;
   W: Float64Array;
-  selectedId: number | null;
+  selectedIds: number[];
   projection: ViewProjection;
   openSections: RightDockState;
   onToggleSection: (key: keyof RightDockState) => void;
-  onSelectAgent: (id: number | null) => void;
+  onSelectAgent: (id: number | null, toggle?: boolean) => void;
+  onSelectIds?: (ids: number[]) => void;
   onDragBelief: (agentId: number | null, bx?: number, by?: number) => void;
   onDragInfluenceBelief?: (id: number, bx: number, by: number) => void;
   onRemoveInfluence?: (id: number) => void;
-  onSetAgentCertaintyTrust?: (agentId: number, value: number | null) => void;
+  onSetAgentsOverrides?: (ids: number[], patch: AgentOverridePatch) => void;
+  onApplyAgentAction?: (ids: number[], action: AgentContextAction) => void;
+  onOpenContextMenu?: (menu: ContextMenuState | null) => void;
   onExpandToMain: (proj: ViewProjection) => void;
   registerPipDraw: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
 }
@@ -50,7 +58,7 @@ function drawBeliefPip(
   h: number,
   snap: FieldSnapshot,
   params: FieldParams,
-  selectedId: number | null,
+  selectedIds: number[],
   hitX: Float64Array,
   hitY: Float64Array,
   infHits: Array<{ id: number; x: number; y: number }>,
@@ -233,11 +241,13 @@ function drawBeliefPip(
   }
 
   const apexPresence = clamp((metrics.hierarchyAsymmetry - 0.18) / 0.22, 0, 1);
+  const selSet = new Set(selectedIds);
   for (const a of agents) {
     if (!a.alive) continue;
     const ax = hitX[a.id];
     const ay = hitY[a.id];
-    const isSel = selectedId === a.id;
+    const isSel = selSet.has(a.id);
+    const isCustom = hasCustomAgentOverrides(a);
     const isApex = metrics.apexId === a.id && apexPresence > 0.05;
     const isApostate = a.stage === "apostate";
     const r = isApex ? 6.0 : isSel ? 5.4 : 4.1;
@@ -262,13 +272,22 @@ function drawBeliefPip(
       ctx.arc(ax, ay, r + 2.6, 0, Math.PI * 2);
       ctx.stroke();
     }
+    if (isCustom) {
+      ctx.setLineDash([2, 2]);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(ax, ay, r + 3.4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
     ctx.fillStyle = beliefVecColor(a.bx, a.by, 0.98);
     ctx.beginPath();
     ctx.arc(ax, ay, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = isSel ? "#ffffff" : beliefVecColor(a.sx, a.sy, 0.92);
-    ctx.lineWidth = isSel ? 1.7 : 1.1;
+    ctx.lineWidth = isSel ? 1.8 : 1.1;
     ctx.stroke();
   }
 
@@ -300,7 +319,7 @@ function drawTreePip(
   w: number,
   h: number,
   snap: FieldSnapshot,
-  selectedId: number | null,
+  selectedIds: number[],
   hitX: Float64Array,
   hitY: Float64Array,
 ) {
@@ -308,6 +327,7 @@ function drawTreePip(
   ctx.fillRect(0, 0, w, h);
 
   const { agents, edges, metrics } = snap;
+  const selSet = new Set(selectedIds);
   const N = agents.length;
   let maxDepth = 0;
   const byDepth: number[][] = [];
@@ -364,14 +384,23 @@ function drawTreePip(
 
     for (const a of agents) {
       if (!a.alive) continue;
-      const isSel = selectedId === a.id;
+      const isSel = selSet.has(a.id);
+      if (hasCustomAgentOverrides(a)) {
+        ctx.setLineDash([2, 2]);
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(hitX[a.id], hitY[a.id], (isSel ? 5.2 : 3.9) + 2.8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       ctx.fillStyle = beliefVecColor(a.bx, a.by, 0.96);
       ctx.beginPath();
       ctx.arc(hitX[a.id], hitY[a.id], isSel ? 5.2 : 3.9, 0, Math.PI * 2);
       ctx.fill();
       if (isSel) {
         ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
       }
     }
@@ -461,7 +490,8 @@ function drawTreePip(
     if (!a.alive || hitX[a.id] < 0) continue;
     const ax = hitX[a.id];
     const ay = hitY[a.id];
-    const isSel = selectedId === a.id;
+    const isSel = selSet.has(a.id);
+    const isCustom = hasCustomAgentOverrides(a);
     const isApex = metrics.apexId === a.id && apexPresence > 0.05;
     const isApostate = a.stage === "apostate";
     const r = isApex ? 6.0 : isSel ? 5.1 : 3.9;
@@ -486,6 +516,15 @@ function drawTreePip(
       ctx.arc(ax, ay, r + 2.6, 0, Math.PI * 2);
       ctx.stroke();
     }
+    if (isCustom) {
+      ctx.setLineDash([2, 2]);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(ax, ay, r + 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
     ctx.fillStyle = beliefVecColor(a.bx, a.by, 0.98);
     ctx.beginPath();
@@ -501,15 +540,18 @@ export function RightLensDock({
   snapshot,
   params,
   W,
-  selectedId,
+  selectedIds,
   projection,
   openSections,
   onToggleSection,
   onSelectAgent,
+  onSelectIds,
   onDragBelief,
   onDragInfluenceBelief,
   onRemoveInfluence,
-  onSetAgentCertaintyTrust,
+  onSetAgentsOverrides,
+  onApplyAgentAction,
+  onOpenContextMenu,
   onExpandToMain,
   registerPipDraw,
 }: Props) {
@@ -524,13 +566,13 @@ export function RightLensDock({
   const draggingPipInfIdRef = useRef<number | null>(null);
   const frameModRef = useRef(0);
   const uiRef = useRef({
-    selectedId,
+    selectedIds,
     beliefOpen: openSections.belief,
     treeOpen: openSections.tree,
   });
 
   uiRef.current = {
-    selectedId,
+    selectedIds,
     beliefOpen: openSections.belief,
     treeOpen: openSections.tree,
   };
@@ -540,7 +582,7 @@ export function RightLensDock({
     if (frameModRef.current !== 0) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const { selectedId: selId, beliefOpen: bOpen, treeOpen: tOpen } = uiRef.current;
+    const { selectedIds: selIds, beliefOpen: bOpen, treeOpen: tOpen } = uiRef.current;
 
     if (bOpen && beliefCanvasRef.current) {
       const c = beliefCanvasRef.current;
@@ -559,7 +601,7 @@ export function RightLensDock({
           BELIEF_H,
           snap,
           curParams,
-          selId,
+          selIds,
           beliefHitX.current,
           beliefHitY.current,
           infHitRef.current,
@@ -578,7 +620,7 @@ export function RightLensDock({
       const ctx = c.getContext("2d", { alpha: false });
       if (ctx) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawTreePip(ctx, PIP_W, TREE_H, snap, selId, treeHitX.current, treeHitY.current);
+        drawTreePip(ctx, PIP_W, TREE_H, snap, selIds, treeHitX.current, treeHitY.current);
       }
     }
   }, []);
@@ -591,7 +633,7 @@ export function RightLensDock({
   useEffect(() => {
     frameModRef.current = 1;
     drawPips(snapshot, params);
-  }, [drawPips, snapshot, params, selectedId, openSections.belief, openSections.tree]);
+  }, [drawPips, snapshot, params, selectedIds, openSections.belief, openSections.tree]);
 
   const pipClientToBelief = (
     e: React.PointerEvent<HTMLCanvasElement>,
@@ -635,7 +677,16 @@ export function RightLensDock({
         bestId = i;
       }
     }
-    onSelectAgent(bestId);
+    const modKey = e.shiftKey || e.metaKey || e.ctrlKey;
+    const alreadyInMulti =
+      bestId !== null && selectedIds.length > 1 && selectedIds.includes(bestId);
+    if (modKey) {
+      onSelectAgent(bestId, true);
+      return;
+    }
+    if (!alreadyInMulti) {
+      onSelectAgent(bestId, false);
+    }
     if (bestId !== null) {
       draggingPipIdRef.current = bestId;
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -645,17 +696,58 @@ export function RightLensDock({
   };
 
   const handleBeliefContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!onRemoveInfluence || infHitRef.current.length === 0) return;
+    e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * PIP_W;
     const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * BELIEF_H;
     for (let k = infHitRef.current.length - 1; k >= 0; k--) {
       const ih = infHitRef.current[k];
       if (Math.hypot(px - ih.x, py - ih.y) <= 14) {
-        e.preventDefault();
-        onRemoveInfluence(ih.id);
+        if (onOpenContextMenu) {
+          onOpenContextMenu({ kind: "influence", x: e.clientX, y: e.clientY, influenceId: ih.id });
+        } else {
+          onRemoveInfluence?.(ih.id);
+        }
         return;
       }
+    }
+    let bestId: number | null = null;
+    let bestD = 15;
+    for (let i = 0; i < FIELD_N; i++) {
+      if (beliefHitX.current[i] < 0) continue;
+      const d = Math.hypot(px - beliefHitX.current[i], py - beliefHitY.current[i]);
+      if (d < bestD) {
+        bestD = d;
+        bestId = i;
+      }
+    }
+    if (bestId !== null && onOpenContextMenu) {
+      const targets = selectedIds.includes(bestId) && selectedIds.length > 1 ? selectedIds : [bestId];
+      if (!selectedIds.includes(bestId)) onSelectAgent(bestId, false);
+      onOpenContextMenu({ kind: "agents", x: e.clientX, y: e.clientY, agentIds: targets });
+    }
+  };
+
+  const handleTreeContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    if (!onOpenContextMenu) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * PIP_W;
+    const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * TREE_H;
+    let bestId: number | null = null;
+    let bestD = 14;
+    for (let i = 0; i < FIELD_N; i++) {
+      if (treeHitX.current[i] < 0) continue;
+      const d = Math.hypot(px - treeHitX.current[i], py - treeHitY.current[i]);
+      if (d < bestD) {
+        bestD = d;
+        bestId = i;
+      }
+    }
+    if (bestId !== null) {
+      const targets = selectedIds.includes(bestId) && selectedIds.length > 1 ? selectedIds : [bestId];
+      if (!selectedIds.includes(bestId)) onSelectAgent(bestId, false);
+      onOpenContextMenu({ kind: "agents", x: e.clientX, y: e.clientY, agentIds: targets });
     }
   };
 
@@ -700,13 +792,19 @@ export function RightLensDock({
         bestId = i;
       }
     }
-    onSelectAgent(bestId);
+    onSelectAgent(bestId, e.shiftKey || e.metaKey || e.ctrlKey);
   };
+
+  const selectedAgents = selectedIds
+    .map((id) => snapshot.agents[id])
+    .filter((ag): ag is FieldAgent => Boolean(ag && ag.alive));
+  const isMulti = selectedAgents.length > 1;
+  const primaryId = selectedAgents.length > 0 ? selectedAgents[selectedAgents.length - 1].id : null;
 
   // Resolve focal mind (explicitly clicked mind, or most active mind if user opens Forces/Errors/Bowls directly)
   const focalAgent = (() => {
-    if (selectedId !== null && snapshot.agents[selectedId]?.alive) {
-      return snapshot.agents[selectedId];
+    if (primaryId !== null && snapshot.agents[primaryId]?.alive) {
+      return snapshot.agents[primaryId];
     }
     const alive = snapshot.agents.filter((ag) => ag.alive);
     return (
@@ -717,12 +815,40 @@ export function RightLensDock({
       )[0] ?? snapshot.agents[0]
     );
   })();
+  const editTargets = selectedAgents.length > 0 ? selectedAgents : [focalAgent];
+  const editTargetIds = editTargets.map((ag) => ag.id);
+
+  const summarizeDockOverride = (
+    key: "certaintyTrust" | "bmsSelectivity" | "conformityCost",
+    globalVal: number,
+  ) => {
+    let allNull = true;
+    let allCustom = true;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    let effSum = 0;
+    for (const ag of editTargets) {
+      const v = ag[key];
+      if (v === null) {
+        allCustom = false;
+        effSum += globalVal;
+      } else {
+        allNull = false;
+        effSum += v;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+    }
+    const avg = effSum / Math.max(1, editTargets.length);
+    if (allNull) return { val: globalVal, state: "global" as const };
+    if (allCustom && maxV - minV < 0.015) return { val: avg, state: "custom" as const };
+    return { val: avg, state: "mixed" as const };
+  };
 
   const m = snapshot.metrics;
   const a = focalAgent;
   const N = snapshot.agents.length;
   const isApex = m.apexId === a.id && m.hierarchyAsymmetry > 0.20;
-  const bMag = Math.hypot(a.bx, a.by);
   const beliefOnMain = projection === "belief";
   const treeOnMain = projection === "tree";
 
@@ -858,6 +984,7 @@ export function RightLensDock({
               onClick={(e) =>
                 handleCanvasClick(e, treeHitX.current, treeHitY.current, PIP_W, TREE_H)
               }
+              onContextMenu={handleTreeContextMenu}
             />
             <div className="sr-pip-caption">
               <span>y = Wᵢⱼ deference tier</span>
@@ -877,26 +1004,40 @@ export function RightLensDock({
             aria-expanded={openSections.mind}
           >
             <span className="sr-pip-caret">{openSections.mind ? "▾" : "▸"}</span>
-            <span
-              className="sr-mind-swatch"
-              style={{
-                width: 9,
-                height: 9,
-                background: beliefVecColor(a.bx, a.by, 1),
-                borderColor: beliefVecColor(a.sx, a.sy, 1),
-              }}
-            />
-            <strong>Mind #{a.id}</strong>
-            <span className="sr-pip-sub">
-              {selectedId !== null ? `Tier ${a.tierDepth}` : "Click any node"}
-            </span>
+            {isMulti ? (
+              <>
+                <span className="sr-ctx-swatches">
+                  {selectedAgents.slice(0, 4).map((ag) => (
+                    <i key={ag.id} style={{ background: beliefVecColor(ag.bx, ag.by, 1) }} />
+                  ))}
+                </span>
+                <strong>{selectedAgents.length} Minds</strong>
+                <span className="sr-pip-sub">Batch edit</span>
+              </>
+            ) : (
+              <>
+                <span
+                  className="sr-mind-swatch"
+                  style={{
+                    width: 9,
+                    height: 9,
+                    background: beliefVecColor(a.bx, a.by, 1),
+                    borderColor: beliefVecColor(a.sx, a.sy, 1),
+                  }}
+                />
+                <strong>Mind #{a.id}</strong>
+                <span className="sr-pip-sub">
+                  {primaryId !== null ? `Tier ${a.tierDepth}` : "Click any node"}
+                </span>
+              </>
+            )}
           </button>
-          {selectedId !== null && (
+          {selectedIds.length > 0 && (
             <button
               type="button"
               className="sr-pip-expand"
-              onClick={() => onSelectAgent(null)}
-              title="Clear pinned mind selection"
+              onClick={() => (onSelectIds ? onSelectIds([]) : onSelectAgent(null, false))}
+              title="Clear selection"
             >
               ×
             </button>
@@ -904,150 +1045,299 @@ export function RightLensDock({
         </div>
         {openSections.mind && (
           <div className="sr-pip-content">
-            <div className="sr-status-pill">{roleSummary}</div>
+            <div className="sr-status-pill">
+              {isMulti
+                ? `Multi-Selection (${selectedAgents.length} minds · Right-click for quick menu)`
+                : roleSummary}
+            </div>
             <div className="sr-compact-strip">
               <div>
                 <span>‖b‖</span>
-                <strong style={{ color: beliefVecColor(a.bx, a.by, 1) }}>{bMag.toFixed(2)}</strong>
+                <strong style={{ color: beliefVecColor(a.bx, a.by, 1) }}>
+                  {(
+                    editTargets.reduce((s, ag) => s + Math.hypot(ag.bx, ag.by), 0) /
+                    editTargets.length
+                  ).toFixed(2)}
+                </strong>
               </div>
               <div>
                 <span>σ²</span>
                 <strong style={{ color: a.sigma2 > 0.35 ? "#38bdf8" : "#fbbf24" }}>
-                  {a.sigma2.toFixed(2)}
+                  {(
+                    editTargets.reduce((s, ag) => s + ag.sigma2, 0) / editTargets.length
+                  ).toFixed(2)}
                 </strong>
               </div>
               <div>
                 <span>Auth</span>
-                <strong style={{ color: "#fcd34d" }}>{Math.round(a.authority * 100)}%</strong>
+                <strong style={{ color: "#fcd34d" }}>
+                  {Math.round(
+                    (editTargets.reduce((s, ag) => s + ag.authority, 0) / editTargets.length) *
+                      100,
+                  )}
+                  %
+                </strong>
               </div>
               <div>
                 <span>F</span>
-                <strong style={{ color: "#e2e8f0" }}>{a.freeEnergy.toFixed(2)}</strong>
-              </div>
-            </div>
-
-            <div className="sr-stat-grid">
-              <div>
-                <span>Others Trust Me</span>
-                <strong style={{ color: "#fbbf24" }}>{Math.round(a.inTrust * 100)}%</strong>
-              </div>
-              <div>
-                <span>I Defer</span>
-                <strong style={{ color: "#38bdf8" }}>{Math.round(a.outTrust * 100)}%</strong>
-              </div>
-              <div>
-                <span>Mask Split</span>
-                <strong style={{ color: a.maskGap > 0.18 ? "#c084fc" : "#94a3b8" }}>
-                  {Math.round(a.maskGap * 100)}%
-                </strong>
-              </div>
-              <div>
-                <span>{a.hostility > 0.05 ? "Apostate Drive" : "World Exposure"}</span>
-                <strong
-                  style={{
-                    color:
-                      a.hostility > 0.42
-                        ? "#fb923c"
-                        : a.exposure < 0.25
-                          ? "#fbbf24"
-                          : "#6ee7b7",
-                  }}
-                >
-                  {a.hostility > 0.05
-                    ? `H ${Math.round(a.hostility * 100)}%`
-                    : `${Math.round(a.exposure * 100)}%`}
+                <strong style={{ color: "#e2e8f0" }}>
+                  {(
+                    editTargets.reduce((s, ag) => s + ag.freeEnergy, 0) / editTargets.length
+                  ).toFixed(2)}
                 </strong>
               </div>
             </div>
 
-            {onSetAgentCertaintyTrust && (
-              <div className={`sr-node-alpha${a.certaintyTrust !== null ? " custom" : ""}`}>
-                <div className="sr-node-alpha-head">
-                  <span>Trust in Certainty (αᵢ)</span>
-                  <span className="sr-node-alpha-right">
-                    <strong>
-                      {a.certaintyTrust === null
-                        ? `Global (${Math.round(params.certaintyFeedback * 100)}%)`
-                        : `${Math.round(a.certaintyTrust * 100)}%`}
-                    </strong>
-                    {a.certaintyTrust !== null && (
-                      <button
-                        type="button"
-                        className="sr-alpha-reset"
-                        onClick={() => onSetAgentCertaintyTrust(a.id, null)}
-                        title="Revert Mind to inherit the global Trust in Certainty (α) slider"
-                      >
-                        Reset
-                      </button>
-                    )}
-                  </span>
+            {!isMulti && (
+              <div className="sr-stat-grid">
+                <div>
+                  <span>Others Trust Me</span>
+                  <strong style={{ color: "#fbbf24" }}>{Math.round(a.inTrust * 100)}%</strong>
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  value={a.certaintyTrust ?? params.certaintyFeedback}
-                  onChange={(e) => onSetAgentCertaintyTrust(a.id, parseFloat(e.target.value))}
-                />
-                <div className="sr-node-alpha-scale">
-                  <span>0% Skeptic</span>
-                  <span>
-                    {a.certaintyTrust === null ? "inherits global α" : "custom node αᵢ"}
-                  </span>
-                  <span>100% Deferrer</span>
+                <div>
+                  <span>I Defer</span>
+                  <strong style={{ color: "#38bdf8" }}>{Math.round(a.outTrust * 100)}%</strong>
+                </div>
+                <div>
+                  <span>Mask Split</span>
+                  <strong style={{ color: a.maskGap > 0.18 ? "#c084fc" : "#94a3b8" }}>
+                    {Math.round(a.maskGap * 100)}%
+                  </strong>
+                </div>
+                <div>
+                  <span>{a.hostility > 0.05 ? "Apostate Drive" : "World Exposure"}</span>
+                  <strong
+                    style={{
+                      color:
+                        a.hostility > 0.42
+                          ? "#fb923c"
+                          : a.exposure < 0.25
+                            ? "#fbbf24"
+                            : "#6ee7b7",
+                    }}
+                  >
+                    {a.hostility > 0.05
+                      ? `H ${Math.round(a.hostility * 100)}%`
+                      : `${Math.round(a.exposure * 100)}%`}
+                  </strong>
                 </div>
               </div>
             )}
 
-            {params.enablePlanning && <EfePolicyBars agent={a} />}
+            {onSetAgentsOverrides &&
+              (() => {
+                const cSum = summarizeDockOverride("certaintyTrust", params.certaintyFeedback);
+                const bSum = summarizeDockOverride("bmsSelectivity", params.bmsSelectivity);
+                const mSum = summarizeDockOverride("conformityCost", params.conformityCost);
+                return (
+                  <div className="sr-node-overrides">
+                    <div className={`sr-node-alpha${cSum.state !== "global" ? " custom" : ""}`}>
+                      <div className="sr-node-alpha-head">
+                        <span>Trust in Certainty (αᵢ)</span>
+                        <span className="sr-node-alpha-right">
+                          <strong>
+                            {cSum.state === "global"
+                              ? `Global (${Math.round(params.certaintyFeedback * 100)}%)`
+                              : cSum.state === "mixed"
+                                ? `Mixed (~${Math.round(cSum.val * 100)}%)`
+                                : `${Math.round(cSum.val * 100)}%`}
+                          </strong>
+                          {cSum.state !== "global" && (
+                            <button
+                              type="button"
+                              className="sr-alpha-reset"
+                              onClick={() =>
+                                onSetAgentsOverrides(editTargetIds, { certaintyTrust: null })
+                              }
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={cSum.val}
+                        onChange={(e) =>
+                          onSetAgentsOverrides(editTargetIds, {
+                            certaintyTrust: parseFloat(e.target.value),
+                          })
+                        }
+                      />
+                      <div className="sr-node-alpha-scale">
+                        <span>0% Skeptic</span>
+                        <span>{cSum.state === "global" ? "inherits global α" : "custom αᵢ"}</span>
+                        <span>100% Deferrer</span>
+                      </div>
+                    </div>
 
-            <div className="sr-trust-list">
-              <div className="sr-pip-mini-label">Who I Listen To (Wᵢⱼ)</div>
-              {outgoing.slice(0, 3).map((it) => (
-                <button
-                  key={`out-${it.id}`}
-                  type="button"
-                  className="sr-trust-row"
-                  onClick={() => onSelectAgent(it.id)}
-                >
-                  <span>
-                    {a.parentId === it.id ? "★ " : "→ "}Mind #{it.id}
-                  </span>
-                  <span className="sr-mono">
-                    W {it.w.toFixed(2)} · ln {it.logRatio >= 0 ? "+" : ""}
-                    {it.logRatio.toFixed(1)}
-                  </span>
-                </button>
-              ))}
-              {outgoing.length === 0 && (
-                <div className="sr-slider-hint">No trusted outgoing links (isolated).</div>
-              )}
-            </div>
+                    <div className={`sr-node-alpha${bSum.state !== "global" ? " custom" : ""}`}>
+                      <div className="sr-node-alpha-head">
+                        <span>Intolerance (Π_bms,ᵢ)</span>
+                        <span className="sr-node-alpha-right">
+                          <strong>
+                            {bSum.state === "global"
+                              ? `Global (${Math.round(params.bmsSelectivity * 100)}%)`
+                              : bSum.state === "mixed"
+                                ? `Mixed (~${Math.round(bSum.val * 100)}%)`
+                                : `${Math.round(bSum.val * 100)}%`}
+                          </strong>
+                          {bSum.state !== "global" && (
+                            <button
+                              type="button"
+                              className="sr-alpha-reset"
+                              onClick={() =>
+                                onSetAgentsOverrides(editTargetIds, { bmsSelectivity: null })
+                              }
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={bSum.val}
+                        onChange={(e) =>
+                          onSetAgentsOverrides(editTargetIds, {
+                            bmsSelectivity: parseFloat(e.target.value),
+                          })
+                        }
+                      />
+                    </div>
 
-            <div className="sr-trust-list">
-              <div className="sr-pip-mini-label">Who Listens To Me (Wⱼᵢ)</div>
-              {incoming.slice(0, 3).map((it) => (
-                <button
-                  key={`in-${it.id}`}
-                  type="button"
-                  className="sr-trust-row"
-                  onClick={() => onSelectAgent(it.id)}
-                >
-                  <span>← Mind #{it.id}</span>
-                  <span
-                    className="sr-mono"
-                    style={{ color: it.asym > 0.12 ? "#fcd34d" : "#94a3b8" }}
-                  >
-                    W {it.w.toFixed(2)} ({it.asym >= 0 ? "+" : ""}
-                    {it.asym.toFixed(2)})
-                  </span>
-                </button>
-              ))}
-              {incoming.length === 0 && (
-                <div className="sr-slider-hint">No incoming deference links.</div>
-              )}
-            </div>
+                    <div className={`sr-node-alpha${mSum.state !== "global" ? " custom" : ""}`}>
+                      <div className="sr-node-alpha-head">
+                        <span>Mask Pressure (λᵢ)</span>
+                        <span className="sr-node-alpha-right">
+                          <strong>
+                            {mSum.state === "global"
+                              ? `Global (${Math.round(params.conformityCost * 100)}%)`
+                              : mSum.state === "mixed"
+                                ? `Mixed (~${Math.round(mSum.val * 100)}%)`
+                                : `${Math.round(mSum.val * 100)}%`}
+                          </strong>
+                          {mSum.state !== "global" && (
+                            <button
+                              type="button"
+                              className="sr-alpha-reset"
+                              onClick={() =>
+                                onSetAgentsOverrides(editTargetIds, { conformityCost: null })
+                              }
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={mSum.val}
+                        onChange={(e) =>
+                          onSetAgentsOverrides(editTargetIds, {
+                            conformityCost: parseFloat(e.target.value),
+                          })
+                        }
+                      />
+                    </div>
+
+                    {onApplyAgentAction && (
+                      <div className="sr-ctx-actions">
+                        <button
+                          type="button"
+                          className="sr-ctx-act"
+                          onClick={() => onApplyAgentAction(editTargetIds, "certainty")}
+                        >
+                          ⚡ Certainty
+                        </button>
+                        <button
+                          type="button"
+                          className="sr-ctx-act"
+                          onClick={() => onApplyAgentAction(editTargetIds, "doubt")}
+                        >
+                          ☁ Doubt
+                        </button>
+                        <button
+                          type="button"
+                          className="sr-ctx-act"
+                          onClick={() => onApplyAgentAction(editTargetIds, "flip_belief")}
+                        >
+                          ⇄ Flip b
+                        </button>
+                        <button
+                          type="button"
+                          className="sr-ctx-act"
+                          onClick={() => onApplyAgentAction(editTargetIds, "reset_overrides")}
+                        >
+                          ↺ Global
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+            {params.enablePlanning && !isMulti && <EfePolicyBars agent={a} />}
+
+            {!isMulti && (
+              <>
+                <div className="sr-trust-list">
+                  <div className="sr-pip-mini-label">Who I Listen To (Wᵢⱼ)</div>
+                  {outgoing.slice(0, 3).map((it) => (
+                    <button
+                      key={`out-${it.id}`}
+                      type="button"
+                      className="sr-trust-row"
+                      onClick={() => onSelectAgent(it.id, false)}
+                    >
+                      <span>
+                        {a.parentId === it.id ? "★ " : "→ "}Mind #{it.id}
+                      </span>
+                      <span className="sr-mono">
+                        W {it.w.toFixed(2)} · ln {it.logRatio >= 0 ? "+" : ""}
+                        {it.logRatio.toFixed(1)}
+                      </span>
+                    </button>
+                  ))}
+                  {outgoing.length === 0 && (
+                    <div className="sr-slider-hint">No trusted outgoing links (isolated).</div>
+                  )}
+                </div>
+
+                <div className="sr-trust-list">
+                  <div className="sr-pip-mini-label">Who Listens To Me (Wⱼᵢ)</div>
+                  {incoming.slice(0, 3).map((it) => (
+                    <button
+                      key={`in-${it.id}`}
+                      type="button"
+                      className="sr-trust-row"
+                      onClick={() => onSelectAgent(it.id, false)}
+                    >
+                      <span>← Mind #{it.id}</span>
+                      <span
+                        className="sr-mono"
+                        style={{ color: it.asym > 0.12 ? "#fcd34d" : "#94a3b8" }}
+                      >
+                        W {it.w.toFixed(2)} ({it.asym >= 0 ? "+" : ""}
+                        {it.asym.toFixed(2)})
+                      </span>
+                    </button>
+                  ))}
+                  {incoming.length === 0 && (
+                    <div className="sr-slider-hint">No incoming deference links.</div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         )}
       </section>

@@ -549,4 +549,47 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
       (Math.hypot(rim.bx, rim.by) * Math.hypot(inf.bx, inf.by) + 1e-4);
     expect(rimDotAfter).toBeGreaterThan(0.35);
   });
+
+  it("Multi-Node Overrides & Context Actions: radical honesty (conformityCost = 0) drops PIMO masks while flipped conformists mask up, and batch reset restores global laws", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.90,
+        bmsSelectivity: 0.34,
+        binaryPrior: 0,
+        conformityCost: 0.88,
+        realityExposure: 0.72,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 5.0);
+
+    // Pick 4 non-apex minds: 2 stay high-conformity (masked), 2 get per-node Radical Honesty (conformityCost = 0)!
+    const nonApex = eng.agents.filter((a) => a.alive && a.id !== eng.metrics.apexId).slice(0, 4);
+    const maskedPair = [nonApex[0].id, nonApex[1].id];
+    const honestPair = [nonApex[2].id, nonApex[3].id];
+
+    eng.setAgentsOverrides(maskedPair, { conformityCost: 0.98 });
+    eng.setAgentsOverrides(honestPair, { conformityCost: 0, bmsSelectivity: 0, certaintyTrust: 0 });
+    eng.applyAgentAction([...maskedPair, ...honestPair], "flip_belief");
+    // Run 0.45s: while private b is still counter-orthodox, conformists keep their public mask s on,
+    // whereas Radical Honesty (conformityCost = 0) immediately speaks its private truth (maskGap -> ~0)!
+    runSec(eng, 0.45);
+
+    const honestGap =
+      0.5 * (eng.agents[honestPair[0]].maskGap + eng.agents[honestPair[1]].maskGap);
+    const maskedGap =
+      0.5 * (eng.agents[maskedPair[0]].maskGap + eng.agents[maskedPair[1]].maskGap);
+    expect(honestGap).toBeLessThan(0.14);
+    expect(maskedGap).toBeGreaterThan(honestGap + 0.14);
+
+    // Batch reset clears all per-node overrides back to null (100% exchangeable global inheritance)
+    eng.applyAgentAction([...maskedPair, ...honestPair], "reset_overrides");
+    for (const id of [...maskedPair, ...honestPair]) {
+      expect(eng.agents[id].certaintyTrust).toBeNull();
+      expect(eng.agents[id].bmsSelectivity).toBeNull();
+      expect(eng.agents[id].conformityCost).toBeNull();
+    }
+  });
 });

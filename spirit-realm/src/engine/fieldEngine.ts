@@ -128,6 +128,10 @@ export interface FieldAgent {
   followsPredator: boolean;
   /** Optional per-node override for Trust in Certainty (alpha_i in [0, 1]; null = inherit global params.certaintyFeedback) */
   certaintyTrust: number | null;
+  /** Optional per-node override for Intolerance of Dissent (Pi_bms,i in [0, 1]; null = inherit global params.bmsSelectivity) */
+  bmsSelectivity: number | null;
+  /** Optional per-node override for Pressure to Fit In / Mask (lambda_i in [0, 1]; null = inherit global params.conformityCost) */
+  conformityCost: number | null;
   /** Continuous visual state derived strictly from live kinematics (zero binary mode snaps!) */
   wingMorph: number;
   heading: number;
@@ -189,6 +193,22 @@ export interface ExternalInfluence {
   radius: number;
   strength: number;
   label: string;
+}
+
+export interface AgentOverridePatch {
+  certaintyTrust?: number | null;
+  bmsSelectivity?: number | null;
+  conformityCost?: number | null;
+}
+
+export type AgentContextAction = "certainty" | "doubt" | "flip_belief" | "reset_overrides";
+
+export function hasCustomAgentOverrides(a: FieldAgent): boolean {
+  return (
+    a.certaintyTrust !== null ||
+    a.bmsSelectivity !== null ||
+    a.conformityCost !== null
+  );
 }
 
 export interface FieldTimelineEvent {
@@ -389,9 +409,7 @@ export class UnifiedFieldEngine {
   private predHostility = 1.0;
   private predConvertedLogged = false;
   private beaconDragged = false;
-  private draggedBeliefId = -1;
-  private draggedBx = 0;
-  private draggedBy = 0;
+  private draggedBeliefs = new Map<number, { bx: number; by: number }>();
   private beaconStrength = 0;
   private beaconTargetBx = -1;
   private beaconTargetBy = 0;
@@ -465,46 +483,168 @@ export class UnifiedFieldEngine {
   }
 
   /**
-   * Direct Belief-Space manipulation: grab any mind in Belief Space and move its private belief b_i!
-   * Public speech s_i and neighbors' trust W_ji remain 100% live Active Inference — so dragging an Apex
-   * slowly brings followers along, while dragging past the BMS cliff leaves the leader stranded!
+   * Direct Belief-Space manipulation: grab one or multiple selected minds in Belief Space and move their
+   * private beliefs b_i! Public speech s_i and neighbors' trust W_ji remain 100% live Active Inference.
    */
-  public setDraggedBelief(agentId: number | null, bx?: number, by?: number): void {
+  public setDraggedBelief(
+    agentId: number | null,
+    bx?: number,
+    by?: number,
+    groupIds?: number[],
+  ): void {
     if (agentId === null || agentId < 0 || agentId >= FIELD_N) {
-      this.draggedBeliefId = -1;
+      this.draggedBeliefs.clear();
       return;
     }
-    const a = this.agents[agentId];
-    if (!a || !a.alive) {
-      this.draggedBeliefId = -1;
+    const lead = this.agents[agentId];
+    if (!lead || !lead.alive) {
+      this.draggedBeliefs.clear();
       return;
     }
-    let nx = bx ?? a.bx;
-    let ny = by ?? a.by;
+    let nx = bx ?? lead.bx;
+    let ny = by ?? lead.by;
     const mag = Math.hypot(nx, ny);
     if (mag > 1.08) {
       nx = (nx / mag) * 1.08;
       ny = (ny / mag) * 1.08;
     }
-    this.draggedBeliefId = agentId;
-    this.draggedBx = nx;
-    this.draggedBy = ny;
-    a.bx = nx;
-    a.by = ny;
-    this.priorBx[agentId] = nx;
-    this.priorBy[agentId] = ny;
-    a.maskGap = clamp(Math.hypot(a.sx - a.bx, a.sy - a.by) / 2, 0, 1);
+    const dx = nx - lead.bx;
+    const dy = ny - lead.by;
+    const targets =
+      groupIds && groupIds.length > 1 && groupIds.includes(agentId) ? groupIds : [agentId];
+
+    this.draggedBeliefs.clear();
+    for (const id of targets) {
+      const ag = this.agents[id];
+      if (!ag || !ag.alive) continue;
+      let tx = id === agentId ? nx : ag.bx + dx;
+      let ty = id === agentId ? ny : ag.by + dy;
+      const tMag = Math.hypot(tx, ty);
+      if (tMag > 1.08) {
+        tx = (tx / tMag) * 1.08;
+        ty = (ty / tMag) * 1.08;
+      }
+      this.draggedBeliefs.set(id, { bx: tx, by: ty });
+      ag.bx = tx;
+      ag.by = ty;
+      this.priorBx[id] = tx;
+      this.priorBy[id] = ty;
+      ag.maskGap = clamp(Math.hypot(ag.sx - ag.bx, ag.sy - ag.by) / 2, 0, 1);
+    }
   }
 
   /**
    * Configure an individual mind's Trust in Certainty (alpha_i in [0, 1]), or pass null to inherit the global slider.
-   * When null (default for all 24 minds), 100% exchangeability is preserved; overriding lets a single skeptic (alpha_i = 0)
-   * refuse to defer inside a rigid Pyramid, or a single deferrer (alpha_i = 1) follow sharp conviction in a flat flock!
    */
   public setAgentCertaintyTrust(agentId: number, value: number | null): void {
-    const a = this.agents[agentId];
-    if (!a) return;
-    a.certaintyTrust = value === null ? null : clamp(value, 0, 1);
+    this.setAgentsOverrides([agentId], { certaintyTrust: value });
+  }
+
+  /**
+   * Batch-update per-node Active Inference prior overrides across one or multiple selected minds.
+   * Passing null for any field reverts those minds to inherit the corresponding global slider (100% exchangeable).
+   */
+  public setAgentsOverrides(ids: number[], patch: AgentOverridePatch): void {
+    for (const id of ids) {
+      const a = this.agents[id];
+      if (!a) continue;
+      if (patch.certaintyTrust !== undefined) {
+        a.certaintyTrust = patch.certaintyTrust === null ? null : clamp(patch.certaintyTrust, 0, 1);
+      }
+      if (patch.bmsSelectivity !== undefined) {
+        a.bmsSelectivity = patch.bmsSelectivity === null ? null : clamp(patch.bmsSelectivity, 0, 1);
+      }
+      if (patch.conformityCost !== undefined) {
+        a.conformityCost = patch.conformityCost === null ? null : clamp(patch.conformityCost, 0, 1);
+      }
+    }
+  }
+
+  /**
+   * Apply a targeted epistemic action to one or more selected minds from the right-click context menu.
+   */
+  public applyAgentAction(ids: number[], action: AgentContextAction): void {
+    const valid = ids
+      .map((id) => this.agents[id])
+      .filter((a): a is FieldAgent => Boolean(a && a.alive));
+    if (valid.length === 0) return;
+
+    if (action === "reset_overrides") {
+      this.setAgentsOverrides(ids, {
+        certaintyTrust: null,
+        bmsSelectivity: null,
+        conformityCost: null,
+      });
+      this.pushEvent(
+        valid.length === 1 ? `Reset Mind #${valid[0].id} to Global` : `Reset ${valid.length} Minds to Global`,
+        "calm",
+      );
+      return;
+    }
+
+    let cx = 0;
+    let cy = 0;
+    for (const a of valid) {
+      cx += a.x;
+      cy += a.y;
+      if (action === "certainty") {
+        a.sigma2 = 0.012;
+        this.prophetBoost[a.id] = 4.2;
+      } else if (action === "doubt") {
+        a.sigma2 = Math.max(a.sigma2, 0.65);
+        a.exposure = Math.max(a.exposure, 0.72);
+        this.prophetBoost[a.id] = 0;
+      } else if (action === "flip_belief") {
+        const mag = Math.hypot(a.bx, a.by);
+        const fx = mag > 0.14 ? (-a.bx / mag) * Math.max(0.82, mag) : -0.88;
+        const fy = mag > 0.14 ? (-a.by / mag) * Math.max(0.82, mag) : 0.18;
+        a.bx = clamp(fx, -1.05, 1.05);
+        a.by = clamp(fy, -1.05, 1.05);
+        this.priorBx[a.id] = a.bx;
+        this.priorBy[a.id] = a.by;
+        // Keep public speech s_i intact initially so high-conformity regimes spontaneously show PIMO tension!
+        a.maskGap = clamp(Math.hypot(a.sx - a.bx, a.sy - a.by) / 2, 0, 1);
+      }
+    }
+    cx /= valid.length;
+    cy /= valid.length;
+
+    const label =
+      action === "certainty"
+        ? valid.length === 1
+          ? `CERTAINTY · #${valid[0].id}`
+          : `CERTAINTY · ${valid.length} MINDS`
+        : action === "doubt"
+          ? valid.length === 1
+            ? `DOUBT · #${valid[0].id}`
+            : `DOUBT · ${valid.length} MINDS`
+          : valid.length === 1
+            ? `FLIPPED b · #${valid[0].id}`
+            : `FLIPPED b · ${valid.length} MINDS`;
+    const color =
+      action === "certainty"
+        ? "251, 191, 36"
+        : action === "doubt"
+          ? "56, 189, 248"
+          : "192, 132, 252";
+    this.ripples.push({ x: cx, y: cy, age: 0, duration: 1.5, color, label });
+    this.pushEvent(label, action === "flip_belief" ? "schism" : "policing");
+  }
+
+  public flipInfluenceBelief(id: number): void {
+    const inf = this.influences.find((item) => item.id === id);
+    if (!inf) return;
+    inf.bx = -inf.bx;
+    inf.by = -inf.by;
+    const [r, g, b] = beliefVecRGB(inf.bx, inf.by);
+    this.ripples.push({
+      x: inf.x,
+      y: inf.y,
+      age: 0,
+      duration: 1.4,
+      color: `${r}, ${g}, ${b}`,
+      label: `FLIPPED INF #${inf.id}`,
+    });
   }
 
   /**
@@ -643,7 +783,7 @@ export class UnifiedFieldEngine {
     this.predHostility = 1.0;
     this.predConvertedLogged = false;
     this.beaconDragged = false;
-    this.draggedBeliefId = -1;
+    this.draggedBeliefs.clear();
     this.beaconStrength = params.beaconActive ? 1 : 0;
     this.beaconTargetBx = -1;
     this.beaconTargetBy = 0;
@@ -747,6 +887,8 @@ export class UnifiedFieldEngine {
         predTrust: 0,
         followsPredator: false,
         certaintyTrust: null,
+        bmsSelectivity: null,
+        conformityCost: null,
         wingMorph: 0.35,
         heading,
         decomp: emptyDecomp(),
@@ -1407,6 +1549,8 @@ export class UnifiedFieldEngine {
       a.exposure = clamp(a.exposure + dt * 1.9 * (targetExposure - a.exposure), 0.02, 1.0);
 
       const nodeCert = a.certaintyTrust !== null ? clamp(a.certaintyTrust, 0, 1) : certAmt;
+      const nodeSel = a.bmsSelectivity !== null ? clamp(a.bmsSelectivity, 0, 1) : selAmt;
+      const nodeConf = a.conformityCost !== null ? clamp(a.conformityCost, 0, 1) : confAmt;
 
       // Unbiased isotropic noisy world contact + concrete everyday World Citizens on the outer belt!
       // Conserves total ambient precision piAmbient so outer rim minds feel real nearby passersby without inflating envVol.
@@ -1476,7 +1620,7 @@ export class UnifiedFieldEngine {
           infHit += proxI * kalmanGain;
 
           // Exact -grad_x F spatial avoidance proportional to ||b_i - b_inf||^2
-          const blanketDefense = 0.28 + 0.72 * clamp(selAmt * 0.55 + nodeCert * 0.65, 0, 1);
+          const blanketDefense = 0.28 + 0.72 * clamp(nodeSel * 0.55 + nodeCert * 0.65, 0, 1);
           const gradFactor = (piInfSense / (2 * rI * rI)) * mismatchSq * 0.105 * blanketDefense;
           let pushX = dxI * gradFactor;
           let pushY = dyI * gradFactor;
@@ -1592,7 +1736,11 @@ export class UnifiedFieldEngine {
 
       const socNorm = piSocTotal / (wRowSum + 0.9);
       const strategicConfBoost = a.plan ? a.plan.strategicMaskBoost : 1.0;
-      const confNorm = (piConfTotal * strategicConfBoost) / (confRowSum + 0.55);
+      const nodePiConfTotal =
+        a.conformityCost !== null || a.bmsSelectivity !== null || a.certaintyTrust !== null
+          ? 9.2 * nodeConf * (0.35 + 0.65 * Math.max(nodeSel, nodeCert))
+          : piConfTotal;
+      const confNorm = (nodePiConfTotal * strategicConfBoost) / (confRowSum + 0.55);
 
       let socPullBx = 0;
       let socPullBy = 0;
@@ -1619,7 +1767,9 @@ export class UnifiedFieldEngine {
         confPullSy += -cWeight * (a.sy - sjy);
       }
 
-      const piSelf = basePiSelf * (1 - 0.72 * nodeCert * clamp(a.sigma2 / 0.25, 0, 1));
+      const nodeBasePiSelf =
+        a.bmsSelectivity !== null ? 0.16 + 1.35 * nodeSel * nodeSel : basePiSelf;
+      const piSelf = nodeBasePiSelf * (1 - 0.72 * nodeCert * clamp(a.sigma2 / 0.25, 0, 1));
       const fWorldX =
         -piAmbient * (a.bx - ambTx) -
         (predActive ? 0 : piBeacon * (a.bx - this.beaconTargetBx)) +
@@ -1673,11 +1823,12 @@ export class UnifiedFieldEngine {
         bxNext = (bxNext / nextMag) * 1.12;
         byNext = (byNext / nextMag) * 1.12;
       }
-      // Direct Belief-Space editing: while the user drags a dot in Belief Space, pin its private belief b_i
+      // Direct Belief-Space editing: while the user drags one or more dots in Belief Space, pin private belief b_i
       // while letting public speech s_i and neighbors' trust W_ji respond strictly via Active Inference!
-      if (i === this.draggedBeliefId) {
-        bxNext = this.draggedBx;
-        byNext = this.draggedBy;
+      const pinnedB = this.draggedBeliefs.get(i);
+      if (pinnedB) {
+        bxNext = pinnedB.bx;
+        byNext = pinnedB.by;
         this.priorBx[i] = bxNext;
         this.priorBy[i] = byNext;
       }
@@ -1743,14 +1894,20 @@ export class UnifiedFieldEngine {
       this.nextVy[i] = predAvoidY;
     }
 
-    // 2. Local Pairwise Trust W_ij: Exact 2D BMS (own belief b_i vs peer's observed speech s_j!) + Per-Node alpha_i Log-Precision Ratio
-    const piBms = 0.45 + 48.0 * selAmt * selAmt * selAmt * selAmt;
-    const cPrior = 1.28 - 0.96 * selAmt;
+    // 2. Local Pairwise Trust W_ij: Exact 2D BMS (own belief b_i vs peer's observed speech s_j!) + Per-Node alpha_i & Pi_bms,i
+    const piBmsGlobal = 0.45 + 48.0 * selAmt * selAmt * selAmt * selAmt;
+    const cPriorGlobal = 1.28 - 0.96 * selAmt;
 
     for (let i = 0; i < N; i++) {
       if (!this.agents[i].alive) continue;
       const ag = this.agents[i];
       const nodeCert = ag.certaintyTrust !== null ? clamp(ag.certaintyTrust, 0, 1) : certAmt;
+      const nodeSel = ag.bmsSelectivity !== null ? clamp(ag.bmsSelectivity, 0, 1) : selAmt;
+      const piBms =
+        ag.bmsSelectivity !== null
+          ? 0.45 + 48.0 * nodeSel * nodeSel * nodeSel * nodeSel
+          : piBmsGlobal;
+      const cPrior = ag.bmsSelectivity !== null ? 1.28 - 0.96 * nodeSel : cPriorGlobal;
       const asymScale = 2.10 * nodeCert;
       const bix = this.nextBx[i];
       const biy = this.nextBy[i];

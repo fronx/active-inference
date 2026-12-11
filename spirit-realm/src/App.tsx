@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_FIELD_PARAMS,
   UnifiedFieldEngine,
+  type AgentContextAction,
+  type AgentOverridePatch,
   type FieldEventKind,
   type FieldParams,
   type FieldSnapshot,
@@ -10,6 +12,7 @@ import { FieldCanvas, type ViewProjection } from "./components/FieldCanvas";
 import { LearnPanel, type FieldTransitionRequest } from "./components/LearnPanel";
 import { LabSidebar } from "./components/LabSidebar";
 import { RightLensDock, type RightDockState } from "./components/RightLensDock";
+import { NodeContextMenu, type ContextMenuState } from "./components/NodeContextMenu";
 import { TimelineDock } from "./components/TimelineDock";
 import { VisualKey } from "./components/VisualKey";
 
@@ -45,7 +48,8 @@ function smoothstep(x: number): number {
 export default function App() {
   const [mode, setMode] = useState<"learn" | "lab">("learn");
   const [params, setParams] = useState<FieldParams>(() => ({ ...DEFAULT_FIELD_PARAMS }));
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [activePreset, setActivePreset] = useState<string | null>("flock");
   const [activeMorphLabel, setActiveMorphLabel] = useState<string | null>(null);
   const [projection, setProjection] = useState<ViewProjection>("space");
@@ -72,6 +76,7 @@ export default function App() {
   const playingRef = useRef(playing);
   const speedRef = useRef(speed);
   const paramsRef = useRef(params);
+  const selectedIdsRef = useRef<number[]>(selectedIds);
   const glideRef = useRef<ActiveGlide | null>(null);
   const canvasDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
   const pipDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
@@ -99,6 +104,22 @@ export default function App() {
   useEffect(() => {
     paramsRef.current = params;
   }, [params]);
+  useEffect(() => {
+    selectedIdsRef.current = selectedIds;
+  }, [selectedIds]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (contextMenu) {
+          setContextMenu(null);
+        } else if (selectedIdsRef.current.length > 0) {
+          setSelectedIds([]);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [contextMenu]);
 
   // Single unified 60fps imperative Canvas loop + 12Hz React UI commit (stops completely when paused or tab-hidden!)
   useEffect(() => {
@@ -180,7 +201,7 @@ export default function App() {
             glideRef.current = null;
             setActiveMorphLabel(null);
             setParams(nextP);
-            if (selTarget !== undefined) setSelectedId(selTarget);
+            if (selTarget !== undefined) setSelectedIds([selTarget]);
           }
         }
 
@@ -212,7 +233,8 @@ export default function App() {
       if (eng) {
         if (reset) {
           eng.reset(next, seedRef.current);
-          setSelectedId(null);
+          setSelectedIds([]);
+          setContextMenu(null);
         } else {
           eng.setParams(patch);
         }
@@ -247,7 +269,8 @@ export default function App() {
       }
       paramsRef.current = nextParams;
       setParams(nextParams);
-      setSelectedId(nextFocal);
+      setSelectedIds(nextFocal !== null ? [nextFocal] : []);
+      setContextMenu(null);
       setSnapshot(eng.snapshot());
       const live = eng.liveView();
       canvasDrawRef.current?.(live, nextParams);
@@ -286,7 +309,7 @@ export default function App() {
     };
     setActivePreset(req.id);
     setActiveMorphLabel(req.label);
-    if (!req.trackBeacon) setSelectedId(null);
+    if (!req.trackBeacon) setSelectedIds([]);
     setPlaying(true);
   }, []);
 
@@ -301,7 +324,7 @@ export default function App() {
         return next;
       });
     }
-    if (focalId !== null) setSelectedId(focalId);
+    if (focalId !== null) setSelectedIds([focalId]);
     setSnapshot(eng.snapshot());
     const live = eng.liveView();
     canvasDrawRef.current?.(live, paramsRef.current);
@@ -328,7 +351,7 @@ export default function App() {
   const handleDragBelief = useCallback((agentId: number | null, bx?: number, by?: number) => {
     const eng = engineRef.current;
     if (!eng) return;
-    eng.setDraggedBelief(agentId, bx, by);
+    eng.setDraggedBelief(agentId, bx, by, selectedIdsRef.current);
     const live = eng.liveView();
     canvasDrawRef.current?.(live, paramsRef.current);
     pipDrawRef.current?.(live, paramsRef.current);
@@ -383,23 +406,75 @@ export default function App() {
     pipDrawRef.current?.(live, paramsRef.current);
   }, []);
 
-  const handleSetAgentCertaintyTrust = useCallback((agentId: number, value: number | null) => {
+  const handleFlipInfluence = useCallback((id: number) => {
     const eng = engineRef.current;
     if (!eng) return;
-    setSelectedId(agentId);
-    eng.setAgentCertaintyTrust(agentId, value);
+    eng.flipInfluenceBelief(id);
     setSnapshot(eng.snapshot());
     const live = eng.liveView();
     canvasDrawRef.current?.(live, paramsRef.current);
     pipDrawRef.current?.(live, paramsRef.current);
   }, []);
 
-  const handleSelectAgent = useCallback((id: number | null) => {
-    setSelectedId(id);
-    if (id !== null) {
-      setKeyOpen(false);
-      setRightDock((prev) => ({ ...prev, mind: true }));
+  const handleSetAgentsOverrides = useCallback((ids: number[], patch: AgentOverridePatch) => {
+    const eng = engineRef.current;
+    if (!eng || ids.length === 0) return;
+    setSelectedIds((prev) => (prev.length === 0 ? ids : prev));
+    eng.setAgentsOverrides(ids, patch);
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
+  const handleApplyAgentAction = useCallback((ids: number[], action: AgentContextAction) => {
+    const eng = engineRef.current;
+    if (!eng || ids.length === 0) return;
+    eng.applyAgentAction(ids, action);
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+    setPlaying(true);
+  }, []);
+
+  const handleResetAllOverrides = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.applyAgentAction(
+      eng.agents.map((a) => a.id),
+      "reset_overrides",
+    );
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
+  const handleSelectAgent = useCallback((id: number | null, toggle = false) => {
+    if (id === null) {
+      if (!toggle) setSelectedIds([]);
+      return;
     }
+    setKeyOpen(false);
+    setRightDock((prev) => ({ ...prev, mind: true }));
+    setSelectedIds((prev) => {
+      if (toggle) {
+        return prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      }
+      return [id];
+    });
+  }, []);
+
+  const handleSelectMany = useCallback((ids: number[], additive = false) => {
+    setSelectedIds((prev) => {
+      const next = additive ? Array.from(new Set([...prev, ...ids])) : ids;
+      if (next.length > 0) {
+        setKeyOpen(false);
+        setRightDock((d) => ({ ...d, mind: true }));
+      }
+      return next;
+    });
   }, []);
 
   const handleToggleDockSection = useCallback((key: keyof RightDockState) => {
@@ -411,7 +486,9 @@ export default function App() {
     const nextOn = !paramsRef.current.enablePlanning;
     handleChangeParams({ enablePlanning: nextOn }, false);
     if (nextOn) {
-      setSelectedId((prev) => prev ?? (engineRef.current?.metrics.apexId ?? 0));
+      setSelectedIds((prev) =>
+        prev.length > 0 ? prev : [engineRef.current?.metrics.apexId ?? 0],
+      );
     }
   }, [handleChangeParams]);
 
@@ -439,7 +516,8 @@ export default function App() {
     glideRef.current = null;
     setActiveMorphLabel(null);
     eng.reset(paramsRef.current, seedRef.current);
-    setSelectedId(null);
+    setSelectedIds([]);
+    setContextMenu(null);
     setSnapshot(eng.snapshot());
     const live = eng.liveView();
     canvasDrawRef.current?.(live, paramsRef.current);
@@ -454,6 +532,8 @@ export default function App() {
 
   const eng = engineRef.current!;
   const m = snapshot.metrics;
+  const primarySelectedId =
+    selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : null;
   const canvasCenterOffsetPx = Math.round(((mode === "learn" ? 372 : 344) - 314) / 2);
 
   return (
@@ -462,13 +542,15 @@ export default function App() {
       <FieldCanvas
         snapshot={snapshot}
         params={params}
-        selectedId={selectedId}
+        selectedIds={selectedIds}
         showForces={rightDock.forces}
         showErrors={rightDock.errors}
         projection={projection}
         hasRightPanel={true}
         hasWideLeftPanel={mode === "learn"}
         onSelect={handleSelectAgent}
+        onSelectMany={handleSelectMany}
+        onOpenContextMenu={setContextMenu}
         onMoveBeacon={handleMoveBeacon}
         onDragBeaconState={handleDragBeaconState}
         onDragBelief={handleDragBelief}
@@ -570,6 +652,25 @@ export default function App() {
               <strong className="orange">{m.apostateCount}</strong>
             </div>
           )}
+          {selectedIds.length > 1 && (
+            <button
+              type="button"
+              className="sr-hud-pill sr-hud-sel-pill"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setContextMenu({
+                  kind: "agents",
+                  x: rect.left,
+                  y: rect.bottom + 8,
+                  agentIds: selectedIds,
+                });
+              }}
+              title="Click to adjust properties for all selected minds (or right-click any selected mind)"
+            >
+              <span>Selected</span>
+              <strong className="cyan">{selectedIds.length} ▾</strong>
+            </button>
+          )}
           {snapshot.influences.length > 0 && (
             <div
               className="sr-hud-pill"
@@ -616,7 +717,7 @@ export default function App() {
           params={params}
           snapshot={snapshot}
           W={eng.W}
-          selectedId={selectedId}
+          selectedId={primarySelectedId}
           projection={projection}
           activeMorphLabel={activeMorphLabel}
           onSelectAgent={handleSelectAgent}
@@ -648,17 +749,36 @@ export default function App() {
         snapshot={snapshot}
         params={params}
         W={eng.W}
-        selectedId={selectedId}
+        selectedIds={selectedIds}
         projection={projection}
         openSections={rightDock}
         onToggleSection={handleToggleDockSection}
         onSelectAgent={handleSelectAgent}
+        onSelectIds={(ids) => handleSelectMany(ids, false)}
         onDragBelief={handleDragBelief}
         onDragInfluenceBelief={handleDragInfluenceBelief}
         onRemoveInfluence={handleRemoveInfluence}
-        onSetAgentCertaintyTrust={handleSetAgentCertaintyTrust}
+        onSetAgentsOverrides={handleSetAgentsOverrides}
+        onApplyAgentAction={handleApplyAgentAction}
+        onOpenContextMenu={setContextMenu}
         onExpandToMain={setProjection}
         registerPipDraw={registerPipDraw}
+      />
+
+      {/* Right-Click Floating Context Menu (Single Mind, Multi-Selection, External Influence & World) */}
+      <NodeContextMenu
+        menu={contextMenu}
+        snapshot={snapshot}
+        params={params}
+        selectedIds={selectedIds}
+        onClose={() => setContextMenu(null)}
+        onSetOverrides={handleSetAgentsOverrides}
+        onAgentAction={handleApplyAgentAction}
+        onSelectIds={(ids) => handleSelectMany(ids, false)}
+        onAddInfluenceAt={handleAddInfluence}
+        onFlipInfluence={handleFlipInfluence}
+        onRemoveInfluence={handleRemoveInfluence}
+        onResetAllOverrides={handleResetAllOverrides}
       />
 
       {/* Unified Color & State Key */}

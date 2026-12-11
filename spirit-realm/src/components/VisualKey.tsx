@@ -92,7 +92,16 @@ export function VisualKey({ open, onClose }: Props) {
           <span>
             <strong>White-bordered Diamond (◆)</strong> = User-placed <strong>External Influence</strong>{" "}
             (click <em>+ Influence</em> or <strong>Shift-click</strong> canvas; drag in Space or Belief
-            Space; right-click to remove). Rigid collectives steer away via exact −∇ₓ<em>F</em>!
+            Space; right-click for menu). Rigid collectives steer away via exact −∇ₓ<em>F</em>!
+          </span>
+        </li>
+        <li>
+          <span className="dot cyan" />
+          <span>
+            <strong>Multi-Select &amp; Right-Click Menu</strong> = <strong>Shift/Cmd-click</strong>{" "}
+            minds or <strong>Shift+drag</strong> a box to multi-select; <strong>right-click</strong>{" "}
+            any mind or selection to tune per-node <em>αᵢ</em>, <em>Π_bms,ᵢ</em>, mask <em>λᵢ</em>,
+            or inject certainty/doubt/belief flips (dashed cyan ring = custom node priors).
           </span>
         </li>
         <li>

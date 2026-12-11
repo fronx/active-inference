@@ -5,7 +5,12 @@ import {
   type FieldParams,
   type FieldSnapshot,
 } from "../engine/fieldEngine";
-import { ActiveInferenceLoop, type LoopChapterFocus } from "./ActiveInferenceLoop";
+import {
+  ActiveInferenceLoop,
+  LoopSlotInspector,
+  type LoopChapterFocus,
+  type LoopSlotId,
+} from "./ActiveInferenceLoop";
 import type { ViewProjection } from "./FieldCanvas";
 import { GlideProgressBar, type GlideViewState } from "./GlideProgressBar";
 import { LabSidebar } from "./LabSidebar";
@@ -338,6 +343,7 @@ export function LearnPanel({
 }: Props) {
   const safeStepIdx = clamp(stepIdx, 0, CHAPTERS.length - 1);
   const [activeRole, setActiveRole] = useState<AifRole | null>(null);
+  const [selectedSlot, setSelectedSlot] = useState<LoopSlotId | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [showLoop, setShowLoop] = useState(true);
   const [showMath, setShowMath] = useState(false);
@@ -371,6 +377,7 @@ export function LearnPanel({
     (nextIdx: number) => {
       const clamped = Math.max(0, Math.min(CHAPTERS.length - 1, nextIdx));
       setActiveRole(null);
+      setSelectedSlot(null);
       // On Ch. 01 (Architecture), show the Loop open right under the ON/OFF lever;
       // on Ch. 02–06 keep Layer 1 sliders & diagrams clean at the top and Layer 2/3 opt-in!
       setShowLoop(clamped === 1);
@@ -1057,7 +1064,7 @@ export function LearnPanel({
               />
 
               {/* ============================================================
-                  LAYER 2 (MIDDLE — EXPANDABLE): UNDER THE HOOD · THE LOOP
+                  LAYER 2 (MIDDLE — EXPANDABLE): COMPOSABLE LOOP & TYPE HOLES
                  ============================================================ */}
               <section className={`sr-depth-card${showLoop ? " open" : ""}`}>
                 <button
@@ -1067,8 +1074,10 @@ export function LearnPanel({
                   aria-expanded={showLoop}
                 >
                   <span className="sr-depth-step">Under the Hood</span>
-                  <span className="sr-depth-title">Active Inference Loop</span>
-                  <span className="sr-depth-meta">{chapter.loopCaption}</span>
+                  <span className="sr-depth-title">Composable Loop</span>
+                  <span className="sr-depth-meta">
+                    {showLoop ? "Click any slot to inspect" : chapter.loopCaption}
+                  </span>
                   <span className="sr-depth-caret">{showLoop ? "▾" : "▸"}</span>
                 </button>
                 {showLoop && (
@@ -1078,9 +1087,26 @@ export function LearnPanel({
                       agent={focalAgent}
                       params={params}
                       activeRole={activeRole}
+                      selectedSlot={selectedSlot}
                       onHoverRole={setActiveRole}
-                      onSelectRole={(r) => setActiveRole((cur) => (cur === r ? null : r))}
+                      onSelectSlot={(slot) =>
+                        setSelectedSlot((cur) => (cur === slot ? null : slot))
+                      }
+                      compactHeader
                     />
+                    {selectedSlot && (
+                      <LoopSlotInspector
+                        key={selectedSlot}
+                        slot={selectedSlot}
+                        agent={focalAgent}
+                        snapshot={snapshot}
+                        params={params}
+                        onChangeParams={(patch) => onChangeParams(patch, false)}
+                        onTriggerEvent={onTriggerEvent}
+                        onClose={() => setSelectedSlot(null)}
+                        onOpenFullSheet={() => setSheetOpen(true)}
+                      />
+                    )}
                   </div>
                 )}
               </section>

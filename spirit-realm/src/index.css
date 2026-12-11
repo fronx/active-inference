@@ -3695,8 +3695,12 @@ body,
 }
 
 .sr-math-scroll {
-  gap: 11px;
-  padding-right: 2px;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.sr-math-scroll > * {
+  flex-shrink: 0;
 }
 
 .sr-learn-panel.math-wide .sr-essay-head h3 {
@@ -3715,6 +3719,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 /* Layer 2 & 3: Progressive Depth Accordions ("Under the Hood" & "Go Deeper: The Math") */
@@ -3723,6 +3728,7 @@ body,
   background: rgba(8, 13, 25, 0.84);
   border: 1px solid rgba(103, 232, 249, 0.22);
   overflow: hidden;
+  flex-shrink: 0;
   transition: border-color 140ms ease;
 }
 
@@ -3848,6 +3854,189 @@ body,
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.sr-aif-loop-card.frameless {
+  padding: 2px 4px 4px;
+  border: none;
+  background: transparent;
+}
+
+/* Level 1 & 2 Click-to-Drill-In Type-Hole Slot Inspector */
+.sr-slot-detail {
+  margin-top: 8px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: rgba(11, 18, 34, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.sr-slot-detail-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.sr-slot-detail-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sr-slot-sig {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.sr-slot-detail-titles strong {
+  font-size: 13.5px;
+  color: #f8fafc;
+}
+
+.sr-slot-close {
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.84);
+  color: #cbd5e1;
+  font-size: 10.8px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sr-slot-close:hover {
+  border-color: rgba(248, 250, 252, 0.45);
+  color: #ffffff;
+}
+
+.sr-slot-contract {
+  font-size: 12px;
+  line-height: 1.48;
+  color: #cbd5e1;
+  margin: 0;
+}
+
+.sr-slot-plug-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sr-slot-sublabel {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #94a3b8;
+}
+
+.sr-slot-plug-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sr-slot-plug-btn {
+  flex: 1 1 auto;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.82);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5.5px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.sr-slot-plug-btn:hover {
+  border-color: rgba(103, 232, 249, 0.55);
+  color: #ffffff;
+}
+
+.sr-slot-plug-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(103, 232, 249, 0.65);
+  color: #f0f9ff;
+}
+
+.sr-slot-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.sr-slot-stat {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(6, 10, 20, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sr-slot-stat span {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.sr-slot-stat strong {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 12px;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-slot-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.sr-slot-math-toggle {
+  border: none;
+  background: transparent;
+  color: #7dd3fc;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.sr-slot-math-toggle:hover {
+  color: #e0f2fe;
+}
+
+.sr-slot-sheet-link {
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: rgba(14, 116, 144, 0.18);
+  color: #bae6fd;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.sr-slot-sheet-link:hover {
+  background: rgba(56, 189, 248, 0.30);
+  color: #ffffff;
+}
+
+.sr-slot-formula-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(5, 9, 18, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.22);
 }
 
 .sr-aif-loop-card.large {

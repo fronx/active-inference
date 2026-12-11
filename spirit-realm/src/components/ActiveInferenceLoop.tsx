@@ -1,5 +1,13 @@
+import { useState } from "react";
+import {
+  clamp,
+  type FieldAgent,
+  type FieldEventKind,
+  type FieldParams,
+  type FieldSnapshot,
+} from "../engine/fieldEngine";
 import { AIF_ROLES, type AifRole } from "./mathRoles";
-import type { FieldAgent, FieldParams } from "../engine/fieldEngine";
+import { MFrac, MNorm, MOp, MVar } from "./MathTypeset";
 
 export type LoopChapterFocus =
   | "loop"
@@ -9,458 +17,705 @@ export type LoopChapterFocus =
   | "precision"
   | "planning";
 
-interface Props {
+export type LoopSlotId = "world" | "sense" | "internal" | "active" | "energy";
+
+interface LoopProps {
   focus: LoopChapterFocus;
   agent: FieldAgent;
   params: FieldParams;
   activeRole: AifRole | null;
+  selectedSlot?: LoopSlotId | null;
   onHoverRole: (role: AifRole | null) => void;
-  onSelectRole?: (role: AifRole) => void;
+  onSelectSlot?: (slot: LoopSlotId) => void;
+  compactHeader?: boolean;
   large?: boolean;
 }
 
+/** Short live label showing what is currently plugged into each type hole */
+function currentPlugLabels(params: FieldParams): Record<LoopSlotId, string> {
+  const belief =
+    params.binaryPrior > 0.55
+      ? "±e₁ Binary"
+      : params.binaryPrior > 0.18
+        ? "ℝ² → ±e₁"
+        : "ℝ² Plural";
+
+  const gate =
+    params.certaintyFeedback > 0.45
+      ? "BMS + Deferral"
+      : params.bmsSelectivity > 0.55
+        ? "Dissent Cliff"
+        : "Open Trust";
+
+  const actionParts: string[] = ["Move"];
+  if (params.conformityCost > 0.55) actionParts.push("Mask");
+  if (params.enablePlanning) actionParts.push("G(π)");
+  const action = actionParts.join(" + ");
+
+  const world =
+    params.beaconActive && params.beaconMode === "predator"
+      ? "2D + Predator"
+      : params.beaconActive && params.beaconMode === "reality"
+        ? "2D + Reality"
+        : "2D Arena · k=8";
+
+  const energy = !params.enableAif
+    ? "OFF (Drift)"
+    : params.enablePlanning
+      ? "min F & G(π)"
+      : "min Fᵢ";
+
+  return { world, sense: gate, internal: belief, active: action, energy };
+}
+
 /**
- * Persistent 3Blue1Brown-style Active Inference Action–Perception / Markov Blanket Loop.
+ * Minimal, Hierarchical Active Inference Loop — Composable Engineering Overview.
  *
- * Spacious 480x294 layout with crisp 12–15.5px labels and zero line-over-text collisions:
- *   External World (η) -> [Gate W_ij] -> Sensory States (o) -> Hidden Model (μ) -> Active States (a) -> World (η)
- * with Variational Free Energy F (or Expected Free Energy G(π)) at the center driving BOTH halves.
+ * Level 0 (Always Clean & Compact — 460×194):
+ *   Shows ONLY the 4 pluggable Type-Hole slots around the invariant `min F` runtime:
+ *     World <InteractionSpace> → Sensation <BlanketGate> → Model <BeliefSpace> → Action <ActionChannels> → World
+ *   Each box displays just its Role + what is currently plugged in.
+ *   Zero formula noise, zero arrow captions, zero metric clutter — click any box to drill in!
  */
 export function ActiveInferenceLoop({
   focus,
   agent,
   params,
   activeRole,
+  selectedSlot = null,
   onHoverRole,
-  onSelectRole,
+  onSelectSlot,
+  compactHeader = false,
   large = false,
-}: Props) {
-  const roleAlpha = (role: AifRole): number => {
-    if (activeRole) return activeRole === role ? 1 : 0.34;
-    if (focus === "loop") return 1;
-    if (focus === "perception") {
-      return role === "sense" || role === "internal" || role === "energy" || role === "world" ? 1 : 0.36;
-    }
-    if (focus === "action") {
-      return role === "internal" || role === "active" || role === "world" || role === "energy" ? 1 : 0.36;
-    }
-    if (focus === "blanket") {
-      return role === "sense" || role === "precision" || role === "internal" ? 1 : 0.36;
-    }
-    if (focus === "precision") {
-      return role === "internal" || role === "precision" || role === "sense" ? 1 : 0.36;
-    }
-    return role === "active" || role === "energy" || role === "internal" || role === "world" ? 1 : 0.44;
+}: LoopProps) {
+  const plugs = currentPlugLabels(params);
+
+  const slotToRole = (slot: LoopSlotId): AifRole => {
+    if (slot === "sense" && (focus === "blanket" || focus === "precision")) return "precision";
+    return slot;
   };
 
-  const arrowLit = (kind: "sense" | "perceive" | "act" | "world" | "gate"): boolean => {
+  const slotAlpha = (slot: LoopSlotId): number => {
+    if (selectedSlot) return selectedSlot === slot ? 1 : 0.44;
     if (activeRole) {
-      if (kind === "sense") return activeRole === "world" || activeRole === "sense" || activeRole === "precision";
-      if (kind === "perceive") return activeRole === "sense" || activeRole === "internal" || activeRole === "energy";
-      if (kind === "act") return activeRole === "internal" || activeRole === "active" || activeRole === "energy";
-      if (kind === "world") return activeRole === "active" || activeRole === "world";
-      if (kind === "gate") return activeRole === "precision" || activeRole === "internal";
+      if (activeRole === "precision" && (slot === "sense" || slot === "internal")) return 1;
+      return activeRole === slot ? 1 : 0.42;
     }
-    if (focus === "loop") return true;
-    if (focus === "perception") return kind === "sense" || kind === "perceive";
-    if (focus === "action") return kind === "act" || kind === "world";
-    if (focus === "blanket") return kind === "sense" || kind === "gate";
-    if (focus === "precision") return kind === "gate" || kind === "perceive";
-    return kind === "act" || kind === "world" || kind === "perceive";
+    if (focus === "loop") return 1;
+    if (focus === "perception") return slot === "sense" || slot === "internal" || slot === "energy" ? 1 : 0.46;
+    if (focus === "action") return slot === "internal" || slot === "active" || slot === "world" || slot === "energy" ? 1 : 0.46;
+    if (focus === "blanket") return slot === "sense" || slot === "internal" ? 1 : 0.46;
+    if (focus === "precision") return slot === "internal" || slot === "sense" ? 1 : 0.46;
+    return slot === "active" || slot === "energy" || slot === "world" ? 1 : 0.48;
   };
+
+  const isHighlighted = (slot: LoopSlotId): boolean => {
+    if (selectedSlot) return selectedSlot === slot;
+    if (activeRole) {
+      if (activeRole === "precision" && slot === "sense") return true;
+      return activeRole === slot;
+    }
+    if (focus === "perception") return slot === "sense" || slot === "internal";
+    if (focus === "action") return slot === "active" || slot === "world";
+    if (focus === "blanket" || focus === "precision") return slot === "sense" || slot === "internal";
+    if (focus === "planning") return slot === "energy" || slot === "active";
+    return false;
+  };
+
+  const arrowOpacity = (kind: "in" | "perceive" | "act" | "out"): number => {
+    if (selectedSlot) {
+      if (kind === "in") return selectedSlot === "world" || selectedSlot === "sense" ? 0.92 : 0.25;
+      if (kind === "perceive") return selectedSlot === "sense" || selectedSlot === "internal" ? 0.95 : 0.25;
+      if (kind === "act") return selectedSlot === "internal" || selectedSlot === "active" ? 0.95 : 0.25;
+      return selectedSlot === "active" || selectedSlot === "world" ? 0.92 : 0.25;
+    }
+    if (focus === "loop") return 0.85;
+    if (focus === "perception") return kind === "in" || kind === "perceive" ? 0.95 : 0.24;
+    if (focus === "action") return kind === "act" || kind === "out" ? 0.95 : 0.24;
+    if (focus === "blanket" || focus === "precision") return kind === "in" || kind === "perceive" ? 0.92 : 0.24;
+    return kind === "act" || kind === "out" ? 0.92 : 0.28;
+  };
+
+  const bindSlot = (slot: LoopSlotId) => ({
+    style: { opacity: slotAlpha(slot), cursor: "pointer", transition: "opacity 150ms ease" },
+    onMouseEnter: () => onHoverRole(slotToRole(slot)),
+    onMouseLeave: () => onHoverRole(null),
+    onClick: () => onSelectSlot?.(slot),
+  });
+
+  const mSuf = large ? "-lg" : "";
+  const senseColor =
+    focus === "blanket" || focus === "precision" || params.bmsSelectivity > 0.55 || params.certaintyFeedback > 0.45
+      ? AIF_ROLES.precision.color
+      : AIF_ROLES.sense.color;
+
+  return (
+    <div className={`sr-aif-loop-card${large ? " large" : ""}${compactHeader ? " frameless" : ""}`}>
+      {!compactHeader && (
+        <div className="sr-aif-loop-head">
+          <span className="sr-aif-loop-title">
+            Composable Loop · Agent #{agent.id}
+          </span>
+          <span className="sr-aif-loop-hint">
+            {selectedSlot ? "Click slot again to close" : "Click any slot to inspect its interface"}
+          </span>
+        </div>
+      )}
+
+      <svg
+        viewBox="0 0 460 196"
+        className="sr-aif-loop-svg"
+        role="img"
+        aria-label="Minimal composable Active Inference loop: World, Sensation, Model, and Action around Free Energy"
+      >
+        <defs>
+          <marker id={`m-in${mSuf}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={senseColor} />
+          </marker>
+          <marker id={`m-perc${mSuf}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={AIF_ROLES.internal.color} />
+          </marker>
+          <marker id={`m-act${mSuf}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={AIF_ROLES.active.color} />
+          </marker>
+          <marker id={`m-out${mSuf}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={AIF_ROLES.world.color} />
+          </marker>
+        </defs>
+
+        {/* Quiet dashed Markov Blanket boundary separating World (top) from Agent (bottom 3 nodes) */}
+        <rect
+          x="8"
+          y="64"
+          width="444"
+          height="126"
+          rx="18"
+          fill="rgba(15, 23, 42, 0.38)"
+          stroke={selectedSlot === "sense" ? "rgba(251, 191, 36, 0.55)" : "rgba(148, 163, 184, 0.22)"}
+          strokeWidth={selectedSlot === "sense" ? 1.5 : 1.1}
+          strokeDasharray="5 5"
+        />
+
+        {/* === 4 CLEAN FLOW ARROWS (ZERO FLOATING TEXT OVERFLOW) === */}
+        {/* World -> Sensation */}
+        <path
+          d="M 152 30 Q 74 30 74 73"
+          fill="none"
+          stroke={senseColor}
+          strokeWidth="2.1"
+          strokeOpacity={arrowOpacity("in")}
+          markerEnd={`url(#m-in${mSuf})`}
+        />
+        {/* Sensation -> Model */}
+        <path
+          d="M 74 128 Q 74 162 146 162"
+          fill="none"
+          stroke={AIF_ROLES.internal.color}
+          strokeWidth="2.1"
+          strokeOpacity={arrowOpacity("perceive")}
+          markerEnd={`url(#m-perc${mSuf})`}
+        />
+        {/* Model -> Action */}
+        <path
+          d="M 310 162 Q 386 162 386 131"
+          fill="none"
+          stroke={AIF_ROLES.active.color}
+          strokeWidth="2.1"
+          strokeOpacity={arrowOpacity("act")}
+          markerEnd={`url(#m-act${mSuf})`}
+        />
+        {/* Action -> World */}
+        <path
+          d="M 386 76 Q 386 30 311 30"
+          fill="none"
+          stroke={AIF_ROLES.world.color}
+          strokeWidth="2.1"
+          strokeOpacity={arrowOpacity("out")}
+          markerEnd={`url(#m-out${mSuf})`}
+        />
+
+        {/* === SLOT 1: WORLD <InteractionSpace> === */}
+        <g {...bindSlot("world")}>
+          <rect
+            x="152"
+            y="8"
+            width="156"
+            height="44"
+            rx="11"
+            fill={isHighlighted("world") ? "rgba(251, 146, 60, 0.18)" : "rgba(15, 23, 42, 0.92)"}
+            stroke={AIF_ROLES.world.color}
+            strokeWidth={selectedSlot === "world" ? 2.4 : isHighlighted("world") ? 1.8 : 1.2}
+          />
+          <text x="230" y="27" textAnchor="middle" fontSize="13.5" fontWeight="700" fill={AIF_ROLES.world.color}>
+            World (η)
+          </text>
+          <text x="230" y="43" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#fed7aa">
+            {plugs.world}
+          </text>
+        </g>
+
+        {/* === SLOT 2: SENSATION / GATE <BlanketGate> === */}
+        <g {...bindSlot("sense")}>
+          <rect
+            x="16"
+            y="76"
+            width="124"
+            height="52"
+            rx="11"
+            fill={isHighlighted("sense") ? "rgba(103, 232, 249, 0.16)" : "rgba(15, 23, 42, 0.92)"}
+            stroke={senseColor}
+            strokeWidth={selectedSlot === "sense" ? 2.4 : isHighlighted("sense") ? 1.8 : 1.2}
+          />
+          <text x="78" y="98" textAnchor="middle" fontSize="13.5" fontWeight="700" fill={senseColor}>
+            Sensation (o)
+          </text>
+          <text x="78" y="116" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#e2e8f0">
+            {plugs.sense}
+          </text>
+        </g>
+
+        {/* === SLOT 3: MODEL <BeliefSpace> === */}
+        <g {...bindSlot("internal")}>
+          <rect
+            x="150"
+            y="138"
+            width="160"
+            height="46"
+            rx="11"
+            fill={isHighlighted("internal") ? "rgba(56, 189, 248, 0.18)" : "rgba(15, 23, 42, 0.94)"}
+            stroke={AIF_ROLES.internal.color}
+            strokeWidth={selectedSlot === "internal" ? 2.4 : isHighlighted("internal") ? 1.8 : 1.2}
+          />
+          <text x="230" y="158" textAnchor="middle" fontSize="13.5" fontWeight="700" fill={AIF_ROLES.internal.color}>
+            Model (μ)
+          </text>
+          <text x="230" y="175" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#bae6fd">
+            {plugs.internal}
+          </text>
+        </g>
+
+        {/* === SLOT 4: ACTION <ActionChannels> === */}
+        <g {...bindSlot("active")}>
+          <rect
+            x="320"
+            y="76"
+            width="124"
+            height="52"
+            rx="11"
+            fill={isHighlighted("active") ? "rgba(192, 132, 252, 0.18)" : "rgba(15, 23, 42, 0.92)"}
+            stroke={AIF_ROLES.active.color}
+            strokeWidth={selectedSlot === "active" ? 2.4 : isHighlighted("active") ? 1.8 : 1.2}
+          />
+          <text x="382" y="98" textAnchor="middle" fontSize="13.5" fontWeight="700" fill={AIF_ROLES.active.color}>
+            Action (a)
+          </text>
+          <text x="382" y="116" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#e9d5ff">
+            {plugs.active}
+          </text>
+        </g>
+
+        {/* === CENTER ENGINE: GENERIC RUNTIME (min F) === */}
+        <g {...bindSlot("energy")}>
+          <ellipse
+            cx="230"
+            cy="101"
+            rx="58"
+            ry="23"
+            fill={isHighlighted("energy") ? "rgba(248, 250, 252, 0.14)" : "rgba(7, 12, 24, 0.96)"}
+            stroke={
+              !params.enableAif
+                ? "#f87171"
+                : params.enablePlanning
+                  ? "#6ee7b7"
+                  : selectedSlot === "energy"
+                    ? "#ffffff"
+                    : "rgba(226, 232, 240, 0.52)"
+            }
+            strokeWidth={selectedSlot === "energy" ? 2.2 : 1.3}
+          />
+          <text
+            x="230"
+            y="98"
+            textAnchor="middle"
+            fontSize="13.5"
+            fontWeight="700"
+            fontFamily="Georgia, 'Times New Roman', serif"
+            fontStyle="italic"
+            fill={!params.enableAif ? "#fca5a5" : "#f8fafc"}
+          >
+            {plugs.energy}
+          </text>
+          <text x="230" y="114" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#94a3b8">
+            F = {agent.freeEnergy.toFixed(2)}
+          </text>
+        </g>
+      </svg>
+    </div>
+  );
+}
+
+/**
+ * Level 1 & 2 Drill-In Card revealed ONLY when the user clicks a slot on the minimal loop.
+ * Treats Active Inference as a composable engineering system with explicit Type Holes:
+ *   - Type-Hole Interface Contract
+ *   - Live Plug-In Switcher (swap implementations directly on the running collective!)
+ *   - Live Agent Telemetry strictly for this slot
+ *   - Opt-In "Show Math ▸" strictly for this slot (no formula wall!)
+ */
+export function LoopSlotInspector({
+  slot,
+  agent,
+  snapshot,
+  params,
+  onChangeParams,
+  onTriggerEvent,
+  onClose,
+  onOpenFullSheet,
+}: {
+  slot: LoopSlotId;
+  agent: FieldAgent;
+  snapshot: FieldSnapshot;
+  params: FieldParams;
+  onChangeParams: (patch: Partial<FieldParams>) => void;
+  onTriggerEvent: (kind: FieldEventKind) => void;
+  onClose: () => void;
+  onOpenFullSheet: () => void;
+}) {
+  const [showSlotMath, setShowSlotMath] = useState(false);
 
   const bMag = Math.hypot(agent.bx, agent.by).toFixed(2);
   const sig2 = agent.sigma2.toFixed(2);
   const maskPct = Math.round(agent.maskGap * 100);
-  const fVal = agent.freeEnergy.toFixed(2);
-  const trustAvg = agent.outTrust.toFixed(2);
   const expPct = Math.round(agent.exposure * 100);
-  const winPlan = params.enablePlanning ? agent.plan?.winningSocial : null;
+  const speed = Math.hypot(agent.vx, agent.vy).toFixed(2);
+  const sel = clamp(params.bmsSelectivity, 0, 1);
+  const piBms = (0.45 + 48.0 * sel * sel * sel * sel).toFixed(1);
 
-  const isLit = (r: AifRole) =>
-    activeRole === r ||
-    (activeRole === null &&
-      ((focus === "perception" && (r === "sense" || r === "internal")) ||
-        (focus === "action" && (r === "active" || r === "world")) ||
-        (focus === "blanket" && (r === "precision" || r === "sense")) ||
-        (focus === "precision" && (r === "precision" || r === "internal")) ||
-        (focus === "planning" && (r === "energy" || r === "active"))));
-
-  const nodeProps = (role: AifRole) => ({
-    style: { opacity: roleAlpha(role), cursor: "pointer", transition: "opacity 160ms ease" },
-    onMouseEnter: () => onHoverRole(role),
-    onMouseLeave: () => onHoverRole(null),
-    onClick: () => onSelectRole?.(role),
-  });
-
-  const markerSuffix = large ? "-lg" : "";
+  const meta = {
+    world: {
+      color: AIF_ROLES.world.color,
+      title: "World (η)",
+      typeHole: "interface InteractionSpace<X>",
+      contract:
+        "Supplies physical locality (k=8 neighbors), outside exposure gradient, and external fields (Reality, Predator, ◆ Influences). Swap this slot to move from a 2D arena to an org graph or tissue grid.",
+      stats: [
+        { k: "Local Degree", v: "k = 8" },
+        { k: "Exposure", v: `${expPct}%` },
+        { k: "World Dots", v: `${snapshot.worldCitizens.length}` },
+      ],
+    },
+    sense: {
+      color: AIF_ROLES.precision.color,
+      title: "Sensation & Blanket Gate (o, Wᵢⱼ)",
+      typeHole: "interface BlanketGate<O, W>",
+      contract:
+        "Filters which incoming signals (empirical Reality yᵢ and neighbors’ speech sⱼ) enter Free Energy Fᵢ. Swap the gate implementation to switch between open flocks, shunning cliffs, and self-made pyramids.",
+      stats: [
+        { k: "Mean Trust W̄", v: agent.outTrust.toFixed(2) },
+        { k: "Dissent Πbms", v: piBms },
+        { k: "Deferral α", v: `${Math.round(params.certaintyFeedback * 100)}%` },
+      ],
+    },
+    internal: {
+      color: AIF_ROLES.internal.color,
+      title: "Hidden Model (μ)",
+      typeHole: "interface BeliefSpace<B>",
+      contract:
+        "Defines the agent’s internal representation bᵢ, distance metric ‖b − y‖², and posterior uncertainty σᵢ². Any space with a metric plugs straight into the exact same Free Energy engine.",
+      stats: [
+        { k: "Conviction ‖b‖", v: bMag },
+        { k: "Variance σ²", v: sig2 },
+        { k: "2D Spread", v: `${Math.round(snapshot.metrics.dimensionality * 100)}%` },
+      ],
+    },
+    active: {
+      color: AIF_ROLES.active.color,
+      title: "Action Channels (a)",
+      typeHole: "interface ActionChannels<A>",
+      contract:
+        "Outgoing actuators that change the world to reduce Fᵢ. Adding public speech sᵢ alongside movement vᵢ unlocks spontaneous PIMO masks — and closes the loop because peers sense your sᵢ.",
+      stats: [
+        { k: "Mask Split", v: `${maskPct}%` },
+        { k: "Speed ‖v‖", v: speed },
+        { k: "Policy π", v: params.enablePlanning ? (agent.plan?.winningSocial ?? "active") : "myopic" },
+      ],
+    },
+    energy: {
+      color: AIF_ROLES.energy.color,
+      title: "Generic Engine (min F / G)",
+      typeHole: "runtime ActiveInference<X, O, B, A>",
+      contract:
+        "The invariant core. It knows nothing about cults, tribes, or flocks — it only descends precision-weighted surprise Fᵢ (or imagined future G(π)) across whichever slots you plug in.",
+      stats: [
+        { k: "Free Energy F", v: agent.freeEnergy.toFixed(2) },
+        { k: "Runtime", v: params.enableAif ? "ACTIVE" : "OFF" },
+        { k: "Horizon", v: params.enablePlanning ? "H = 5 steps" : "H = 1 reflex" },
+      ],
+    },
+  }[slot];
 
   return (
-    <div className={`sr-aif-loop-card${large ? " large" : ""}`}>
-      <div className="sr-aif-loop-head">
-        <span className="sr-aif-loop-title">
-          Active Inference Loop · Agent #{agent.id}
-        </span>
-        <span className="sr-aif-loop-hint">
-          {params.enableAif
-            ? focus === "loop"
-              ? "Hover any box to trace its math"
-              : focus === "perception"
-                ? "Spotlight: o → μ (Perception)"
-                : focus === "action"
-                  ? "Spotlight: μ → a → η (Action)"
-                  : focus === "blanket"
-                    ? "Spotlight: Blanket Gate Wᵢⱼ"
-                    : focus === "precision"
-                      ? "Spotlight: Precision σ² → Wᵢⱼ"
-                      : "Spotlight: Future Policy G(π)"
-            : "AIF OFF — Loop Disconnected"}
-        </span>
+    <div className="sr-slot-detail" style={{ borderColor: `${meta.color}55` }}>
+      <div className="sr-slot-detail-head">
+        <div className="sr-slot-detail-titles">
+          <span className="sr-slot-sig" style={{ color: meta.color }}>
+            {meta.typeHole}
+          </span>
+          <strong>{meta.title}</strong>
+        </div>
+        <button
+          type="button"
+          className="sr-slot-close"
+          onClick={onClose}
+          title="Back to minimal loop overview"
+        >
+          ← Overview
+        </button>
       </div>
 
-      <svg
-        viewBox="0 0 480 294"
-        className="sr-aif-loop-svg"
-        role="img"
-        aria-label="Active Inference Markov Blanket loop connecting External World, Sensory States, Hidden Model, and Active States via Free Energy"
-      >
-        <defs>
-          <marker id={`arr-sense${markerSuffix}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={AIF_ROLES.sense.color} />
-          </marker>
-          <marker id={`arr-internal${markerSuffix}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={AIF_ROLES.internal.color} />
-          </marker>
-          <marker id={`arr-active${markerSuffix}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={AIF_ROLES.active.color} />
-          </marker>
-          <marker id={`arr-world${markerSuffix}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={AIF_ROLES.world.color} />
-          </marker>
-          <marker id={`arr-prec${markerSuffix}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={AIF_ROLES.precision.color} />
-          </marker>
-        </defs>
+      <p className="sr-slot-contract">{meta.contract}</p>
 
-        {/* Soft dashed Markov Blanket boundary enclosing the Agent's Sensory (o), Hidden (μ), and Active (a) states */}
-        <rect
-          x="8"
-          y="82"
-          width="464"
-          height="204"
-          rx="20"
-          fill="rgba(15, 23, 42, 0.44)"
-          stroke={
-            focus === "blanket" || activeRole === "precision"
-              ? "rgba(251, 191, 36, 0.60)"
-              : "rgba(148, 163, 184, 0.24)"
-          }
-          strokeWidth={focus === "blanket" || activeRole === "precision" ? 1.6 : 1.15}
-          strokeDasharray="6 5"
-        />
-        <text
-          x="240"
-          y="102"
-          textAnchor="middle"
-          fontSize="11"
-          fontWeight="650"
-          letterSpacing="0.06em"
-          fill={
-            focus === "blanket" || activeRole === "precision"
-              ? "#fde68a"
-              : "rgba(148, 163, 184, 0.64)"
-          }
+      {/* Live Plug-In Switchers for this exact Type Hole */}
+      <div className="sr-slot-plug-block">
+        <span className="sr-slot-sublabel">Plug into this slot:</span>
+        {slot === "world" && (
+          <div className="sr-slot-plug-row">
+            <button
+              type="button"
+              className="sr-slot-plug-btn"
+              onClick={() => onTriggerEvent("edge_leak")}
+            >
+              + Counter-Reality
+            </button>
+            <button
+              type="button"
+              className="sr-slot-plug-btn"
+              onClick={() => onTriggerEvent("predator_raid")}
+            >
+              + Hunting Predator
+            </button>
+            <button
+              type="button"
+              className="sr-slot-plug-btn"
+              onClick={() => onTriggerEvent("wedge")}
+            >
+              + Divergence Shock
+            </button>
+          </div>
+        )}
+
+        {slot === "sense" && (
+          <div className="sr-slot-plug-row">
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.bmsSelectivity < 0.45 && params.certaintyFeedback < 0.35 ? " active" : ""}`}
+              onClick={() => onChangeParams({ bmsSelectivity: 0.18, certaintyFeedback: 0 })}
+            >
+              Open Web
+            </button>
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.bmsSelectivity >= 0.45 && params.certaintyFeedback < 0.35 ? " active" : ""}`}
+              onClick={() => onChangeParams({ bmsSelectivity: 0.86, certaintyFeedback: 0 })}
+            >
+              + Dissent Cliff
+            </button>
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.certaintyFeedback >= 0.35 ? " active" : ""}`}
+              onClick={() =>
+                onChangeParams({
+                  certaintyFeedback: 0.92,
+                  bmsSelectivity: 0.34,
+                  realityExposure: 0.78,
+                })
+              }
+            >
+              + Certainty Deferral
+            </button>
+          </div>
+        )}
+
+        {slot === "internal" && (
+          <div className="sr-slot-plug-row">
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.binaryPrior < 0.45 ? " active" : ""}`}
+              onClick={() => onChangeParams({ binaryPrior: 0 })}
+            >
+              ℝ² Open Plane (Plurality)
+            </button>
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.binaryPrior >= 0.45 ? " active" : ""}`}
+              onClick={() => onChangeParams({ binaryPrior: 1.0, bmsSelectivity: 0.86 })}
+            >
+              ±e₁ Binary Axis (Tribes)
+            </button>
+          </div>
+        )}
+
+        {slot === "active" && (
+          <div className="sr-slot-plug-row">
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.conformityCost < 0.5 ? " active" : ""}`}
+              onClick={() => onChangeParams({ conformityCost: 0.12 })}
+            >
+              Honest Speech
+            </button>
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.conformityCost >= 0.5 ? " active" : ""}`}
+              onClick={() => onChangeParams({ conformityCost: 0.92 })}
+            >
+              + PIMO Mask
+            </button>
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.enablePlanning ? " active" : ""}`}
+              onClick={() => onChangeParams({ enablePlanning: !params.enablePlanning })}
+            >
+              {params.enablePlanning ? "5-Step G(π): ON" : "+ 5-Step G(π)"}
+            </button>
+          </div>
+        )}
+
+        {slot === "energy" && (
+          <div className="sr-slot-plug-row">
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${!params.enableAif ? " active" : ""}`}
+              onClick={() => onChangeParams({ enableAif: false })}
+            >
+              OFF (Passive Drift)
+            </button>
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.enableAif && !params.enablePlanning ? " active" : ""}`}
+              onClick={() => onChangeParams({ enableAif: true, enablePlanning: false })}
+            >
+              Myopic min F
+            </button>
+            <button
+              type="button"
+              className={`sr-slot-plug-btn${params.enableAif && params.enablePlanning ? " active" : ""}`}
+              onClick={() => onChangeParams({ enableAif: true, enablePlanning: true })}
+            >
+              Planning min G(π)
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Slot-Scoped Live Readouts */}
+      <div className="sr-slot-stats">
+        {meta.stats.map((st) => (
+          <div key={st.k} className="sr-slot-stat">
+            <span>{st.k}</span>
+            <strong>{st.v}</strong>
+          </div>
+        ))}
+      </div>
+
+      {/* Level 2: Opt-In Math Strictly For This Slot */}
+      <div className="sr-slot-foot">
+        <button
+          type="button"
+          className="sr-slot-math-toggle"
+          onClick={() => setShowSlotMath((o) => !o)}
         >
-          MARKOV BLANKET (o, a)
-        </text>
-
-        {/* === FLOW ARROWS === */}
-        {/* 1. World -> Gate -> Sensory (top-left curve stays completely below y=22 label!) */}
-        <path
-          d="M 148 38 Q 78 38 78 68"
-          fill="none"
-          stroke={AIF_ROLES.sense.color}
-          strokeWidth={arrowLit("sense") ? 2.3 : 1.3}
-          strokeOpacity={arrowLit("sense") ? 0.94 : 0.24}
-        />
-        <path
-          d="M 78 96 L 78 117"
-          fill="none"
-          stroke={AIF_ROLES.sense.color}
-          strokeWidth={arrowLit("sense") ? 2.3 : 1.3}
-          strokeOpacity={arrowLit("sense") ? 0.96 : 0.24}
-          markerEnd={`url(#arr-sense${markerSuffix})`}
-        />
-        <text
-          x="18"
-          y="22"
-          fontSize="12"
-          fontWeight="600"
-          fill={AIF_ROLES.sense.color}
-          fillOpacity={arrowLit("sense") ? 0.95 : 0.36}
+          {showSlotMath ? "▾ Hide formula for this slot" : "▸ Show formula for this slot"}
+        </button>
+        <button
+          type="button"
+          className="sr-slot-sheet-link"
+          onClick={onOpenFullSheet}
         >
-          world yᵢ, peers sⱼ
-        </text>
+          ⤢ Full Sheet
+        </button>
+      </div>
 
-        {/* 2. Sensory -> Hidden Model (PERCEPTION) */}
-        <path
-          d="M 78 192 Q 78 242 138 242"
-          fill="none"
-          stroke={AIF_ROLES.internal.color}
-          strokeWidth={arrowLit("perceive") ? 2.4 : 1.3}
-          strokeOpacity={arrowLit("perceive") ? 0.96 : 0.24}
-          markerEnd={`url(#arr-internal${markerSuffix})`}
-        />
-        <text
-          x="18"
-          y="258"
-          fontSize="12.5"
-          fontWeight="700"
-          fill={AIF_ROLES.internal.color}
-          fillOpacity={arrowLit("perceive") ? 0.98 : 0.38}
-        >
-          Perception
-        </text>
-        <text
-          x="18"
-          y="275"
-          fontSize="12.5"
-          fontFamily="Georgia, 'Times New Roman', serif"
-          fontStyle="italic"
-          fill="#bae6fd"
-          fillOpacity={arrowLit("perceive") ? 0.94 : 0.34}
-        >
-          −∂F / ∂b
-        </text>
-
-        {/* 3. Hidden Model -> Action (ACTION) */}
-        <path
-          d="M 338 242 Q 402 242 402 195"
-          fill="none"
-          stroke={AIF_ROLES.active.color}
-          strokeWidth={arrowLit("act") ? 2.4 : 1.3}
-          strokeOpacity={arrowLit("act") ? 0.96 : 0.24}
-          markerEnd={`url(#arr-active${markerSuffix})`}
-        />
-        <text
-          x="462"
-          y="258"
-          textAnchor="end"
-          fontSize="12.5"
-          fontWeight="700"
-          fill={AIF_ROLES.active.color}
-          fillOpacity={arrowLit("act") ? 0.98 : 0.38}
-        >
-          Action
-        </text>
-        <text
-          x="462"
-          y="275"
-          textAnchor="end"
-          fontSize="12.5"
-          fontFamily="Georgia, 'Times New Roman', serif"
-          fontStyle="italic"
-          fill="#e9d5ff"
-          fillOpacity={arrowLit("act") ? 0.94 : 0.34}
-        >
-          −∂F/∂s, −∇ₓF
-        </text>
-
-        {/* 4. Action -> World (CLOSES THE LOOP!) */}
-        <path
-          d="M 402 120 Q 402 38 335 38"
-          fill="none"
-          stroke={AIF_ROLES.world.color}
-          strokeWidth={arrowLit("world") ? 2.3 : 1.3}
-          strokeOpacity={arrowLit("world") ? 0.95 : 0.24}
-          markerEnd={`url(#arr-world${markerSuffix})`}
-        />
-        <text
-          x="462"
-          y="22"
-          textAnchor="end"
-          fontSize="12"
-          fontWeight="600"
-          fill={AIF_ROLES.world.color}
-          fillOpacity={arrowLit("world") ? 0.95 : 0.36}
-        >
-          peers sense sᵢ
-        </text>
-
-        {/* 5. Precision Feedback (Hidden σ² -> Blanket Gate W_ij, with clean opaque badge behind σ²!) */}
-        <path
-          d="M 164 210 Q 158 142 133 88"
-          fill="none"
-          stroke={AIF_ROLES.precision.color}
-          strokeWidth={arrowLit("gate") ? 2.0 : 1.1}
-          strokeDasharray="4 3.5"
-          strokeOpacity={arrowLit("gate") ? 0.95 : 0.28}
-          markerEnd={`url(#arr-prec${markerSuffix})`}
-        />
-        <g style={{ opacity: arrowLit("gate") ? 1 : 0.38 }}>
-          <circle
-            cx="157"
-            cy="148"
-            r="12"
-            fill="#070c18"
-            stroke={AIF_ROLES.precision.color}
-            strokeWidth="1.2"
-          />
-          <text
-            x="157"
-            y="152.5"
-            textAnchor="middle"
-            fontSize="12"
-            fontWeight="700"
-            fontFamily="Georgia, 'Times New Roman', serif"
-            fontStyle="italic"
-            fill={AIF_ROLES.precision.color}
-          >
-            σ²
-          </text>
-        </g>
-
-        {/* === NODE 1: EXTERNAL WORLD (η) === */}
-        <g {...nodeProps("world")}>
-          <rect
-            x="148"
-            y="10"
-            width="184"
-            height="52"
-            rx="12"
-            fill={isLit("world") ? "rgba(251, 146, 60, 0.16)" : "rgba(15, 23, 42, 0.92)"}
-            stroke={AIF_ROLES.world.color}
-            strokeWidth={isLit("world") ? 2.0 : 1.25}
-          />
-          <text x="240" y="32" textAnchor="middle" fontSize="14" fontWeight="700" fill={AIF_ROLES.world.color}>
-            External World (η)
-          </text>
-          <text x="240" y="50" textAnchor="middle" fontSize="12" fill="#cbd5e1">
-            Reality · Peers · Arena
-          </text>
-        </g>
-
-        {/* === BLANKET GATE PILL ON THE BORDER (W_ij) === */}
-        <g {...nodeProps("precision")}>
-          <rect
-            x="26"
-            y="68"
-            width="104"
-            height="28"
-            rx="14"
-            fill={isLit("precision") ? "rgba(251, 191, 36, 0.24)" : "rgba(7, 12, 24, 0.96)"}
-            stroke={AIF_ROLES.precision.color}
-            strokeWidth={isLit("precision") ? 1.9 : 1.25}
-          />
-          <text x="78" y="86.5" textAnchor="middle" fontSize="12.5" fontWeight="700" fill={AIF_ROLES.precision.color}>
-            Gate Wᵢⱼ · Π
-          </text>
-        </g>
-
-        {/* === NODE 2: SENSORY STATES (o) === */}
-        <g {...nodeProps("sense")}>
-          <rect
-            x="16"
-            y="120"
-            width="124"
-            height="72"
-            rx="12"
-            fill={isLit("sense") ? "rgba(103, 232, 249, 0.16)" : "rgba(15, 23, 42, 0.92)"}
-            stroke={AIF_ROLES.sense.color}
-            strokeWidth={isLit("sense") ? 2.0 : 1.25}
-          />
-          <text x="78" y="142" textAnchor="middle" fontSize="14" fontWeight="700" fill={AIF_ROLES.sense.color}>
-            Sensation (o)
-          </text>
-          <text x="78" y="161" textAnchor="middle" fontSize="12" fill="#cbd5e1">
-            World yᵢ · Peers sⱼ
-          </text>
-          <text x="78" y="179" textAnchor="middle" fontSize="11.5" fontFamily="ui-monospace, monospace" fill="#a5f3fc">
-            Exp {expPct}% · W̄ {trustAvg}
-          </text>
-        </g>
-
-        {/* === NODE 3: HIDDEN MODEL (μ) === */}
-        <g {...nodeProps("internal")}>
-          <rect
-            x="142"
-            y="210"
-            width="196"
-            height="68"
-            rx="12"
-            fill={isLit("internal") ? "rgba(56, 189, 248, 0.18)" : "rgba(15, 23, 42, 0.94)"}
-            stroke={AIF_ROLES.internal.color}
-            strokeWidth={isLit("internal") ? 2.0 : 1.25}
-          />
-          <text x="240" y="232" textAnchor="middle" fontSize="14" fontWeight="700" fill={AIF_ROLES.internal.color}>
-            Hidden Model (μ)
-          </text>
-          <text x="240" y="250" textAnchor="middle" fontSize="12" fill="#cbd5e1">
-            Belief bᵢ ∈ ℝ² · Variance σᵢ²
-          </text>
-          <text x="240" y="267" textAnchor="middle" fontSize="11.5" fontFamily="ui-monospace, monospace" fill="#bae6fd">
-            ‖b‖ {bMag} · σ² {sig2}
-          </text>
-        </g>
-
-        {/* === NODE 4: ACTIVE STATES (a) === */}
-        <g {...nodeProps("active")}>
-          <rect
-            x="340"
-            y="120"
-            width="124"
-            height="72"
-            rx="12"
-            fill={isLit("active") ? "rgba(192, 132, 252, 0.18)" : "rgba(15, 23, 42, 0.92)"}
-            stroke={AIF_ROLES.active.color}
-            strokeWidth={isLit("active") ? 2.0 : 1.25}
-          />
-          <text x="402" y="142" textAnchor="middle" fontSize="14" fontWeight="700" fill={AIF_ROLES.active.color}>
-            Action (a)
-          </text>
-          <text x="402" y="161" textAnchor="middle" fontSize="12" fill="#cbd5e1">
-            Mask sᵢ · Move vᵢ
-          </text>
-          <text x="402" y="179" textAnchor="middle" fontSize="11.5" fontFamily="ui-monospace, monospace" fill="#e9d5ff">
-            {winPlan ? `π: ${winPlan}` : `Mask ${maskPct}%`}
-          </text>
-        </g>
-
-        {/* === CENTER HUB: VARIATIONAL FREE ENERGY F / G(π) === */}
-        <g {...nodeProps("energy")}>
-          <ellipse
-            cx="240"
-            cy="156"
-            rx="62"
-            ry="30"
-            fill={isLit("energy") ? "rgba(248, 250, 252, 0.14)" : "rgba(8, 13, 24, 0.95)"}
-            stroke={params.enablePlanning ? "#6ee7b7" : "rgba(226, 232, 240, 0.60)"}
-            strokeWidth={isLit("energy") ? 2.0 : 1.3}
-          />
-          <text
-            x="240"
-            y="152"
-            textAnchor="middle"
-            fontSize="15"
-            fontWeight="700"
-            fontFamily="Georgia, 'Times New Roman', serif"
-            fontStyle="italic"
-            fill="#f8fafc"
-          >
-            {params.enablePlanning ? "min F & G(π)" : "min Fᵢ"}
-          </text>
-          <text
-            x="240"
-            y="171"
-            textAnchor="middle"
-            fontSize="12"
-            fontFamily="ui-monospace, monospace"
-            fill={params.enablePlanning ? "#6ee7b7" : "#cbd5e1"}
-          >
-            F = {fVal}
-          </text>
-        </g>
-      </svg>
+      {showSlotMath && (
+        <div className="sr-slot-formula-box">
+          {slot === "world" && (
+            <div className="sr-m-display">
+              <MVar v="Π" sub="w" roman />
+              <MOp>∝</MOp>
+              <MVar v="exposure" roman />(<MVar v="x" sub="i" vec />)
+              <MOp>·</MOp>
+              <MVar v="Reality" roman />
+            </div>
+          )}
+          {slot === "sense" && (
+            <div className="sr-m-display">
+              <MVar v="W" sub="ij" />
+              <MOp>=</MOp>
+              <MVar v="σ" roman />(
+              <MVar v="C" sub="0" />
+              <MOp>−</MOp>
+              <MFrac num="1" den="2" compact />
+              <MVar v="Π" sub="bms" roman />
+              <MNorm>
+                <MVar v="b" sub="i" vec />
+                <MOp>−</MOp>
+                <MVar v="s" sub="j" vec />
+              </MNorm>
+              <MOp>+</MOp>
+              <MVar v="α" />
+              <MOp>ln</MOp>
+              <MFrac num={<MVar v="σ" sub="i" sup="2" />} den={<MVar v="σ" sub="j" sup="2" />} compact />
+              )
+            </div>
+          )}
+          {slot === "internal" && (
+            <div className="sr-m-display">
+              <MFrac num={<>d<MVar v="b" sub="i" vec /></>} den="dt" />
+              <MOp>=</MOp>
+              <MOp>−</MOp>
+              <MFrac num={<>∂<MVar v="F" sub="i" /></>} den={<>∂<MVar v="b" sub="i" vec /></>} />
+            </div>
+          )}
+          {slot === "active" && (
+            <div className="sr-m-display">
+              <MFrac num={<>d<MVar v="s" sub="i" vec /></>} den="dt" />
+              <MOp>=</MOp>
+              <MOp>−</MOp>
+              <MFrac num={<>∂<MVar v="F" sub="i" /></>} den={<>∂<MVar v="s" sub="i" vec /></>} />
+              <MOp>,</MOp>
+              <MVar v="a" sub="x" vec />
+              <MOp>=</MOp>
+              <MOp>−</MOp>
+              <MVar v="∇" sub="x" roman />
+              <MVar v="F" sub="i" />
+            </div>
+          )}
+          {slot === "energy" && (
+            <div className="sr-m-display">
+              <MVar v="F" sub="i" />
+              <MOp>=</MOp>
+              <MFrac num="1" den="2" compact />
+              <MVar v="Π" sub="w" roman />
+              <MNorm>
+                <MVar v="b" sub="i" vec />
+                <MOp>−</MOp>
+                <MVar v="y" sub="i" vec />
+              </MNorm>
+              <MOp>+</MOp>
+              <MFrac num="1" den="2" compact />
+              <span className="sr-m-sum">Σ<sub>j</sub></span>
+              <MVar v="W" sub="ij" />
+              <MNorm>
+                <MVar v="b" sub="i" vec />
+                <MOp>−</MOp>
+                <MVar v="s" sub="j" vec />
+              </MNorm>
+              <MOp>+</MOp>
+              <MVar v="Mask" roman />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

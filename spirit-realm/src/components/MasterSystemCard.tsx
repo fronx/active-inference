@@ -5,7 +5,11 @@ import {
   type FieldParams,
   type FieldSnapshot,
 } from "../engine/fieldEngine";
-import { ActiveInferenceLoop, type LoopChapterFocus } from "./ActiveInferenceLoop";
+import {
+  ActiveInferenceLoop,
+  type LoopChapterFocus,
+  type LoopSlotId,
+} from "./ActiveInferenceLoop";
 import { AIF_ROLES, type AifRole, type MathSymbolInfo } from "./mathRoles";
 import { MBrace, MFrac, MNorm, MOp, MTerm, MVar } from "./MathTypeset";
 
@@ -789,6 +793,7 @@ export function FullMathSheetModal({
   onClose: () => void;
 }) {
   const [activeRole, setActiveRole] = useState<AifRole | null>(null);
+  const [selectedSlot, setSelectedSlot] = useState<LoopSlotId | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -800,6 +805,14 @@ export function FullMathSheetModal({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const handleSelectSheetSlot = (slot: LoopSlotId) => {
+    setSelectedSlot((cur) => {
+      const next = cur === slot ? null : slot;
+      setActiveRole(next === "sense" ? "precision" : next);
+      return next;
+    });
+  };
 
   return (
     <div
@@ -860,8 +873,11 @@ export function FullMathSheetModal({
               agent={agent}
               params={params}
               activeRole={activeRole}
-              onHoverRole={setActiveRole}
-              onSelectRole={(r) => setActiveRole((cur) => (cur === r ? null : r))}
+              selectedSlot={selectedSlot}
+              onHoverRole={(r) => {
+                if (!selectedSlot) setActiveRole(r);
+              }}
+              onSelectSlot={handleSelectSheetSlot}
               large
             />
             <div className="sr-math-sheet-explain">

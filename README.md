@@ -33,6 +33,22 @@ octave --gui run_psychology.m
 
 See [psychology.md](psychology.md) for the full model description.
 
+## Spirit Realm (Interactive Field Studio)
+
+A standalone Luminous Dark Studio interactive environment (`spirit-realm/`) where Active Inference runs directly as a **60fps game-physics engine** with zero decorative animation fluff — every flight path, tree branch, PIMO mask split, policing wave, excommunication break, and branch schism emerges from real-time variational free-energy minimization.
+
+- **7-chapter self-explanatory tour**: *The Living Flock (Murmuration)*, *Coherence Without Consensus (The Millipus)*, *The Shared Spirit (Morphogenetic Tree)*, *Agonist & Antagonist (The Split Self)*, *Inside the Membrane (PIMO)*, *Crossing the Wall (Excommunication)*, and *Branch Schism & Free Sandbox*.
+- **Dual alignment gauges on every node**: left coral arc = alignment with **The Whole**; right emerald arc = alignment with **Inner Unit**; inner disc = private self `b`; outer rim = public mask `s`.
+- **Interactive canvas**: drag the live Predator / Reality Beacon through the flock or across tree branches, click any node to inspect or intervene, and scrub backward through the live timeline.
+
+```bash
+cd spirit-realm
+npm install
+npm run dev
+```
+
+Then open http://localhost:5174.
+
 ## Web Explorer & Python Toolkit
 
 The `python/` package (`aif`) ports SPM12's continuous (`spm_ADEM`) and discrete (`spm_MDP_VB_X`) solvers to Python (`numpy`/`scipy` + optional `jax`) with a declarative modeling DSL (`aif.dsl`), compile-time diagnostics & hysteresis workbench (`aif.workbench`), and reference models (Psychology v2, Morphogenesis, T-Maze, and Cult Dynamics). See [python/README.md](python/README.md).

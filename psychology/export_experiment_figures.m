@@ -19,6 +19,12 @@ export_experiment_005_figure(fullfile(assets_dir, '005-body-limited-mobilization
 export_experiment_006_figure(fullfile(assets_dir, '006-felt-energy-damping.png'));
 export_experiment_007_figure(fullfile(assets_dir, '007-softened-felt-energy-damping.png'));
 export_experiment_008_figure(fullfile(assets_dir, '008-activation-buffered-vitality.png'));
+export_experiment_009_figure(fullfile(assets_dir, '009-priors-shape-mobilization.png'));
+export_experiment_010_figure(fullfile(assets_dir, '010-asymmetric-mobilization-priors.png'));
+export_experiment_011_figure(fullfile(assets_dir, '011-prior-bias-gain.png'));
+export_experiment_012_figure(fullfile(assets_dir, '012-direct-depressed-brake.png'));
+export_experiment_013_figure(fullfile(assets_dir, '013-fatigue-prior-decoupling.png'));
+export_experiment_014_figure(fullfile(assets_dir, '014-prior-imbalance-brake.png'));
 
 end
 

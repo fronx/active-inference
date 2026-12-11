@@ -40,3 +40,9 @@ Each experiment file should capture:
 - [006-felt-energy-damping.md](/Users/fnx/code/active-inference/docs/experiments/006-felt-energy-damping.md) - Make subjective vitality depend more strongly on bodily availability
 - [007-softened-felt-energy-damping.md](/Users/fnx/code/active-inference/docs/experiments/007-softened-felt-energy-damping.md) - Keep bodily damping in felt energy, but soften it so healthy and manic retain more lift
 - [008-activation-buffered-vitality.md](/Users/fnx/code/active-inference/docs/experiments/008-activation-buffered-vitality.md) - Let strong mobilization temporarily buffer the felt impact of fatigue
+- [009-priors-shape-mobilization.md](/Users/fnx/code/active-inference/docs/experiments/009-priors-shape-mobilization.md) - Keep the body shared, simplify felt energy, and let regime differences arise mainly through activation policy
+- [010-asymmetric-mobilization-priors.md](/Users/fnx/code/active-inference/docs/experiments/010-asymmetric-mobilization-priors.md) - Make depressed priors more inhibitory than manic priors are excitatory
+- [011-prior-bias-gain.md](/Users/fnx/code/active-inference/docs/experiments/011-prior-bias-gain.md) - Increase prior-to-regime gain while keeping the policy-centric model simple
+- [012-direct-depressed-brake.md](/Users/fnx/code/active-inference/docs/experiments/012-direct-depressed-brake.md) - Revert global bias gain and apply a stronger direct depressed brake in activation policy
+- [013-fatigue-prior-decoupling.md](/Users/fnx/code/active-inference/docs/experiments/013-fatigue-prior-decoupling.md) - Keep fatigue as inhibitory policy information but reduce its direct sensory-target role
+- [014-prior-imbalance-brake.md](/Users/fnx/code/active-inference/docs/experiments/014-prior-imbalance-brake.md) - Add a simple policy brake when expected fatigue exceeds expected reward

@@ -51,41 +51,41 @@ PG.overuseScale          = 0.06;
 
 PG.rewardFatiguePenalty  = 0.09;
 PG.observedFatigueLoad   = 0.24;
-PG.feltEnergyOpportunityBoost = 0.14;
-PG.feltEnergyFatiguePenalty   = 0.16;
-PG.feltEnergyBodyFloor        = 0.40;
-PG.feltEnergyBodyExponent     = 0.55;
-PG.feltEnergyActivationBuffer = 0.60;
-PG.feltEnergyFatigueFloor     = 0.30;
+PG.feltEnergyOpportunityBoost = 0.12;
+PG.feltEnergyFatiguePenalty   = 0.14;
 
-% process initial conditions: different bodies for different phenotypes
-capacity0   = 1.00 + 0.35 * maniaBias - 0.35 * depressionBias;
-reserves0   = capacity0 * (0.82 + 0.18 * maniaBias - 0.34 * depressionBias);
-fatigue0    = 0.12 + 0.08 * maniaBias + 0.18 * depressionBias;
-activation0 = 0.10 + 0.14 * maniaBias - 0.10 * depressionBias;
+% generative process starts from a shared body; downstream differences
+% should emerge from different mobilization policies rather than body hacks.
+capacity0   = 1.00;
+reserves0   = 0.82;
+fatigue0    = 0.12;
+activation0 = 0.10;
 
 % generative model: beliefs about the body
 PM = PG;
-PM.activationOpportunity = PG.activationOpportunity * exp(0.70 * bias);
-PM.activationFatigueDrag = PG.activationFatigueDrag * exp(-1.00 * bias);
-PM.activationReserveDrag = PG.activationReserveDrag * exp(-0.60 * bias);
-PM.reserveRecover        = PG.reserveRecover        * exp(0.16 * bias);
-PM.capacityBuild         = PG.capacityBuild         * exp(0.18 * bias);
-PM.capacityAtrophy       = PG.capacityAtrophy       * exp(-0.24 * bias);
-PM.capacityDamage        = PG.capacityDamage        * exp(-0.34 * bias);
+PM.activationBaseline    = PG.activationBaseline ...
+    + 0.25 * maniaBias ...
+    - 1.20 * depressionBias;
+PM.activationOpportunity = PG.activationOpportunity ...
+    * exp(0.35 * maniaBias - 1.10 * depressionBias);
+PM.activationFatigueDrag = PG.activationFatigueDrag ...
+    * exp(-0.25 * maniaBias + 1.20 * depressionBias);
+PM.activationReserveDrag = PG.activationReserveDrag ...
+    * exp(-0.12 * maniaBias + 0.55 * depressionBias);
 
-PM.modelDriveEnergy      = 0.75;
-PM.modelDriveReward      = 1.45;
-PM.modelDriveFatigue     = 2.10 - 1.30 * bias;
+PM.modelDriveEnergy      = 0.55 * exp(0.15 * maniaBias - 0.45 * depressionBias);
+PM.modelDriveReward      = 1.30 * exp(0.45 * maniaBias - 1.20 * depressionBias);
+PM.modelDriveFatigue     = 1.90 * exp(-0.45 * maniaBias + 1.30 * depressionBias);
+PM.modelDriveImbalance   = 1.40;
 PM.beliefWeightEnergy    = 0.38;
 PM.beliefWeightReward    = 0.54;
-PM.beliefWeightFatigue   = 0.18;
+PM.beliefWeightFatigue   = 0.04;
 
-% model initial conditions: self-estimate of the body
-capacityM   = capacity0 * exp(0.24 * bias);
-reservesM   = reserves0 * exp(0.18 * bias);
-fatigueM    = fatigue0  * exp(-0.28 * bias);
-activationM = activation0 + 0.02 * bias;
+% model initial conditions: self-estimate of the body differs by regime.
+capacityM   = capacity0 * exp(0.10 * bias);
+reservesM   = reserves0 * exp(0.08 * bias);
+fatigueM    = fatigue0  * exp(-0.18 * bias);
+activationM = activation0 + 0.10 * maniaBias - 0.30 * depressionBias;
 
 xG0 = [inv_softplus(reserves0, PG.softplusScale);
        inv_softplus(fatigue0, PG.softplusScale);

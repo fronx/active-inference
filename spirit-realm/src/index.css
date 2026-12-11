@@ -3964,6 +3964,39 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+.sr-slot-plug-effect {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.44;
+  color: #bae6fd;
+}
+
+.sr-slot-plug-effect code {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  color: #f8fafc;
+}
+
+.sr-slot-math-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sr-m-display.sub-eq {
+  font-size: 15px;
+  padding-top: 2px;
+}
+
+.sr-slot-eq-tag {
+  margin-left: 6px;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #94a3b8;
+  font-style: normal;
+}
+
 .sr-slot-formula-box {
   padding: 6px 2px 2px;
   border-top: 1px solid rgba(148, 163, 184, 0.14);

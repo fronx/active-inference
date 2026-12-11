@@ -23,7 +23,6 @@ interface Props {
   W: Float64Array;
   activeRole: AifRole | null;
   onHoverRole: (role: AifRole | null) => void;
-  onOpenSheet?: () => void;
   sheetMode?: boolean;
 }
 
@@ -102,7 +101,6 @@ export function MasterSystemCard({
   W,
   activeRole,
   onHoverRole,
-  onOpenSheet,
   sheetMode = false,
 }: Props) {
   const [mode, setMode] = useState<EqDisplayMode>("words");
@@ -187,6 +185,17 @@ export function MasterSystemCard({
     val: s.maskTerm.toFixed(2),
     meaning: "Balances inner authenticity (sᵢ ≈ bᵢ) against social pressure (sᵢ ≈ peers). High Πc opens a violet PIMO mask.",
   };
+  const isBinary = params.binaryPrior >= 0.45;
+  const symPriorChunk: MathSymbolInfo = {
+    id: "priorChunk",
+    role: "internal",
+    sym: isBinary ? "U_bin(bᵢ)" : "U_ring(bᵢ)",
+    name: isBinary ? "Binary Worldview Prior (±e₁ Double-Well)" : "Open Plane Prior (360° Ring)",
+    val: isBinary ? `bin ${Math.round(params.binaryPrior * 100)}%` : "360° ℝ²",
+    meaning: isBinary
+      ? "Plugs an anisotropic double-well into Fᵢ: crushes perpendicular bᵧ → 0 and pulls bₓ toward ±0.88 (Us-vs-Them)."
+      : "Plugs a rotationally symmetric ring prior into Fᵢ: every 360° direction has equal prior energy (2D Plurality).",
+  };
   const symPerc: MathSymbolInfo = {
     id: "perc",
     role: "internal",
@@ -261,16 +270,6 @@ export function MasterSystemCard({
           <span className="sr-master-eq-kicker">
             {sheetMode ? "Four Connected Laws · Tap Any Piece" : "4-Equation System"}
           </span>
-          {!sheetMode && onOpenSheet && (
-            <button
-              type="button"
-              className="sr-math-expand-btn"
-              onClick={onOpenSheet}
-              title="Open full-screen poster view with large readable typography"
-            >
-              ⤢ Full Sheet
-            </button>
-          )}
         </div>
 
         <div className="sr-live-eq-toggle" role="group" aria-label="Equation display mode">
@@ -385,6 +384,29 @@ export function MasterSystemCard({
                       <MOp>−</MOp>
                       <MVar v="s" sub="j" vec />
                     </MNorm>
+                  </>
+                )}
+              </MTerm>
+            </MBrace>
+            <MOp>+</MOp>
+            <MBrace
+              label={isBinary ? "Prior μ (±e₁)" : "Prior μ (ℝ²)"}
+              role="internal"
+              lit={activeRole === "internal"}
+              onHover={onHoverRole}
+            >
+              <MTerm
+                info={symPriorChunk}
+                showNumbers={showNumbers}
+                activeRole={activeRole}
+                activeSymId={inspectSym?.id ?? null}
+                onInspect={handleInspect}
+              >
+                {showWords ? (
+                  <span className="sr-m-word">{isBinary ? "±e₁ Double-Well" : "360° Ring Prior"}</span>
+                ) : (
+                  <>
+                    <MVar v="U" sub={isBinary ? "bin" : "ring"} />(<MVar v="b" sub="i" vec />)
                   </>
                 )}
               </MTerm>

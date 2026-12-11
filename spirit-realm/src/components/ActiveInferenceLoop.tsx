@@ -429,9 +429,9 @@ export function LoopSlotInspector({
     internal: {
       color: AIF_ROLES.internal.color,
       title: "Hidden Model (μ)",
-      typeHole: "interface BeliefSpace<B>",
+      typeHole: "interface BeliefSpace<B>  →  plugs into Fᵢ as U_prior(bᵢ)",
       contract:
-        "Defines the agent’s internal representation bᵢ, distance metric ‖b − y‖², and posterior uncertainty σᵢ². Any space with a metric plugs straight into the exact same Free Energy engine.",
+        "Supplies the prior energy landscape U_prior(bᵢ) inside Free Energy Fᵢ (driving dbᵢ/dt = −∂Fᵢ/∂bᵢ). Swap between an isotropic 360° ring and a 1D ±e₁ double-well to see how the prior itself reshapes what collectives can exist.",
       stats: [
         { k: "Conviction ‖b‖", v: bMag },
         { k: "Variance σ²", v: sig2 },
@@ -576,22 +576,37 @@ export function LoopSlotInspector({
         )}
 
         {slot === "internal" && (
-          <div className="sr-slot-plug-row">
-            <button
-              type="button"
-              className={`sr-slot-plug-btn${params.binaryPrior < 0.45 ? " active" : ""}`}
-              onClick={() => onChangeParams({ binaryPrior: 0 })}
-            >
-              ℝ² Open Plane (Plurality)
-            </button>
-            <button
-              type="button"
-              className={`sr-slot-plug-btn${params.binaryPrior >= 0.45 ? " active" : ""}`}
-              onClick={() => onChangeParams({ binaryPrior: 1.0, bmsSelectivity: 0.86 })}
-            >
-              ±e₁ Binary Axis (Tribes)
-            </button>
-          </div>
+          <>
+            <div className="sr-slot-plug-row">
+              <button
+                type="button"
+                className={`sr-slot-plug-btn${params.binaryPrior < 0.45 ? " active" : ""}`}
+                onClick={() => onChangeParams({ binaryPrior: 0 })}
+              >
+                ℝ² Open Plane (360° Ring)
+              </button>
+              <button
+                type="button"
+                className={`sr-slot-plug-btn${params.binaryPrior >= 0.45 ? " active" : ""}`}
+                onClick={() => onChangeParams({ binaryPrior: 1.0, bmsSelectivity: 0.86 })}
+              >
+                ±e₁ Binary Axis (Double-Well)
+              </button>
+            </div>
+            <div className="sr-slot-plug-effect">
+              {params.binaryPrior < 0.45 ? (
+                <>
+                  <strong>Active plug-in · Isotropic Ring:</strong> equal prior energy at every
+                  360° angle → dissenting groups settle into 3+ directions (Plurality).
+                </>
+              ) : (
+                <>
+                  <strong>Active plug-in · ±e₁ Double-Well:</strong> crushes perpendicular axis{" "}
+                  <code>bᵧ → 0</code> and pulls <code>bₓ → ±0.88</code> (Us-vs-Them).
+                </>
+              )}
+            </div>
+          </>
         )}
 
         {slot === "active" && (
@@ -693,65 +708,110 @@ export function LoopSlotInspector({
               <MOp>=</MOp>
               <MVar v="σ" roman />(
               <MVar v="C" sub="0" />
-              <MOp>−</MOp>
-              <MFrac num="1" den="2" compact />
-              <MVar v="Π" sub="bms" roman />
-              <MNorm>
-                <MVar v="b" sub="i" vec />
+              <span style={{ opacity: params.bmsSelectivity >= 0.45 ? 1 : 0.38, display: "inline-flex", alignItems: "center" }}>
                 <MOp>−</MOp>
-                <MVar v="s" sub="j" vec />
-              </MNorm>
-              <MOp>+</MOp>
-              <MVar v="α" />
-              <MOp>ln</MOp>
-              <MFrac num={<MVar v="σ" sub="i" sup="2" />} den={<MVar v="σ" sub="j" sup="2" />} compact />
+                <MFrac num="1" den="2" compact />
+                <MVar v="Π" sub="bms" roman />
+                <MNorm>
+                  <MVar v="b" sub="i" vec />
+                  <MOp>−</MOp>
+                  <MVar v="s" sub="j" vec />
+                </MNorm>
+              </span>
+              <span style={{ opacity: params.certaintyFeedback >= 0.35 ? 1 : 0.38, display: "inline-flex", alignItems: "center" }}>
+                <MOp>+</MOp>
+                <MVar v="α" />
+                <MOp>ln</MOp>
+                <MFrac num={<MVar v="σ" sub="i" sup="2" />} den={<MVar v="σ" sub="j" sup="2" />} compact />
+              </span>
               )
             </div>
           )}
           {slot === "internal" && (
-            <div className="sr-m-display">
-              <MFrac num={<>d<MVar v="b" sub="i" vec /></>} den="dt" />
-              <MOp>=</MOp>
-              <MOp>−</MOp>
-              <MFrac num={<>∂<MVar v="F" sub="i" /></>} den={<>∂<MVar v="b" sub="i" vec /></>} />
+            <div className="sr-slot-math-stack">
+              <div className="sr-m-display">
+                <MFrac num={<>d<MVar v="b" sub="i" vec /></>} den="dt" />
+                <MOp>=</MOp>
+                <MOp>−</MOp>
+                <MFrac num={<>∂<MVar v="F" sub="i" /></>} den={<>∂<MVar v="b" sub="i" vec /></>} />
+                <MOp>=</MOp>
+                <span style={{ opacity: 0.65 }}>f<sub className="sr-m-sub">sense</sub></span>
+                <MOp>−</MOp>
+                <span style={{ color: AIF_ROLES.internal.color }}>
+                  <MVar v="∇" sub="b" roman />
+                  <MVar v="U" sub="prior" />
+                </span>
+              </div>
+              <div className="sr-m-display sub-eq" style={{ color: AIF_ROLES.internal.color }}>
+                {params.binaryPrior < 0.45 ? (
+                  <>
+                    <MVar v="U" sub="prior" />(<MVar v="b" vec />)
+                    <MOp>=</MOp>
+                    <MFrac num="1" den="2" compact />
+                    <MVar v="κ" />
+                    (‖<MVar v="b" vec />‖ − <MVar v="r" sub="0" />)
+                    <sup className="sr-m-sup">2</sup>
+                    <span className="sr-slot-eq-tag">360° isotropic ring</span>
+                  </>
+                ) : (
+                  <>
+                    <MOp>−</MOp>
+                    <MVar v="∇" sub="b" roman />
+                    <MVar v="U" sub="prior" />
+                    <MOp>=</MOp>
+                    (−<MVar v="g" />(<MVar v="b" sub="x" /> − 0.88 tanh 4.2<MVar v="b" sub="x" />),
+                    <MOp> </MOp>
+                    −1.45<MVar v="g" />
+                    <MVar v="b" sub="y" />)
+                    <span className="sr-slot-eq-tag">±e₁ poles + bᵧ→0</span>
+                  </>
+                )}
+              </div>
             </div>
           )}
           {slot === "active" && (
             <div className="sr-m-display">
-              <MFrac num={<>d<MVar v="s" sub="i" vec /></>} den="dt" />
-              <MOp>=</MOp>
-              <MOp>−</MOp>
-              <MFrac num={<>∂<MVar v="F" sub="i" /></>} den={<>∂<MVar v="s" sub="i" vec /></>} />
-              <MOp>,</MOp>
               <MVar v="a" sub="x" vec />
               <MOp>=</MOp>
               <MOp>−</MOp>
               <MVar v="∇" sub="x" roman />
               <MVar v="F" sub="i" />
+              <span style={{ opacity: params.conformityCost >= 0.5 ? 1 : 0.36, display: "inline-flex", alignItems: "center" }}>
+                <MOp>,</MOp>
+                <MFrac num={<>d<MVar v="s" sub="i" vec /></>} den="dt" />
+                <MOp>=</MOp>
+                <MOp>−</MOp>
+                <MFrac num={<>∂<MVar v="F" sub="i" /></>} den={<>∂<MVar v="s" sub="i" vec /></>} />
+              </span>
+              {params.enablePlanning && (
+                <span style={{ color: "#6ee7b7", display: "inline-flex", alignItems: "center" }}>
+                  <MOp>,</MOp>
+                  <MVar v="min" roman /> <MVar v="G" />(<MVar v="π" />)
+                </span>
+              )}
             </div>
           )}
           {slot === "energy" && (
             <div className="sr-m-display">
-              <MVar v="F" sub="i" />
-              <MOp>=</MOp>
-              <MFrac num="1" den="2" compact />
-              <MVar v="Π" sub="w" roman />
-              <MNorm>
-                <MVar v="b" sub="i" vec />
-                <MOp>−</MOp>
-                <MVar v="y" sub="i" vec />
-              </MNorm>
-              <MOp>+</MOp>
-              <MFrac num="1" den="2" compact />
-              <span className="sr-m-sum">Σ<sub>j</sub></span>
-              <MVar v="W" sub="ij" />
-              <MNorm>
-                <MVar v="b" sub="i" vec />
-                <MOp>−</MOp>
-                <MVar v="s" sub="j" vec />
-              </MNorm>
-              <MOp>+</MOp>
-              <MVar v="Mask" roman />
+              {!params.enableAif ? (
+                <span style={{ color: "#fca5a5" }}>
+                  Runtime OFF · passive Brownian drift (F ignored)
+                </span>
+              ) : (
+                <>
+                  <MVar v="F" sub="i" />
+                  <MOp>=</MOp>
+                  <MVar v="World" roman />
+                  <MOp>+</MOp>
+                  <MVar v="Peers" roman />
+                  <MOp>+</MOp>
+                  <span style={{ color: AIF_ROLES.internal.color }}>
+                    <MVar v="U" sub="prior" />(<MVar v="b" sub="i" vec />)
+                  </span>
+                  <MOp>+</MOp>
+                  <MVar v="Mask" roman />
+                </>
+              )}
             </div>
           )}
         </div>

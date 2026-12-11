@@ -1228,7 +1228,6 @@ export function LearnPanel({
                       W={W}
                       activeRole={activeRole}
                       onHoverRole={setActiveRole}
-                      onOpenSheet={() => setSheetOpen(true)}
                     />
                   </div>
                 )}

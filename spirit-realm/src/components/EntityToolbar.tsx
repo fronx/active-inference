@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FieldParams, FieldSnapshot } from "../engine/fieldEngine";
+import type { FieldEventKind, FieldParams, FieldSnapshot } from "../engine/fieldEngine";
 import type { FieldEntitySelection } from "./SelectionDock";
 
 export type PlaceableEntityKind = "predator" | "reality" | "influence";
@@ -13,6 +13,7 @@ interface Props {
   onPlaceEntity: (kind: PlaceableEntityKind, wx?: number, wy?: number) => void;
   onSelectEntity: (entity: FieldEntitySelection | null) => void;
   onHealAll: () => void;
+  onTriggerEvent: (kind: FieldEventKind) => void;
 }
 
 interface DragGhost {
@@ -25,9 +26,37 @@ interface DragGhost {
   overMap: boolean;
 }
 
+const ENTITY_ITEMS: Array<{ kind: PlaceableEntityKind; icon: string; name: string; what: string }> = [
+  {
+    kind: "predator",
+    icon: "▲",
+    name: "Predator",
+    what: "A self-assured outsider that recruits unsure agents",
+  },
+  {
+    kind: "reality",
+    icon: "◎",
+    name: "Reality",
+    what: "Outside evidence that contradicts the group",
+  },
+  {
+    kind: "influence",
+    icon: "◆",
+    name: "Influence",
+    what: "An idea broadcast over an area",
+  },
+];
+
+/** One-off events: they happen once and leave the sliders untouched */
+const EVENT_ITEMS: Array<{ kind: FieldEventKind; name: string; what: string }> = [
+  { kind: "prophet", name: "Prophet", what: "A challenger with the opposite view confronts the current leader" },
+  { kind: "wedge", name: "Shock", what: "Jolts beliefs apart: into two camps under black-and-white thinking, otherwise in three directions" },
+  { kind: "expose_apex", name: "Expose apex", what: "Shakes the leader's certainty and confronts it with outside evidence" },
+];
+
 /**
- * Top-of-map floating palette for placing external field entities directly onto the canvas.
- * Click any chip to drop/select it, OR drag & drop directly out of the stack onto any map coordinate!
+ * Top-of-map icon bar. One flat surface, no outlines inside it; hovering an icon names it in a tooltip.
+ * Click to drop (or edit, if already placed), or drag straight onto the map.
  */
 export function EntityToolbar({
   params,
@@ -38,8 +67,11 @@ export function EntityToolbar({
   onPlaceEntity,
   onSelectEntity,
   onHealAll,
+  onTriggerEvent,
 }: Props) {
   const [ghost, setGhost] = useState<DragGhost | null>(null);
+  const [hovered, setHovered] = useState<PlaceableEntityKind | null>(null);
+  const [hoveredEvent, setHoveredEvent] = useState<FieldEventKind | null>(null);
   const ghostRef = useRef<DragGhost | null>(null);
   const propsRef = useRef({
     screenToWorld,
@@ -71,6 +103,7 @@ export function EntityToolbar({
       const next: DragGhost = { ...cur, x: e.clientX, y: e.clientY, dragging, overMap };
       ghostRef.current = next;
       setGhost(next);
+      if (dragging && !cur.dragging) setHovered(null);
     };
 
     const onUp = (e: PointerEvent) => {
@@ -145,68 +178,57 @@ export function EntityToolbar({
         className="sr-entity-toolbar"
         style={{ left: `calc(50% + ${centerOffsetPx}px)` }}
         role="toolbar"
-        aria-label="Place field entities onto the map"
+        aria-label="Add to map"
       >
-        <span className="sr-entity-tb-label">Place</span>
+        {ENTITY_ITEMS.map((item) => {
+          const placed =
+            item.kind === "predator" ? predActive : item.kind === "reality" ? realActive : infCount > 0;
+          return (
+            <button
+              key={item.kind}
+              type="button"
+              aria-label={`${item.name}: ${item.what}`}
+              className={`sr-entity-icon ${item.kind}${placed ? " placed" : ""}${selectedEntity?.kind === item.kind ? " selected" : ""}`}
+              onPointerDown={(e) => startDrag(item.kind, e)}
+              onPointerEnter={() => setHovered(item.kind)}
+              onPointerLeave={() => setHovered((h) => (h === item.kind ? null : h))}
+              onFocus={() => setHovered(item.kind)}
+              onBlur={() => setHovered(null)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  if (placed && item.kind !== "influence") onSelectEntity({ kind: item.kind });
+                  else onPlaceEntity(item.kind);
+                }
+              }}
+            >
+              <span aria-hidden="true">{item.icon}</span>
+              {item.kind === "influence" && infCount > 0 ? (
+                <span className="sr-entity-badge">{infCount}</span>
+              ) : (
+                placed && <span className="sr-entity-placed-dot" />
+              )}
+            </button>
+          );
+        })}
 
-        <button
-          type="button"
-          className={`sr-entity-chip predator${predActive ? " active" : ""}${selectedEntity?.kind === "predator" ? " selected" : ""}`}
-          onPointerDown={(e) => startDrag("predator", e)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              if (predActive) onSelectEntity({ kind: "predator" });
-              else onPlaceEntity("predator");
-            }
-          }}
-          title="Drag onto map or click to place / edit Predator"
-        >
-          <span className="sr-entity-ico predator" aria-hidden="true">
-            ▲
-          </span>
-          <span>Predator</span>
-          {predActive && <span className="sr-entity-dot predator" />}
-        </button>
+        <span className="sr-entity-sep" aria-hidden="true" />
 
-        <button
-          type="button"
-          className={`sr-entity-chip reality${realActive ? " active" : ""}${selectedEntity?.kind === "reality" ? " selected" : ""}`}
-          onPointerDown={(e) => startDrag("reality", e)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              if (realActive) onSelectEntity({ kind: "reality" });
-              else onPlaceEntity("reality");
-            }
-          }}
-          title="Drag onto map or click to place / edit Counter-Reality beacon"
-        >
-          <span className="sr-entity-ico reality" aria-hidden="true">
-            ◎
-          </span>
-          <span>Reality</span>
-          {realActive && <span className="sr-entity-dot reality" />}
-        </button>
-
-        <button
-          type="button"
-          className={`sr-entity-chip influence${infCount > 0 ? " active" : ""}${selectedEntity?.kind === "influence" ? " selected" : ""}`}
-          onPointerDown={(e) => startDrag("influence", e)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              onPlaceEntity("influence");
-            }
-          }}
-          title="Drag onto map or click to drop a stackable External Influence (◆)"
-        >
-          <span className="sr-entity-ico influence" aria-hidden="true">
-            ◆
-          </span>
-          <span>Influence</span>
-          {infCount > 0 && <span className="sr-entity-count">{infCount}</span>}
-        </button>
+        {EVENT_ITEMS.map((ev) => (
+          <button
+            key={ev.kind}
+            type="button"
+            className="sr-entity-event"
+            aria-label={`${ev.name}: ${ev.what}`}
+            onClick={() => onTriggerEvent(ev.kind)}
+            onPointerEnter={() => setHoveredEvent(ev.kind)}
+            onPointerLeave={() => setHoveredEvent((h) => (h === ev.kind ? null : h))}
+            onFocus={() => setHoveredEvent(ev.kind)}
+            onBlur={() => setHoveredEvent(null)}
+          >
+            {ev.name}
+          </button>
+        ))}
 
         {aliveCount < 24 && (
           <button
@@ -218,6 +240,37 @@ export function EntityToolbar({
             Heal ({aliveCount}/24)
           </button>
         )}
+
+        {hoveredEvent && !hovered && (() => {
+          const ev = EVENT_ITEMS.find((it) => it.kind === hoveredEvent);
+          if (!ev) return null;
+          return (
+            <div className="sr-entity-tip" role="tooltip">
+              <strong>{ev.name}</strong> · {ev.what}
+              <span>Happens once · sliders stay as they are</span>
+            </div>
+          );
+        })()}
+
+        {hovered && !ghost?.dragging && (() => {
+          const item = ENTITY_ITEMS.find((it) => it.kind === hovered)!;
+          const placed =
+            hovered === "predator" ? predActive : hovered === "reality" ? realActive : false;
+          const hint =
+            hovered === "influence"
+              ? infCount > 0
+                ? `${infCount} on the map · click to add another`
+                : "Click or drag onto the map"
+              : placed
+                ? "On the map · click to edit"
+                : "Click or drag onto the map";
+          return (
+            <div className="sr-entity-tip" role="tooltip">
+              <strong>{item.name}</strong> · {item.what}
+              <span>{hint}</span>
+            </div>
+          );
+        })()}
       </div>
 
       {ghost && ghost.dragging && (

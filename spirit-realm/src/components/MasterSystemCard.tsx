@@ -191,7 +191,7 @@ export function MasterSystemCard({
     id: "priorChunk",
     role: "internal",
     sym: isBinary ? "U_bin(bᵢ)" : "U_ring(bᵢ)",
-    name: isBinary ? "Binary Worldview Prior (±e₁ Double-Well)" : "Open Plane Prior (360° Ring)",
+    name: isBinary ? "Black-and-white prior (two poles)" : "Nuanced prior (open plane)",
     val: isBinary ? `bin ${Math.round(params.binaryPrior * 100)}%` : "360° ℝ²",
     meaning: isBinary
       ? "Plugs an anisotropic double-well into Fᵢ: crushes perpendicular bᵧ → 0 and pulls bₓ toward ±0.88 (Us-vs-Them)."
@@ -225,15 +225,15 @@ export function MasterSystemCard({
     id: "bms",
     role: "precision",
     sym: "−½ Πbms ‖bᵢ − sⱼ‖²",
-    name: "Intolerance Cliff (BMS)",
+    name: "Sensitivity to disagreement",
     val: `Π = ${s.piBms.toFixed(1)}`,
-    meaning: "Sharpens disagreement into a cliff so dissenting peers drop to Wᵢⱼ ≈ 0 (Plurality, Tribes, shunning).",
+    meaning: "How fast trust Wᵢⱼ falls as a neighbour's words sⱼ drift from my belief bᵢ. High settings turn it into a cliff (separate clusters, shunning).",
   };
   const symDef: MathSymbolInfo = {
     id: "def",
     role: "precision",
     sym: "+α ln(σᵢ² / σⱼ²)",
-    name: "Certainty Deferral",
+    name: "Trust in confident people",
     val: `${s.defBonus >= 0 ? "+" : ""}${s.defBonus.toFixed(1)}`,
     meaning: "Uncertain outer leaves (wide σᵢ²) defer upward to confident sheltered cores (narrow σⱼ²), building Pyramids.",
   };
@@ -607,7 +607,7 @@ export function MasterSystemCard({
                 </>
               )}
               <MBrace
-                label="Dissent Cliff"
+                label="Disagreement sensitivity"
                 role="precision"
                 dim={termDim("bms")}
                 lit={activeRole === "precision" && focus === "blanket"}
@@ -637,7 +637,7 @@ export function MasterSystemCard({
               </MBrace>
               <MOp>+</MOp>
               <MBrace
-                label="Certainty Deferral"
+                label="Trust in the confident"
                 role="precision"
                 dim={termDim("def")}
                 lit={activeRole === "precision" && focus === "precision"}

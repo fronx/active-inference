@@ -1,8 +1,5 @@
 import type { RefObject } from "react";
-import type {
-  FieldEventKind,
-  FieldParams,
-} from "../engine/fieldEngine";
+import type { FieldParams } from "../engine/fieldEngine";
 import type { FieldTransitionRequest } from "./LearnPanel";
 import { GlideProgressBar, type GlideViewState } from "./GlideProgressBar";
 
@@ -19,7 +16,6 @@ interface Props {
   onSelectPreset: (id: string | null) => void;
   onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
   onTransitionTo: (req: FieldTransitionRequest) => void;
-  onTriggerEvent: (kind: FieldEventKind) => void;
   onNoteForm?: (formId: string) => void;
 }
 
@@ -69,7 +65,6 @@ export function LabSidebar({
   onSelectPreset,
   onChangeParams,
   onTransitionTo,
-  onTriggerEvent,
   onNoteForm,
 }: Props) {
   const triggerPreset = (req: FieldTransitionRequest) => {
@@ -79,6 +74,18 @@ export function LabSidebar({
 
   return (
     <div className="sr-lab-converged">
+      {!params.enableAif && (
+        <div className="sr-slot-bypass-banner">
+          <span>Loop is off · agents are drifting randomly</span>
+          <button
+            type="button"
+            className="sr-slot-bypass-on"
+            onClick={() => onChangeParams({ enableAif: true })}
+          >
+            Turn on
+          </button>
+        </div>
+      )}
       <div ref={anchorRef} className="sr-lab-preset-block">
         <div className="sr-chip-group-label">Glide Laws (Zero Reset)</div>
         <div className="sr-quick-presets sr-compact-chips">
@@ -209,29 +216,11 @@ export function LabSidebar({
         )}
       </div>
 
-      <div className="sr-chip-group-label">Trigger Events (Keep Sliders)</div>
-      <div className="sr-quick-presets sr-compact-chips sr-event-chips">
-        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("prophet")}>
-          ⚡ Prophet
-        </button>
-        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("wedge")}>
-          ⚡ Wedge
-        </button>
-        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("edge_leak")}>
-          ⚡ Leak
-        </button>
-        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("expose_apex")}>
-          ⚡ Expose Apex
-        </button>
-        <button type="button" className="sr-chip sr-event-chip" onClick={() => onTriggerEvent("predator_raid")}>
-          ⚡ Predator
-        </button>
-      </div>
 
       <div className="sr-controls-scroll sr-lab-sliders">
         <CompactSlider
-          label="Trust in Certainty (α)"
-          hint="0% flat equals · 100% defer to low-σ² certainty"
+          label="Trust in confident people"
+          hint="Everyone counts equally ↔ Follow the most certain"
           value={params.certaintyFeedback}
           onChange={(v) => {
             onSelectPreset(null);
@@ -239,8 +228,8 @@ export function LabSidebar({
           }}
         />
         <CompactSlider
-          label="Intolerance of Dissent (Π_bms)"
-          hint="How sharply disagreement severs local trust"
+          label="Sensitivity to disagreement"
+          hint="Disagreement barely matters ↔ Slight disagreement breaks trust"
           value={params.bmsSelectivity}
           onChange={(v) => {
             onSelectPreset(null);
@@ -248,8 +237,8 @@ export function LabSidebar({
           }}
         />
         <CompactSlider
-          label="Binary Worldview (Either-Or)"
-          hint="0% 360° Plurality · 100% 1D binary axis"
+          label="Black-and-white thinking"
+          hint="Nuanced ↔ Black or white"
           value={params.binaryPrior}
           onChange={(v) => {
             onSelectPreset(null);
@@ -257,8 +246,8 @@ export function LabSidebar({
           }}
         />
         <CompactSlider
-          label="Pressure to Fit In (Mask)"
-          hint="Conformity cost on speech sᵢ (spawns PIMO)"
+          label="Pressure to fit in"
+          hint="Say what you think ↔ Hide behind a mask"
           value={params.conformityCost}
           onChange={(v) => {
             onSelectPreset(null);
@@ -266,8 +255,8 @@ export function LabSidebar({
           }}
         />
         <CompactSlider
-          label="Reality Exposure"
-          hint="Rim passersby contact · evangelical vs binary outrage"
+          label="Contact with outside reality"
+          hint="Sheltered ↔ Fully exposed"
           value={params.realityExposure}
           onChange={(v) => {
             onSelectPreset(null);

@@ -378,7 +378,7 @@ export function NodeContextMenu({
 
       <div className="sr-ctx-sliders">
         <OverrideSlider
-          label="Trust in Certainty (αᵢ)"
+          label="Trust in confident people"
           leftHint="0% Skeptic"
           rightHint="100% Deferrer"
           summary={certSum}
@@ -387,9 +387,9 @@ export function NodeContextMenu({
           onReset={() => onSetOverrides(activeIds, { certaintyTrust: null })}
         />
         <OverrideSlider
-          label="Intolerance (Π_bms,ᵢ)"
-          leftHint="0% Open"
-          rightHint="100% Shunning"
+          label="Sensitivity to disagreement"
+          leftHint="0% Barely matters"
+          rightHint="100% Breaks trust"
           summary={bmsSum}
           globalVal={params.bmsSelectivity}
           onChange={(v) => onSetOverrides(activeIds, { bmsSelectivity: v })}

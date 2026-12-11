@@ -430,7 +430,7 @@ export function SelectionDock({
               }}
             />
             <EntitySlider
-              label="Reality Exposure"
+              label="Contact with outside reality"
               valueLabel={`${Math.round(params.realityExposure * 100)}%`}
               leftHint="0% Sheltered"
               rightHint="100% Exposed"
@@ -712,9 +712,9 @@ export function SelectionDock({
           onReset={() => onSetOverrides(targetIds, { certaintyTrust: null })}
         />
         <DockSlider
-          label="Intolerance (Πᵢ)"
-          leftHint="0% Open"
-          rightHint="100% Shunning"
+          label="Sensitivity to disagreement"
+          leftHint="0% Barely matters"
+          rightHint="100% Breaks trust"
           summary={bmsSum}
           globalVal={params.bmsSelectivity}
           onChange={(v) => onSetOverrides(targetIds, { bmsSelectivity: v })}

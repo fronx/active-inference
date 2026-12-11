@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
   type FieldAgent,
-  type FieldEventKind,
   type FieldParams,
   type FieldSnapshot,
 } from "../engine/fieldEngine";
 import { AIF_ROLES, type AifRole } from "./mathRoles";
-import { MFrac, MNorm, MOp, MVar } from "./MathTypeset";
+import { EXPLAINER_ATTR, SlotExplainerPanel, type ExplainKey } from "./SlotExplainer";
 
 export type LoopChapterFocus =
   | "loop"
@@ -29,44 +28,54 @@ interface LoopProps {
   /** When supplied alongside `onChangeParams`, clicking a box unfolds it in place over the loop */
   snapshot?: FieldSnapshot;
   onChangeParams?: (patch: Partial<FieldParams>) => void;
-  onTriggerEvent?: (kind: FieldEventKind) => void;
+  /** Trust matrix, for the live diagrams in the "How it works" panels */
+  W?: Float64Array;
+  /** Runs a control's "Try it" scenario from its "How it works" panel */
+  onTryScenario?: (key: ExplainKey) => void;
   compactHeader?: boolean;
   large?: boolean;
 }
 
-/** Short live label showing what is currently plugged into each slot */
+/**
+ * Short live label for each closed box. Uses named bands instead of raw percentages;
+ * band edges follow the engine's own thresholds where it has them (fieldEngine.ts).
+ */
 function currentPlugLabels(params: FieldParams): Record<LoopSlotId, string> {
+  // Engine: >0.22 outsiders start snapping to the poles, >0.45 the group splits along them
   const belief =
-    params.binaryPrior > 0.65
-      ? "±e₁ Binary"
-      : params.binaryPrior > 0.15
-        ? `ℝ²→±e₁ ${Math.round(params.binaryPrior * 100)}%`
-        : "ℝ² Plane";
+    params.binaryPrior >= 0.45
+      ? "Black & white"
+      : params.binaryPrior >= 0.22
+        ? "Leaning two-sided"
+        : "Nuanced";
 
   const hasCliff = params.bmsSelectivity >= 0.45;
   const hasDef = params.certaintyFeedback >= 0.35;
   const gate =
     hasCliff && hasDef
-      ? "Cliff + Defer"
+      ? "Sensitive + defers"
       : hasDef
-        ? "+ Deferral"
+        ? "Defers to the sure"
         : hasCliff
-          ? "+ Dissent Cliff"
-          : "Flat Trust";
+          ? "Disagreement-sensitive"
+          : "Open to all";
 
-  const actionParts: string[] = ["Move"];
-  if (params.conformityCost >= 0.5) actionParts.push("Mask");
-  if (params.enablePlanning) actionParts.push("G(π)");
-  const action = actionParts.join(" + ");
+  const speech = params.conformityCost >= 0.5 ? "Masks its view" : "Says what it thinks";
+  const action = params.enablePlanning ? `${speech} · plans` : speech;
 
+  // Engine: outside evidence only reaches agents above ~0.14
+  const exposure =
+    params.realityExposure >= 0.55
+      ? "Exposed"
+      : params.realityExposure >= 0.15
+        ? "Sheltered"
+        : "Sealed off";
   const world =
     params.beaconActive && params.beaconMode === "predator"
-      ? "Arena + Pred"
+      ? `${exposure} · predator`
       : params.beaconActive && params.beaconMode === "reality"
-        ? "Arena + Real"
-        : params.realityExposure >= 0.55
-          ? `Open ${Math.round(params.realityExposure * 100)}%`
-          : `Sheltered ${Math.round(params.realityExposure * 100)}%`;
+        ? `${exposure} · reality source`
+        : exposure;
 
   const energy = !params.enableAif
     ? "OFF (Drift)"
@@ -100,29 +109,49 @@ function ChevronDownIcon({ rotated = false, size = 16 }: { rotated?: boolean; si
 
 /**
  * Plain continuous slider: label + value, the track, and what each end means.
- * The longer explanation lives in a hover tooltip; the math lives in the Formula drawer.
+ * The "?" opens the SlotExplainerPanel (plain explanation → curve → math).
  */
+function ExplainButton({ open, onClick }: { open?: boolean; onClick: (from: HTMLElement) => void }) {
+  return (
+    <button
+      type="button"
+      className={`sr-explain-btn${open ? " open" : ""}`}
+      onClick={(e) => onClick(e.currentTarget)}
+      aria-pressed={open}
+      aria-label="How does this work?"
+      title="How does this work?"
+    >
+      ?
+    </button>
+  );
+}
+
 function MarkedSlider({
   label,
-  hint,
   value,
   left,
   right,
   disabled,
   onChange,
+  explainOpen,
+  onExplain,
 }: {
   label: string;
-  hint?: string;
   value: number;
   left: string;
   right: string;
   disabled?: boolean;
   onChange: (v: number) => void;
+  explainOpen?: boolean;
+  onExplain?: (from: HTMLElement) => void;
 }) {
   return (
-    <div className={`sr-marked-slider${disabled ? " disabled" : ""}`} title={hint}>
+    <div className={`sr-marked-slider${disabled ? " disabled" : ""}`}>
       <div className="sr-marked-slider-head">
-        <span>{label}</span>
+        <span className="sr-marked-label">
+          {label}
+          {onExplain && <ExplainButton open={explainOpen} onClick={onExplain} />}
+        </span>
         <strong>{Math.round(value * 100)}%</strong>
       </div>
       <input
@@ -145,62 +174,47 @@ function MarkedSlider({
 /**
  * Unfolded dropdown body rendered directly inside an expanded Composable Loop box overlay.
  *
- * Uses each slot's TRUE control geometry:
- * - Continuous parameters → `MarkedSlider`
- * - Genuine discrete modules (`efePlanner` G(π) sub-model, `Engine ON/OFF`) → switches
- * - Inline `▸ Formula` drawer → live equation responding in real time as you adjust controls
+ * Level 0 only: plain-language controls. Each control's "?" opens a floating explainer beside
+ * the box (what it does → the curve it shapes → the math, with every symbol explained).
  */
 function SlotDropdownBody({
   slot,
   agent,
   snapshot,
+  W,
   params,
   onChangeParams,
-  onTriggerEvent,
+  onTryScenario,
 }: {
   slot: LoopSlotId;
   agent: FieldAgent;
   snapshot: FieldSnapshot;
+  W?: Float64Array;
   params: FieldParams;
   onChangeParams: (patch: Partial<FieldParams>) => void;
-  onTriggerEvent?: (kind: FieldEventKind) => void;
+  onTryScenario?: (key: ExplainKey) => void;
 }) {
-  const [showFormula, setShowFormula] = useState(false);
+  const [explain, setExplain] = useState<ExplainKey | null>(null);
+  const [explainAnchor, setExplainAnchor] = useState<HTMLElement | null>(null);
   const aifOff = !params.enableAif;
   const slotBypassed = aifOff && slot !== "energy";
 
-  const bMag = Math.hypot(agent.bx, agent.by).toFixed(2);
-  const sig2 = agent.sigma2.toFixed(2);
-  const maskPct = Math.round(agent.maskGap * 100);
-  const expPct = Math.round(agent.exposure * 100);
+  const toggleExplain = (key: ExplainKey, from: HTMLElement) => {
+    setExplainAnchor(from.closest<HTMLElement>(".sr-loop-node"));
+    setExplain((cur) => (cur === key ? null : key));
+  };
+  const explainProps = (key: ExplainKey) => ({
+    explainOpen: explain === key,
+    onExplain: (from: HTMLElement) => toggleExplain(key, from),
+  });
 
-  const hasCliff = params.bmsSelectivity >= 0.45;
-  const hasDef = params.certaintyFeedback >= 0.35;
-  const hasMask = params.conformityCost >= 0.5;
-  const isBinary = params.binaryPrior >= 0.45;
-
-  const meta = {
-    world: {
-      slotType: "slot InteractionSpace<X> · 1 dial + field drops",
-      compactStat: `k=8 · Exp ${expPct}% · Dots ${snapshot.worldCitizens.length}`,
-    },
-    sense: {
-      slotType: "slot BlanketGate<O, W> · 2 weights in Wᵢⱼ",
-      compactStat: `Trust W̄ ${agent.outTrust.toFixed(2)}`,
-    },
-    internal: {
-      slotType: "slot BeliefSpace<B> · 1 prior U_prior(bᵢ)",
-      compactStat: `‖b‖ ${bMag} · σ² ${sig2} · 2D ${Math.round(snapshot.metrics.dimensionality * 100)}%`,
-    },
-    active: {
-      slotType: "slot ActionChannels<A> · 1 dial + sub-model",
-      compactStat: `Mask ${maskPct}% · ${params.enablePlanning ? "G(π) ON" : "myopic"}`,
-    },
-    energy: {
-      slotType: "runtime ActiveInference<X, O, B, A>",
-      compactStat: `F = ${agent.freeEnergy.toFixed(2)} · ${params.enablePlanning ? "H = 5" : "H = 1"}`,
-    },
-  }[slot];
+  const footer: Record<LoopSlotId, string> = {
+    world: `Outside contact for this agent: ${Math.round(agent.exposure * 100)}%`,
+    sense: `This agent's average trust in neighbours: ${Math.round(agent.outTrust * 100)}%`,
+    internal: `Belief strength ${Math.hypot(agent.bx, agent.by).toFixed(2)} · uncertainty ${agent.sigma2.toFixed(2)}`,
+    active: `Hiding ${Math.round(agent.maskGap * 100)}% of its real view · ${params.enablePlanning ? "plans ahead" : "reacts in the moment"}`,
+    energy: "",
+  };
 
   return (
     <div className={`sr-loop-drop-body${slotBypassed ? " bypassed" : ""}`}>
@@ -217,104 +231,73 @@ function SlotDropdownBody({
         </div>
       )}
 
-      <div className="sr-loop-drop-sig">{meta.slotType}</div>
-
-      {/* === WORLD (η): 1 continuous exposure slider + discrete world drops === */}
       {slot === "world" && (
         <>
           <MarkedSlider
-            label="Reality Exposure (Πw)"
+            label="Contact with outside reality"
             value={params.realityExposure}
             left="Sheltered"
-            right="Open World"
-            hint="How strongly outside empirical evidence hits exposed outer-rim agents."
+            right="Fully exposed"
             disabled={slotBypassed}
             onChange={(v) => onChangeParams({ realityExposure: v })}
+            {...explainProps("exposure")}
           />
-          {onTriggerEvent && (
-            <div className={`sr-slot-plug-row${slotBypassed ? " disabled" : ""}`}>
-              <button
-                type="button"
-                className="sr-slot-plug-btn"
-                disabled={slotBypassed}
-                onClick={() => onTriggerEvent("edge_leak")}
-              >
-                + Reality
-              </button>
-              <button
-                type="button"
-                className="sr-slot-plug-btn"
-                disabled={slotBypassed}
-                onClick={() => onTriggerEvent("predator_raid")}
-              >
-                + Predator
-              </button>
-              <button
-                type="button"
-                className="sr-slot-plug-btn"
-                disabled={slotBypassed}
-                onClick={() => onTriggerEvent("wedge")}
-              >
-                + Shock
-              </button>
-            </div>
-          )}
         </>
       )}
 
-      {/* === SENSATION (o): 2 continuous additive weights inside sigmoid gate W_ij === */}
       {slot === "sense" && (
         <div className="sr-drop-stack">
           <MarkedSlider
-            label="Dissent Cliff"
+            label="Sensitivity to disagreement"
             value={params.bmsSelectivity}
-            left="Flat Trust"
-            right="Sharp Cliff"
-            hint="How sharply disagreement cuts off trust in a peer."
+            left="Disagreement barely matters"
+            right="Slight disagreement breaks trust"
             disabled={slotBypassed}
             onChange={(v) => onChangeParams({ bmsSelectivity: v })}
+            {...explainProps("intolerance")}
           />
           <MarkedSlider
-            label="Certainty Deferral"
+            label="Trust in confident people"
             value={params.certaintyFeedback}
-            left="Equal Peers"
-            right="Defer to Core"
-            hint="How much uncertain agents defer to confident ones."
+            left="Everyone counts equally"
+            right="Follow the most certain"
             disabled={slotBypassed}
             onChange={(v) => onChangeParams({ certaintyFeedback: v })}
+            {...explainProps("certainty")}
           />
         </div>
       )}
 
-      {/* === MODEL (μ): 1 continuous prior deformation slider === */}
       {slot === "internal" && (
         <MarkedSlider
-          label="Belief Space Prior (g_bin)"
+          label="Black-and-white thinking"
           value={params.binaryPrior}
-          left="ℝ² Open Plane"
-          right="±e₁ Binary Axis"
-          hint="Smoothly bends the 360° isotropic ring prior into a ±e₁ double-well."
+          left="Nuanced"
+          right="Black or white"
           disabled={slotBypassed}
           onChange={(v) => onChangeParams({ binaryPrior: v })}
+          {...explainProps("binary")}
         />
       )}
 
-      {/* === ACTION (a): 1 continuous mask slider + 1 genuine discrete sub-model switch === */}
       {slot === "active" && (
         <div className="sr-drop-stack">
           <MarkedSlider
-            label="Speech Mask Cost (Πc)"
+            label="Pressure to fit in"
             value={params.conformityCost}
-            left="Honest s ≈ b"
-            right="PIMO Mask"
-            hint="Conformity pressure that lets public speech sᵢ split from private belief bᵢ."
+            left="Say what you think"
+            right="Hide behind a mask"
             disabled={slotBypassed}
             onChange={(v) => onChangeParams({ conformityCost: v })}
+            {...explainProps("mask")}
           />
           <div className={`sr-slot-submodel-row${slotBypassed ? " disabled" : ""}`}>
             <div className="sr-slot-submodel-copy">
-              <strong>Sub-Model · 5-Step Planner G(π)</strong>
-              <span>Plugs in efePlanner: 5 turn arcs × 4 social policies (Risk vs. Curiosity)</span>
+              <strong>
+                Think ahead
+                <ExplainButton open={explain === "planner"} onClick={(from) => toggleExplain("planner", from)} />
+              </strong>
+              <span>Agents plan a few moves ahead instead of only reacting.</span>
             </div>
             <button
               type="button"
@@ -328,160 +311,22 @@ function SlotDropdownBody({
         </div>
       )}
 
-      {/* === ENGINE (min F_i): genuine discrete ON/OFF runtime switch === */}
-      {slot === "energy" && (
-        <div className="sr-mod-list">
-          <button
-            type="button"
-            className={`sr-mod-option${params.enableAif ? " selected" : ""}`}
-            onClick={() => onChangeParams({ enableAif: true })}
-          >
-            <span className="sr-mod-mark">{params.enableAif ? "●" : "○"}</span>
-            <div className="sr-mod-copy">
-              <strong>Active Inference Engine (ON)</strong>
-              <span>Runs all 4 slots through continuous Free Energy minimization.</span>
-            </div>
-          </button>
-          <button
-            type="button"
-            className={`sr-mod-option${!params.enableAif ? " selected" : ""}`}
-            onClick={() => onChangeParams({ enableAif: false })}
-          >
-            <span className="sr-mod-mark">{!params.enableAif ? "●" : "○"}</span>
-            <div className="sr-mod-copy">
-              <strong>Passive Brownian Drift (OFF)</strong>
-              <span>Disconnects the loop — agents drift randomly with zero inference.</span>
-            </div>
-          </button>
-        </div>
-      )}
-
-      {/* Footer: live telemetry + inline Formula drawer toggle */}
       <div className="sr-loop-drop-foot">
-        <span className="sr-loop-drop-stat">{meta.compactStat}</span>
-        <button
-          type="button"
-          className={`sr-slot-formula-toggle${showFormula ? " open" : ""}`}
-          onClick={() => setShowFormula((v) => !v)}
-        >
-          {showFormula ? "▾ Formula" : "▸ Formula"}
-        </button>
+        <span className="sr-loop-drop-stat">{footer[slot]}</span>
       </div>
 
-      {/* Inline live formula (updates immediately while dragging sliders!) */}
-      {showFormula && (
-        <div className="sr-slot-formula-box">
-          {slot === "world" && (
-            <div className="sr-m-display drop-eq">
-              <MVar v="Π" sub="w" roman />
-              <MOp>∝</MOp>
-              <MVar v="exp" roman />(<MVar v="x" sub="i" vec />)
-              <MOp>·</MOp>
-              <MVar v="Reality" roman />
-            </div>
-          )}
-          {slot === "sense" && (
-            <div className="sr-m-display drop-eq">
-              <MVar v="W" sub="ij" />
-              <MOp>=</MOp>
-              <MVar v="σ" roman />(
-              <MVar v="C" sub="0" />
-              <span style={{ opacity: hasCliff ? 1 : 0.36, display: "inline-flex", alignItems: "center" }}>
-                <MOp>−</MOp>
-                <MFrac num="1" den="2" compact />
-                <MVar v="Π" sub="bms" roman />
-                <MNorm>
-                  <MVar v="b" sub="i" vec />
-                  <MOp>−</MOp>
-                  <MVar v="s" sub="j" vec />
-                </MNorm>
-              </span>
-              <span style={{ opacity: hasDef ? 1 : 0.36, display: "inline-flex", alignItems: "center" }}>
-                <MOp>+</MOp>
-                <MVar v="α" />
-                <MOp>ln</MOp>
-                <MFrac num={<MVar v="σ" sub="i" sup="2" />} den={<MVar v="σ" sub="j" sup="2" />} compact />
-              </span>
-              )
-            </div>
-          )}
-          {slot === "internal" && (
-            <div className="sr-slot-math-stack">
-              <div className="sr-m-display drop-eq">
-                <MFrac num={<>d<MVar v="b" sub="i" vec /></>} den="dt" />
-                <MOp>=</MOp>
-                <span style={{ opacity: 0.65 }}>f<sub className="sr-m-sub">sense</sub></span>
-                <MOp>−</MOp>
-                <span style={{ color: AIF_ROLES.internal.color }}>
-                  <MVar v="∇" sub="b" roman />
-                  <MVar v="U" sub="prior" />
-                </span>
-              </div>
-              <div className="sr-m-display sub-eq" style={{ color: AIF_ROLES.internal.color }}>
-                {!isBinary ? (
-                  <>
-                    <MVar v="U" sub="prior" />(<MVar v="b" vec />)
-                    <MOp>=</MOp>
-                    <MFrac num="1" den="2" compact />
-                    <MVar v="κ" />
-                    (‖<MVar v="b" vec />‖ − <MVar v="r" sub="0" />)
-                    <sup className="sr-m-sup">2</sup>
-                    <span className="sr-slot-eq-tag">360° ring</span>
-                  </>
-                ) : (
-                  <>
-                    (−<MVar v="g" />(<MVar v="b" sub="x" /> − 0.88 tanh 4.2<MVar v="b" sub="x" />), −1.45<MVar v="g" /><MVar v="b" sub="y" />)
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-          {slot === "active" && (
-            <div className="sr-m-display drop-eq">
-              <MVar v="a" sub="x" vec />
-              <MOp>=</MOp>
-              <MOp>−</MOp>
-              <MVar v="∇" sub="x" roman />
-              <MVar v="F" sub="i" />
-              <span style={{ opacity: hasMask ? 1 : 0.36, display: "inline-flex", alignItems: "center" }}>
-                <MOp>,</MOp>
-                <MFrac num={<>d<MVar v="s" sub="i" vec /></>} den="dt" />
-                <MOp>=</MOp>
-                <MOp>−</MOp>
-                <MFrac num={<>∂<MVar v="F" sub="i" /></>} den={<>∂<MVar v="s" sub="i" vec /></>} />
-              </span>
-              {params.enablePlanning && (
-                <span style={{ color: "#6ee7b7", display: "inline-flex", alignItems: "center" }}>
-                  <MOp>,</MOp>
-                  <MVar v="min" roman /> <MVar v="G" />(<MVar v="π" />)
-                </span>
-              )}
-            </div>
-          )}
-          {slot === "energy" && (
-            <div className="sr-m-display drop-eq">
-              {aifOff ? (
-                <span style={{ color: "#fca5a5" }}>
-                  Runtime OFF · passive drift (F ignored)
-                </span>
-              ) : (
-                <>
-                  <MVar v="F" sub="i" />
-                  <MOp>=</MOp>
-                  <MVar v="World" roman />
-                  <MOp>+</MOp>
-                  <MVar v="Peers" roman />
-                  <MOp>+</MOp>
-                  <span style={{ color: AIF_ROLES.internal.color }}>
-                    <MVar v="U" sub="prior" />
-                  </span>
-                  <MOp>+</MOp>
-                  <MVar v="Mask" roman />
-                </>
-              )}
-            </div>
-          )}
-        </div>
+      {explain && (
+        <SlotExplainerPanel
+          key={explain}
+          which={explain}
+          anchor={explainAnchor}
+          params={params}
+          agent={agent}
+          snapshot={snapshot}
+          W={W}
+          onTry={onTryScenario}
+          onClose={() => setExplain(null)}
+        />
       )}
     </div>
   );
@@ -504,7 +349,8 @@ export function ActiveInferenceLoop({
   onSelectSlot,
   snapshot,
   onChangeParams,
-  onTriggerEvent,
+  W,
+  onTryScenario,
   compactHeader = false,
   large = false,
 }: LoopProps) {
@@ -518,7 +364,9 @@ export function ActiveInferenceLoop({
   useEffect(() => {
     if (!openSlot || !onSelectSlot) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (stageRef.current && !stageRef.current.contains(e.target as Node)) {
+      const target = e.target as Element;
+      if (target.closest?.(`[${EXPLAINER_ATTR}]`)) return;
+      if (stageRef.current && !stageRef.current.contains(target)) {
         onSelectSlot(null);
       }
     };
@@ -650,7 +498,7 @@ export function ActiveInferenceLoop({
             Composable Loop · Agent #{agent.id}
           </span>
           <span className="sr-aif-loop-hint">
-            {aifOff ? "Loop OFF · click center to reconnect" : "Click any box to trace or tune"}
+            {aifOff ? "Loop OFF · flip the switch to reconnect" : "Click any box to trace or tune"}
           </span>
         </div>
       )}
@@ -662,6 +510,23 @@ export function ActiveInferenceLoop({
           if (openSlot && e.target === e.currentTarget) onSelectSlot?.(null);
         }}
       >
+        {/* The one on/off control for the whole loop */}
+        {onChangeParams && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!aifOff}
+            className={`sr-loop-power${aifOff ? " off" : ""}`}
+            onClick={() => onChangeParams({ enableAif: aifOff })}
+            title={aifOff ? "Turn the loop on: agents sense, infer and act" : "Turn the loop off: agents just drift randomly"}
+          >
+            <span className="sr-loop-power-track" aria-hidden="true">
+              <span className="sr-loop-power-knob" />
+            </span>
+            <span className="sr-loop-power-label">Loop {aifOff ? "off" : "on"}</span>
+          </button>
+        )}
+
         {/* Background SVG: Markov Blanket frame + 4 flow arrows (stays visible behind open boxes) */}
         <svg
           viewBox="0 0 468 220"
@@ -802,9 +667,10 @@ export function ActiveInferenceLoop({
                   slot={spec.id}
                   agent={agent}
                   snapshot={snapshot}
+                  W={W}
+                  onTryScenario={onTryScenario}
                   params={params}
                   onChangeParams={onChangeParams}
-                  onTriggerEvent={onTriggerEvent}
                 />
               )}
             </div>
@@ -831,9 +697,10 @@ export function ActiveInferenceLoop({
           <button
             type="button"
             className="sr-loop-node-head energy"
-            aria-expanded={interactiveDropdown ? energyOpen : undefined}
-            onClick={() => toggleSlot("energy")}
-            title={interactiveDropdown ? "Toggle or inspect Free Energy engine" : "Highlight Free Energy equation"}
+            onClick={() => {
+              if (!interactiveDropdown) toggleSlot("energy");
+            }}
+            title={interactiveDropdown ? "Free energy: what every agent tries to keep low" : "Highlight Free Energy equation"}
           >
             <span className="sr-loop-node-labels center">
               <strong
@@ -846,27 +713,8 @@ export function ActiveInferenceLoop({
                 F = {agent.freeEnergy.toFixed(2)}
               </span>
             </span>
-            {interactiveDropdown && energyOpen && (
-              <span
-                className="sr-loop-node-chev open"
-                style={{ color: energyColor, borderLeftColor: "rgba(148, 163, 184, 0.24)" }}
-              >
-                <ChevronDownIcon rotated size={16} />
-              </span>
-            )}
           </button>
 
-          {energyOpen && snapshot && onChangeParams && (
-            <SlotDropdownBody
-              key="energy"
-              slot="energy"
-              agent={agent}
-              snapshot={snapshot}
-              params={params}
-              onChangeParams={onChangeParams}
-              onTriggerEvent={onTriggerEvent}
-            />
-          )}
         </div>
       </div>
     </div>

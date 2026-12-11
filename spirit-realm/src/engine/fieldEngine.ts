@@ -373,11 +373,11 @@ export interface LabDialMeta {
 }
 
 export const LAB_DIAL_META: LabDialMeta[] = [
-  { key: "certaintyFeedback", label: "Trust in Certainty (α)", shortLabel: "Certainty (α)", core: true },
-  { key: "bmsSelectivity", label: "Intolerance of Dissent (Π_bms)", shortLabel: "Intolerance (Π)", core: true },
-  { key: "binaryPrior", label: "Binary Worldview (Either-Or)", shortLabel: "Binary Axis", core: true },
-  { key: "conformityCost", label: "Pressure to Fit In (Mask)", shortLabel: "Mask Pressure", core: true },
-  { key: "realityExposure", label: "Reality Exposure", shortLabel: "Reality Exp.", core: true },
+  { key: "certaintyFeedback", label: "Trust in confident people", shortLabel: "Trust confident", core: true },
+  { key: "bmsSelectivity", label: "Sensitivity to disagreement", shortLabel: "Disagree. sens.", core: true },
+  { key: "binaryPrior", label: "Black-and-white thinking", shortLabel: "Black & white", core: true },
+  { key: "conformityCost", label: "Pressure to fit in", shortLabel: "Fit-in pressure", core: true },
+  { key: "realityExposure", label: "Contact with outside reality", shortLabel: "Outside reality", core: true },
   { key: "predatorSusceptibility", label: "Predator Susceptibility (χ)", shortLabel: "Pred. Susc. (χ)", core: false },
   { key: "predatorConfidence", label: "Predator Confidence (1/σₚ²)", shortLabel: "Pred. Conf.", core: false },
   { key: "apostateDrive", label: "Apostate Drive (ρ)", shortLabel: "Apostate (ρ)", core: false },

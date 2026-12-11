@@ -95,7 +95,6 @@ function smoothstep(x: number): number {
 
 export default function App() {
   const [stepIdx, setStepIdx] = useState(0);
-  const lastMathStepRef = useRef(1);
   const [params, setParams] = useState<FieldParams>(() => ({ ...DEFAULT_FIELD_PARAMS }));
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [selectedEntity, setSelectedEntity] = useState<FieldEntitySelection | null>(null);
@@ -621,20 +620,6 @@ export default function App() {
     [],
   );
 
-  const handleToggleAif = useCallback(() => {
-    const eng = engineRef.current;
-    if (!eng) return;
-    const nextOn = !paramsRef.current.enableAif;
-    const next: FieldParams = { ...paramsRef.current, enableAif: nextOn };
-    paramsRef.current = next;
-    setParams(next);
-    eng.setParams({ enableAif: nextOn });
-    setSnapshot(eng.snapshot());
-    const live = eng.liveView();
-    canvasDrawRef.current?.(live, next);
-    pipDrawRef.current?.(live, next);
-    setPlaying(true);
-  }, []);
 
   const handleAddInfluence = useCallback((x?: number, y?: number) => {
     const eng = engineRef.current;
@@ -817,22 +802,17 @@ export default function App() {
     setPlaying(true);
   }, []);
 
-  const handleReshuffleSeed = useCallback(() => {
-    seedRef.current += 59;
-    handleReset();
-  }, [handleReset]);
-
   const eng = engineRef.current!;
   const m = snapshot.metrics;
   const primarySelectedId =
     selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : null;
   const handleSelectStepIdx = useCallback((idx: number) => {
     setStepIdx(idx);
-    if (idx > 0) lastMathStepRef.current = Math.min(6, idx);
   }, []);
   const isMathTour = stepIdx > 0;
-  const leftPanelInsetPx = isMathTour ? 528 : 372;
-  const canvasCenterOffsetPx = Math.round((leftPanelInsetPx - 314) / 2);
+  // Flush layout: panels touch the window edges (left panel 344 or 500 px, right dock 288 px)
+  const leftPanelInsetPx = isMathTour ? 500 : 344;
+  const canvasCenterOffsetPx = Math.round((leftPanelInsetPx - 288) / 2);
 
   return (
     <div className="sr-app">
@@ -873,6 +853,7 @@ export default function App() {
         onPlaceEntity={handlePlaceEntity}
         onSelectEntity={handleSelectEntity}
         onHealAll={handleHealAll}
+        onTriggerEvent={handleTriggerEvent}
       />
 
       {/* Only show a compact return pill when a PiP has been expanded onto the main canvas */}
@@ -899,38 +880,7 @@ export default function App() {
         <div className="sr-brand">
           <span className="sr-logo-orb" />
           <h1>Spirit Realm</h1>
-          <nav className="sr-mode-switch" aria-label="Workspace mode">
-            <button
-              type="button"
-              className={stepIdx === 0 ? "active" : ""}
-              onClick={() => handleSelectStepIdx(0)}
-              title="Converged Spirit Lab: all continuous laws, preset glides, events & influences"
-            >
-              Spirit Lab
-            </button>
-            <button
-              type="button"
-              className={stepIdx > 0 ? "active" : ""}
-              onClick={() => handleSelectStepIdx(lastMathStepRef.current)}
-              title="6-chapter Active Inference Toolkit Tour: dials first, loop under the hood, math on demand"
-            >
-              Toolkit Tour
-            </button>
-          </nav>
 
-          <button
-            type="button"
-            className={`sr-aif-btn${params.enableAif ? " on" : " off"}`}
-            onClick={handleToggleAif}
-            title={
-              params.enableAif
-                ? "Active Inference ON — click to turn OFF and watch passive Brownian drift with zero intelligence/agency"
-                : "Active Inference OFF (Passive Brownian Drift) — click to activate Free Energy minimization and watch alignment crystallize!"
-            }
-          >
-            <span className="sr-aif-dot" aria-hidden="true" />
-            {params.enableAif ? "AIF: ON" : "AIF: OFF"}
-          </button>
 
           <button
             type="button"
@@ -987,7 +937,7 @@ export default function App() {
             </div>
           )}
           {m.enragedCount > 0 && (
-            <div className="sr-hud-pill" title="Environment passersby enraged by Binary Worldview backlash into counter-predators">
+            <div className="sr-hud-pill" title="Environment passersby enraged by black-and-white backlash into counter-predators">
               <span>Enraged</span>
               <strong className="orange">{m.enragedCount}</strong>
             </div>
@@ -1040,8 +990,6 @@ export default function App() {
         snapshot={snapshot}
         W={eng.W}
         selectedId={primarySelectedId}
-        selectedCount={selectedIds.length}
-        projection={projection}
         activePreset={activePreset}
         onSelectPreset={setActivePreset}
         glideView={glideView}
@@ -1051,13 +999,10 @@ export default function App() {
         onGlideToggleHold={handleGlideToggleHold}
         onGlideReplay={handleGlideReplay}
         onSelectAgent={handleSelectAgent}
-        onPinBelief={handlePinBelief}
-        onChangeProjection={setProjection}
         onTransitionTo={handleTransitionTo}
         onChangeParams={handleChangeParams}
         onTriggerEvent={handleTriggerEvent}
         onResetLesson={handleResetLesson}
-        onResetFreshSeed={handleReshuffleSeed}
       />
 
       {/* Unified Collapsible Right Lens Sidebar (Belief Space PiP, Emergent Tree PiP, Mind, Forces, Errors, Bowls) */}

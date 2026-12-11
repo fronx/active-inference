@@ -775,7 +775,7 @@ export function FieldCanvas({
         ctx.fillStyle = "rgba(148, 163, 184, 0.52)";
         ctx.textAlign = "center";
         ctx.fillText(
-          "Flat egalitarian graph — raise Trust in Certainty (α) to watch tiers self-assemble",
+          "Flat egalitarian graph — raise Trust in confident people to watch tiers self-assemble",
           vp.cx,
           vp.padTop + 26,
         );

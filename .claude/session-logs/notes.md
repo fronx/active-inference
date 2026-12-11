@@ -1,5 +1,31 @@
 # Session Notes
 
+## [spirit-realm-ui] 2026-12-11
+**Focus**: Simplify the Spirit Realm UI: plain language, progressive disclosure, one page
+**Status**: in-progress
+
+### Accomplished
+- Loop boxes use plain names tied to the math: Sensitivity to disagreement (Π, gap between what a neighbour says and what I believe), Trust in confident people (α), Black-and-white thinking (Nuanced ↔ Black or white), Pressure to fit in, Contact with outside reality. Same names across Lab sidebar, chapter text, per-agent menus, glide bar, math sheet.
+- Closed boxes show named bands at engine thresholds (e.g. Model: Nuanced <22%, Leaning two-sided, Black & white ≥45%) instead of percentages.
+- Each control has a "?" opening a floating "How it works" panel: plain explanation → low/high → curve → live group diagram + "Try it" scenario → "Show the math" with every symbol explained.
+- Chapters 02–06 folded into those panels (diagrams + scenarios in `loopScenarios.ts`); one page with a Flat ↔ Model view switch replaces the Spirit Lab / Toolkit Tour modes.
+- One loop on/off switch on the loop itself (removed AIF pill, chapter button pair, centre-box menu); Lab shows a "Turn on" banner when off.
+- Map toolbar: ▲ ◎ ◆ placeables + Prophet · Shock · Expose apex events, flat (no nested outlines) with tooltips. Dropped Predator raid (= placing ▲) and Leak (= placing ◎).
+- Flush layout: panels against window edges, hairline borders, CSS vars `--sr-bar-h` / `--sr-dock-w`.
+
+### Open Threads
+- Regime headline in Flat view ("Living Flock") is an interpretation, not a description — replace with a descriptive label
+- Curves exist only for the two Sensation controls; others show live diagrams but no shape curve
+- "New seed" (reshuffle) button was dropped with chapter 05 — re-add next to Reset if wanted
+- App.tsx canvas insets (344/500, 288) must be kept in sync with CSS by hand
+- 5 pre-existing lint errors in App.tsx, 4 in FieldCanvas.tsx
+
+### Key Locations
+- `spirit-realm/src/components/SlotExplainer.tsx` — How-it-works panel, curves, symbol tables
+- `spirit-realm/src/components/loopScenarios.ts` — Try-it scenarios (former chapters 02–06)
+- `spirit-realm/src/components/ActiveInferenceLoop.tsx` — loop boxes, band labels, power switch
+- `spirit-realm/src/components/EntityToolbar.tsx` — map toolbar
+
 ## [psychology-web-ui] 2026-03-31
 **Focus**: Interactive browser UI for psychology active inference model
 **Status**: in-progress

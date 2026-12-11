@@ -225,6 +225,37 @@ export default function App() {
     setPlaying(true);
   }, []);
 
+  const handleResetLesson = useCallback(
+    (patch: Partial<FieldParams>, warmupSec = 0, afterEvent?: FieldEventKind) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      glideRef.current = null;
+      setActiveMorphLabel(null);
+      const next: FieldParams = { ...DEFAULT_FIELD_PARAMS, ...patch };
+      eng.reset(next, seedRef.current);
+      if (warmupSec > 0) {
+        const steps = Math.round(warmupSec / 0.03);
+        for (let k = 0; k < steps; k++) eng.step(0.03);
+      }
+      let nextParams = next;
+      let nextFocal: number | null = null;
+      if (afterEvent) {
+        const { focalId, beaconPatch } = eng.triggerEvent(afterEvent);
+        if (beaconPatch) nextParams = { ...next, ...beaconPatch };
+        if (focalId !== null) nextFocal = focalId;
+      }
+      paramsRef.current = nextParams;
+      setParams(nextParams);
+      setSelectedId(nextFocal);
+      setSnapshot(eng.snapshot());
+      const live = eng.liveView();
+      canvasDrawRef.current?.(live, nextParams);
+      pipDrawRef.current?.(live, nextParams);
+      setPlaying(true);
+    },
+    [],
+  );
+
   const handleTransitionTo = useCallback((req: FieldTransitionRequest) => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -503,6 +534,7 @@ export default function App() {
           onTransitionTo={handleTransitionTo}
           onChangeParams={handleChangeParams}
           onTriggerEvent={handleTriggerEvent}
+          onResetLesson={handleResetLesson}
           onOpenLab={() => setMode("lab")}
           onResetFreshSeed={handleReshuffleSeed}
         />

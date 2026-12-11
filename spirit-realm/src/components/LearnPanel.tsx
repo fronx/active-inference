@@ -34,9 +34,174 @@ interface Props {
   onTransitionTo: (req: FieldTransitionRequest) => void;
   onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
   onTriggerEvent: (kind: FieldEventKind) => void;
+  onResetLesson: (
+    patch: Partial<FieldParams>,
+    warmupSec?: number,
+    afterEvent?: FieldEventKind,
+  ) => void;
   onOpenLab: () => void;
   onResetFreshSeed: () => void;
 }
+
+interface LessonResetSpec {
+  params: Partial<FieldParams>;
+  warmupSec?: number;
+  afterEvent?: FieldEventKind;
+}
+
+const LESSON_RESETS: Record<string, LessonResetSpec> = {
+  apps: {
+    params: {
+      certaintyFeedback: 0,
+      bmsSelectivity: 0.18,
+      binaryPrior: 0,
+      conformityCost: 0.16,
+      realityExposure: 0.18,
+      enablePlanning: false,
+      predatorSusceptibility: 0,
+      apostateDrive: 0,
+      beaconActive: true,
+      beaconMode: "predator",
+      beaconX: 0.28,
+      beaconY: 0.04,
+      beaconRadius: 0.23,
+    },
+  },
+  error: {
+    params: {
+      certaintyFeedback: 0,
+      bmsSelectivity: 0.16,
+      binaryPrior: 0,
+      conformityCost: 0.12,
+      realityExposure: 0.62,
+      enablePlanning: false,
+      predatorSusceptibility: 0,
+      apostateDrive: 0,
+      beaconActive: false,
+    },
+    warmupSec: 1.5,
+    afterEvent: "edge_leak",
+  },
+  tension: {
+    params: {
+      certaintyFeedback: 0.86,
+      bmsSelectivity: 0.34,
+      binaryPrior: 0,
+      conformityCost: 0.35,
+      realityExposure: 0.68,
+      enablePlanning: false,
+      predatorSusceptibility: 0,
+      apostateDrive: 0,
+      beaconActive: false,
+    },
+    warmupSec: 4.5,
+    afterEvent: "edge_leak",
+  },
+  action: {
+    params: {
+      certaintyFeedback: 0.90,
+      bmsSelectivity: 0.36,
+      binaryPrior: 0,
+      conformityCost: 0.94,
+      realityExposure: 0.72,
+      enablePlanning: false,
+      predatorSusceptibility: 0,
+      apostateDrive: 0,
+      beaconActive: false,
+    },
+    warmupSec: 4.5,
+    afterEvent: "edge_leak",
+  },
+  bms: {
+    params: {
+      certaintyFeedback: 0,
+      bmsSelectivity: 0.86,
+      binaryPrior: 0,
+      conformityCost: 0.30,
+      realityExposure: 0.08,
+      enablePlanning: false,
+      predatorSusceptibility: 0,
+      apostateDrive: 0,
+      beaconActive: false,
+    },
+    warmupSec: 1.5,
+  },
+  plural: {
+    params: {
+      certaintyFeedback: 0.02,
+      bmsSelectivity: 0.88,
+      binaryPrior: 0,
+      conformityCost: 0.30,
+      realityExposure: 0.06,
+      enablePlanning: false,
+      predatorSusceptibility: 0,
+      apostateDrive: 0,
+      beaconActive: false,
+    },
+    warmupSec: 1.5,
+    afterEvent: "wedge",
+  },
+  deferral: {
+    params: {
+      certaintyFeedback: 0.92,
+      bmsSelectivity: 0.34,
+      binaryPrior: 0,
+      conformityCost: 0.82,
+      realityExposure: 0.78,
+      enablePlanning: false,
+      predatorSusceptibility: 0,
+      apostateDrive: 0,
+      beaconActive: false,
+    },
+    warmupSec: 4.8,
+  },
+  gpi: {
+    params: {
+      certaintyFeedback: 0,
+      bmsSelectivity: 0.18,
+      binaryPrior: 0,
+      conformityCost: 0.22,
+      realityExposure: 0.22,
+      enablePlanning: true,
+      predatorSusceptibility: 0,
+      apostateDrive: 0,
+      beaconActive: true,
+      beaconMode: "predator",
+      beaconX: 0.34,
+      beaconY: 0.02,
+      beaconRadius: 0.23,
+    },
+    warmupSec: 1.2,
+  },
+  reciprocal: {
+    params: {
+      certaintyFeedback: 0.90,
+      bmsSelectivity: 0.36,
+      binaryPrior: 0,
+      conformityCost: 0.84,
+      realityExposure: 0.76,
+      enablePlanning: false,
+      predatorSusceptibility: 0.88,
+      apostateDrive: 0.88,
+      beaconActive: false,
+    },
+    warmupSec: 4.8,
+  },
+  compose: {
+    params: {
+      certaintyFeedback: 0.92,
+      bmsSelectivity: 0.34,
+      binaryPrior: 0,
+      conformityCost: 0.82,
+      realityExposure: 0.78,
+      enablePlanning: false,
+      predatorSusceptibility: 0,
+      apostateDrive: 0,
+      beaconActive: false,
+    },
+    warmupSec: 4.5,
+  },
+};
 
 interface LessonMeta {
   id: string;
@@ -191,6 +356,7 @@ export function LearnPanel({
   onTransitionTo,
   onChangeParams,
   onTriggerEvent,
+  onResetLesson,
   onOpenLab,
   onResetFreshSeed,
 }: Props) {
@@ -228,6 +394,8 @@ export function LearnPanel({
           binaryPrior: 0,
           conformityCost: 0.12,
           realityExposure: 0.62,
+          predatorSusceptibility: 0,
+          apostateDrive: 0,
           beaconActive: true,
           beaconMode: "reality",
           beaconRadius: 0.16,
@@ -245,6 +413,8 @@ export function LearnPanel({
           binaryPrior: 0,
           conformityCost: 0.35,
           realityExposure: 0.68,
+          predatorSusceptibility: 0,
+          apostateDrive: 0,
           beaconActive: true,
           beaconMode: "reality",
           beaconRadius: 0.14,
@@ -262,6 +432,8 @@ export function LearnPanel({
           binaryPrior: 0,
           conformityCost: 0.94,
           realityExposure: 0.72,
+          predatorSusceptibility: 0,
+          apostateDrive: 0,
           beaconActive: true,
           beaconMode: "reality",
           beaconRadius: 0.135,
@@ -280,6 +452,8 @@ export function LearnPanel({
           binaryPrior: 0,
           conformityCost: 0.30,
           realityExposure: 0.08,
+          predatorSusceptibility: 0,
+          apostateDrive: 0,
           beaconActive: false,
         },
         duration: 2.2,
@@ -295,6 +469,8 @@ export function LearnPanel({
           binaryPrior: 0,
           conformityCost: 0.30,
           realityExposure: 0.06,
+          predatorSusceptibility: 0,
+          apostateDrive: 0,
           beaconActive: false,
         },
         duration: 2.2,
@@ -310,6 +486,8 @@ export function LearnPanel({
           binaryPrior: 0,
           conformityCost: 0.82,
           realityExposure: 0.78,
+          predatorSusceptibility: 0,
+          apostateDrive: 0,
           beaconActive: false,
         },
         duration: 2.4,
@@ -355,6 +533,13 @@ export function LearnPanel({
     }
   };
 
+  const handleResetCurrentLesson = () => {
+    const spec = LESSON_RESETS[lesson.id];
+    if (spec) {
+      onResetLesson(spec.params, spec.warmupSec ?? 0, spec.afterEvent);
+    }
+  };
+
   const bmsOn = params.bmsSelectivity > 0.62;
   const binaryOn = params.binaryPrior > 0.45;
   const maskOn = params.conformityCost > 0.65;
@@ -392,7 +577,17 @@ export function LearnPanel({
 
       <div className="sr-controls-scroll sr-essay-body">
         <div className="sr-essay-head">
-          <span className={`sr-seam-badge ${lesson.badgeKind}`}>{lesson.badge}</span>
+          <div className="sr-essay-head-row">
+            <span className={`sr-seam-badge ${lesson.badgeKind}`}>{lesson.badge}</span>
+            <button
+              type="button"
+              className="sr-lesson-reset-btn"
+              onClick={handleResetCurrentLesson}
+              title={`Restore a fresh, healthy setup for Step ${lesson.num}`}
+            >
+              ↺ Reset Step
+            </button>
+          </div>
           <h3>{lesson.title}</h3>
           <p className="sr-essay-prose">{lesson.summary}</p>
         </div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type {
   HighlightTerm,
   RealmParams,
@@ -22,6 +22,8 @@ interface Props {
   onSelect: (entity: SelectedEntity) => void;
   onMoveBeacon: (x: number, y: number) => void;
   onDragBeaconState?: (dragging: boolean) => void;
+  /** Registers zero-React imperative 60fps draw callback for the main rAF loop */
+  registerDraw?: (fn: ((snap: RealmSnapshot, p: RealmParams) => void) | null) => void;
 }
 
 /** Map epistemic scalar in [-1, +1] to cyan (external reality) <-> slate (neutral) <-> rose-crimson (spirit). */
@@ -165,47 +167,100 @@ export function RealmCanvas({
   onSelect,
   onMoveBeacon,
   onDragBeaconState,
+  registerDraw,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingBeaconRef = useRef(false);
   const vpRef = useRef<Viewport>({ w: 1200, h: 760, cx: 600, cy: 380, scale: 420 });
+  const sizeRef = useRef<{ w: number; h: number }>({ w: 1200, h: 760 });
+  const latestSnapRef = useRef<RealmSnapshot>(snapshot);
+  const uiStateRef = useRef({ selected, hasRightPanel, layer, highlightTerm });
+  const bgCacheRef = useRef<{
+    canvas: HTMLCanvasElement;
+    key: string;
+  } | null>(null);
 
-  // Draw snapshot cleanly whenever it updates
+  uiStateRef.current = { selected, hasRightPanel, layer, highlightTerm };
+
+  // Track canvas CSS size cleanly via ResizeObserver (ZERO per-frame getBoundingClientRect reflows!)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const syncSize = () => {
+      const w = Math.max(1, Math.round(canvas.clientWidth));
+      const h = Math.max(1, Math.round(canvas.clientHeight));
+      sizeRef.current = { w, h };
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
+
+  const drawFrame = useCallback((snap: RealmSnapshot, curParams: RealmParams) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    const cw = Math.max(1, Math.round(rect.width));
-    const ch = Math.max(1, Math.round(rect.height));
-    if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
-      canvas.width = Math.round(cw * dpr);
-      canvas.height = Math.round(ch * dpr);
+    latestSnapRef.current = snap;
+    const {
+      selected: curSelected,
+      hasRightPanel: curHasRight,
+      layer: curLayer,
+      highlightTerm: curHighlight,
+    } = uiStateRef.current;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = sizeRef.current.w;
+    const ch = sizeRef.current.h;
+    const targetW = Math.round(cw * dpr);
+    const targetH = Math.round(ch * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const vp = getViewport(cw, ch, hasRightPanel, layer);
+    const vp = getViewport(cw, ch, curHasRight, curLayer);
     vpRef.current = vp;
 
-    // 1. Deep Luminous Obsidian Studio backdrop
-    const bg = ctx.createRadialGradient(vp.cx, vp.cy - 40, 20, vp.cx, vp.cy, Math.max(cw, ch) * 0.72);
-    bg.addColorStop(0, "#0f1729");
-    bg.addColorStop(0.55, "#090d16");
-    bg.addColorStop(1, "#05070d");
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, cw, ch);
+    // 1. Cached Obsidian Backdrop + Spatial Depth Dots (rebuilt ONLY on resize/panel/layer change!)
+    const bgKey = `${cw}x${ch}@${dpr}:${curHasRight ? 1 : 0}:${curLayer}`;
+    if (!bgCacheRef.current || bgCacheRef.current.key !== bgKey) {
+      const off = bgCacheRef.current?.canvas ?? document.createElement("canvas");
+      off.width = targetW;
+      off.height = targetH;
+      const bctx = off.getContext("2d", { alpha: false });
+      if (bctx) {
+        bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const bg = bctx.createRadialGradient(vp.cx, vp.cy - 40, 20, vp.cx, vp.cy, Math.max(cw, ch) * 0.72);
+        bg.addColorStop(0, "#0f1729");
+        bg.addColorStop(0.55, "#090d16");
+        bg.addColorStop(1, "#05070d");
+        bctx.fillStyle = bg;
+        bctx.fillRect(0, 0, cw, ch);
 
-    // Subtle spatial depth dots
-    ctx.fillStyle = "rgba(148, 163, 184, 0.08)";
-    const gridStep = 44;
-    for (let gx = (vp.cx % gridStep); gx < cw; gx += gridStep) {
-      for (let gy = (vp.cy % gridStep); gy < ch; gy += gridStep) {
-        ctx.fillRect(gx, gy, 1.2, 1.2);
+        bctx.fillStyle = "rgba(148, 163, 184, 0.08)";
+        const gridStep = 44;
+        for (let gx = vp.cx % gridStep; gx < cw; gx += gridStep) {
+          for (let gy = vp.cy % gridStep; gy < ch; gy += gridStep) {
+            bctx.fillRect(gx, gy, 1.2, 1.2);
+          }
+        }
       }
+      bgCacheRef.current = { canvas: off, key: bgKey };
     }
+
+    // Blit cached backdrop in 1 GPU copy (0 gradient allocs, 0 dot loops!)
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(bgCacheRef.current.canvas, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const params = curParams;
+    const snapshot = snap;
+    const selected = curSelected;
+    const layer = curLayer;
+    const highlightTerm = curHighlight;
 
     const spiritVis = Math.max(0, Math.min(1, params.normativeSpirit));
     const tribeVis = Math.max(0, Math.min(1, snapshot.whole.polarization * (1 - spiritVis * 1.1)));
@@ -478,26 +533,30 @@ export function RealmCanvas({
         const midY = (wy + uy) * 0.5;
         ctx.bezierCurveTo(wx, midY, ux, midY, ux, uy - 16);
         if (isSpiritHighlight) {
+          // 2-pass luminous glow stroke (zero Skia offscreen shadowBlur!)
+          ctx.strokeStyle = "rgba(244, 63, 94, 0.28)";
+          ctx.lineWidth = 10;
+          ctx.stroke();
           ctx.strokeStyle = "rgba(251, 113, 133, 0.98)";
-          ctx.lineWidth = 4.6;
-          ctx.shadowColor = "#f43f5e";
-          ctx.shadowBlur = 14;
+          ctx.lineWidth = 4.2;
         } else if (severed) {
           ctx.setLineDash([4, 6]);
           ctx.strokeStyle = `rgba(148, 163, 184, ${(isErrorLayer ? 0.12 : 0.14) * spiritVis})`;
           ctx.lineWidth = 1.1;
         } else if (isErrorLayer) {
-          // Layer 2: Precision = lineWidth (W_u^2), Surprise = glow brightness!
+          // Layer 2: Precision = lineWidth (W_u^2), Surprise = 2-pass glow!
           const intensity = Math.min(1, unitXi / 1.1);
+          const baseW = 1.0 + 3.6 * Wu * Wu * spiritVis;
+          if (intensity > 0.35) {
+            ctx.strokeStyle = `rgba(244, 63, 94, ${0.24 * intensity})`;
+            ctx.lineWidth = baseW + 6 * intensity;
+            ctx.stroke();
+          }
           ctx.strokeStyle =
             intensity > 0.22
               ? `rgba(251, 113, 133, ${0.22 + 0.76 * intensity})`
               : `rgba(148, 163, 184, ${0.11 + 0.14 * Wu})`;
-          ctx.lineWidth = 1.0 + 3.6 * Wu * Wu * spiritVis;
-          if (intensity > 0.35) {
-            ctx.shadowColor = "#f43f5e";
-            ctx.shadowBlur = 10 * intensity;
-          }
+          ctx.lineWidth = baseW;
         } else {
           ctx.strokeStyle = beliefColor(unit.consensus, (0.18 + 0.62 * Wu) * spiritVis);
           ctx.lineWidth = 1.2 + 3.2 * Wu * spiritVis;
@@ -545,9 +604,11 @@ export function RealmCanvas({
                 ? "#fb7185"
                 : "#34d399";
           ctx.strokeStyle = hColor;
-          ctx.lineWidth = 3.6;
-          ctx.shadowColor = hColor;
-          ctx.shadowBlur = 12;
+          ctx.globalAlpha = 0.26;
+          ctx.lineWidth = 9;
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = 3.4;
         } else if (severed) {
           ctx.setLineDash([3, 6]);
           ctx.strokeStyle = `rgba(148, 163, 184, ${(isErrorLayer ? 0.11 : 0.14) * unitVis})`;
@@ -555,17 +616,22 @@ export function RealmCanvas({
         } else if (isErrorLayer) {
           // Precision pipe: width scales with w^2 precision; calm channels fade to predictive silence!
           const precW = 0.75 + 2.8 * w * w * unitVis;
-          ctx.lineWidth = precW + errIntensity * 1.4;
+          const pipeW = precW + errIntensity * 1.4;
           if (errIntensity > 0.18) {
-            const pipeColor =
+            ctx.strokeStyle =
+              a.maskGap > 0.20
+                ? `rgba(168, 85, 247, ${0.24 * errIntensity})`
+                : `rgba(52, 211, 153, ${0.24 * errIntensity})`;
+            ctx.lineWidth = pipeW + 5.5 * errIntensity;
+            ctx.stroke();
+            ctx.strokeStyle =
               a.maskGap > 0.20
                 ? `rgba(192, 132, 252, ${0.32 + 0.66 * errIntensity})`
                 : `rgba(52, 211, 153, ${0.26 + 0.70 * errIntensity})`;
-            ctx.strokeStyle = pipeColor;
-            ctx.shadowColor = a.maskGap > 0.20 ? "#a855f7" : "#34d399";
-            ctx.shadowBlur = 10 * errIntensity;
+            ctx.lineWidth = pipeW;
           } else {
             ctx.strokeStyle = `rgba(148, 163, 184, ${0.09 + 0.10 * w})`;
+            ctx.lineWidth = pipeW;
           }
         } else {
           const alpha = (0.14 + 0.48 * w) * unitVis;
@@ -629,21 +695,28 @@ export function RealmCanvas({
       }
     }
 
-    // 6. Real Kinetic Motion Trails (only when actually moving!)
+    // 6. Real Kinetic Motion Trails (bucketed into 3 clean polylines -> 5x fewer Canvas2D draw calls!)
     for (const a of agents) {
+      if (!a.alive) continue;
       const speed = Math.hypot(a.vx, a.vy);
-      if (speed < 0.045 || a.trail.length < 2) continue;
-      for (let k = 1; k < a.trail.length; k++) {
-        const p0 = a.trail[k - 1];
-        const p1 = a.trail[k];
-        const frac = k / a.trail.length;
-        const [x0, y0] = toScreen(p0.x, p0.y, vp);
-        const [x1, y1] = toScreen(p1.x, p1.y, vp);
-        ctx.strokeStyle = beliefColor(a.belief, frac * 0.36 * Math.min(1, speed * 3.5));
-        ctx.lineWidth = 0.8 + frac * 1.8;
+      const tLen = a.trail.length;
+      if (speed < 0.045 || tLen < 2) continue;
+      const spScale = Math.min(1, speed * 3.5);
+      const buckets = 3;
+      for (let b = 0; b < buckets; b++) {
+        const startIdx = Math.floor((b * (tLen - 1)) / buckets);
+        const endIdx = Math.floor(((b + 1) * (tLen - 1)) / buckets);
+        if (endIdx <= startIdx) continue;
+        const frac = (b + 1) / buckets;
+        ctx.strokeStyle = beliefColor(a.belief, frac * 0.34 * spScale);
+        ctx.lineWidth = 0.9 + frac * 1.6;
         ctx.beginPath();
+        const [x0, y0] = toScreen(a.trail[startIdx].x, a.trail[startIdx].y, vp);
         ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
+        for (let k = startIdx + 1; k <= endIdx; k++) {
+          const [xk, yk] = toScreen(a.trail[k].x, a.trail[k].y, vp);
+          ctx.lineTo(xk, yk);
+        }
         ctx.stroke();
       }
     }
@@ -985,6 +1058,75 @@ export function RealmCanvas({
       }
     }
 
+    // 10B. MULTI-STEP G(pi) IMAGINED FUTURE ARCS (for selected agent when planning or X-Ray is active!)
+    if (selAgent && selAgent.alive && (params.enablePlanning || layer >= 1)) {
+      const plan = selAgent.decomp.plan;
+      if (plan.navPolicies.length > 0) {
+        const [sx, sy] = toScreen(selAgent.x, selAgent.y, vp);
+        const maxProb = Math.max(...plan.navPolicies.map((p) => p.prob));
+
+        ctx.save();
+        for (const pol of plan.navPolicies) {
+          if (pol.points.length === 0) continue;
+          const isBest = pol.prob >= maxProb - 0.01;
+          const isDangerous = pol.risk > 2.2 && !isBest;
+          const isCurious = pol.infoGain > 0.35;
+          const alpha = isBest ? 0.92 : Math.max(0.16, 0.22 + pol.prob * 0.7);
+          const color = isDangerous
+            ? `rgba(244, 63, 94, ${alpha * 0.85})`
+            : isCurious
+              ? `rgba(34, 211, 238, ${alpha})`
+              : `rgba(52, 211, 153, ${alpha})`;
+
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          for (const pt of pol.points) {
+            const [px, py] = toScreen(pt.x, pt.y, vp);
+            ctx.lineTo(px, py);
+          }
+          ctx.strokeStyle = color;
+          ctx.lineWidth = isBest ? 2.4 : 1.0 + pol.prob * 1.4;
+          ctx.setLineDash(isBest ? [] : [4, 4]);
+          ctx.stroke();
+
+          if (isBest) {
+            const last = pol.points[pol.points.length - 1];
+            const [lx, ly] = toScreen(last.x, last.y, vp);
+            ctx.setLineDash([]);
+            ctx.fillStyle = isCurious ? "#22d3ee" : "#34d399";
+            ctx.beginPath();
+            ctx.arc(lx, ly, 3.6, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Draw agent's predicted future Predator intercept point (generalized motion extrapolation!)
+        if (plan.predFuture && beacon.active && beacon.mode === "predator") {
+          const [bx, by] = toScreen(beacon.x, beacon.y, vp);
+          const [fx, fy] = toScreen(plan.predFuture.x, plan.predFuture.y, vp);
+          ctx.setLineDash([2, 4]);
+          ctx.strokeStyle = "rgba(251, 146, 60, 0.52)";
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(fx, fy);
+          ctx.stroke();
+
+          ctx.setLineDash([]);
+          ctx.strokeStyle = "rgba(244, 63, 94, 0.72)";
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(fx, fy, 7, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.font = "600 8.5px ui-monospace, SFMono-Regular, monospace";
+          ctx.fillStyle = "rgba(253, 164, 175, 0.85)";
+          ctx.textAlign = "center";
+          ctx.fillText("PRED t+0.6s", fx, fy - 10);
+        }
+        ctx.restore();
+      }
+    }
+
     // 11. LAYER 2 X-RAY: Top precision-weighted surprise badges (crisp, non-overlapping)
     if (layer === 2 && errorCallouts.length > 0) {
       errorCallouts.sort((p1, p2) => p2.xi - p1.xi);
@@ -997,7 +1139,7 @@ export function RealmCanvas({
       }
     }
 
-    // 12. HOVER-LINKED EQUATION HIGHLIGHT (Works in Layers 1, 2, and 3!)
+    // 12. HOVER-LINKED EQUATION HIGHLIGHT (Works in Layers 1, 2, and 3! Zero shadowBlur!)
     if (highlightTerm !== null && selAgent) {
       const [ax, ay] = toScreen(selAgent.x, selAgent.y, vp);
       ctx.save();
@@ -1005,8 +1147,6 @@ export function RealmCanvas({
         const [rx, ry] = beacon.active ? toScreen(beacon.x, beacon.y, vp) : [ax - 66, ay];
         ctx.strokeStyle = "#22d3ee";
         ctx.lineWidth = 2.8;
-        ctx.shadowColor = "#22d3ee";
-        ctx.shadowBlur = 14;
         ctx.setLineDash([6, 4]);
         ctx.beginPath();
         ctx.moveTo(rx, ry);
@@ -1020,8 +1160,6 @@ export function RealmCanvas({
       } else if (highlightTerm === "self") {
         ctx.strokeStyle = "#818cf8";
         ctx.lineWidth = 2.6;
-        ctx.shadowColor = "#818cf8";
-        ctx.shadowBlur = 12;
         ctx.beginPath();
         ctx.arc(ax, ay, 19, 0, Math.PI * 2);
         ctx.stroke();
@@ -1032,8 +1170,6 @@ export function RealmCanvas({
         const [ux, uy] = toScreen(unit.x, unit.y, vp);
         ctx.strokeStyle = "#34d399";
         ctx.lineWidth = 2.8;
-        ctx.shadowColor = "#34d399";
-        ctx.shadowBlur = 14;
         ctx.beginPath();
         ctx.arc(ux, uy, 23, 0, Math.PI * 2);
         ctx.stroke();
@@ -1041,8 +1177,6 @@ export function RealmCanvas({
       } else if (highlightTerm === "spirit") {
         ctx.strokeStyle = "#fb7185";
         ctx.lineWidth = 2.8;
-        ctx.shadowColor = "#f43f5e";
-        ctx.shadowBlur = 14;
         ctx.beginPath();
         ctx.arc(wx, wy, 29, 0, Math.PI * 2);
         ctx.stroke();
@@ -1050,8 +1184,6 @@ export function RealmCanvas({
       } else if (highlightTerm === "auth") {
         ctx.strokeStyle = "#a78bfa";
         ctx.lineWidth = 3.0;
-        ctx.shadowColor = "#a78bfa";
-        ctx.shadowBlur = 14;
         ctx.beginPath();
         ctx.arc(ax, ay, 14, 0, Math.PI * 2);
         ctx.stroke();
@@ -1059,8 +1191,6 @@ export function RealmCanvas({
       } else if (highlightTerm === "membrane") {
         ctx.strokeStyle = "#c4b5fd";
         ctx.lineWidth = 3.0;
-        ctx.shadowColor = "#a855f7";
-        ctx.shadowBlur = 14;
         ctx.beginPath();
         ctx.arc(ax, ay, 21, 0, Math.PI * 2);
         ctx.stroke();
@@ -1070,8 +1200,6 @@ export function RealmCanvas({
         const [bx, by] = toScreen(units[2].x, units[2].y, vp);
         ctx.strokeStyle = "#f59e0b";
         ctx.lineWidth = 2.4;
-        ctx.shadowColor = "#f59e0b";
-        ctx.shadowBlur = 12;
         ctx.setLineDash([5, 4]);
         ctx.beginPath();
         ctx.moveTo(rx, ry);
@@ -1161,9 +1289,20 @@ export function RealmCanvas({
       });
       ctx.restore();
     }
-  }, [snapshot, params, selected, hasRightPanel, layer, highlightTerm]);
+  }, []);
 
-  // Pointer interactions: drag Beacon OR click any node (Agent / Unit / Whole)
+  // Register imperative zero-React 60fps painter for App's rAF loop
+  useEffect(() => {
+    registerDraw?.(drawFrame);
+    return () => registerDraw?.(null);
+  }, [registerDraw, drawFrame]);
+
+  // Also paint whenever React state changes (pause/scrub/click/hover/layer/chapter switch)
+  useEffect(() => {
+    drawFrame(snapshot, params);
+  }, [drawFrame, snapshot, params, selected, hasRightPanel, layer, highlightTerm]);
+
+  // Pointer interactions: drag Beacon OR click any node (hit-tests exact latest frame!)
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -1171,10 +1310,11 @@ export function RealmCanvas({
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
     const vp = vpRef.current;
+    const liveSnap = latestSnapRef.current;
 
     // 1. Check Beacon handle first
-    if (snapshot.beacon.active) {
-      const [bx, by] = toScreen(snapshot.beacon.x, snapshot.beacon.y, vp);
+    if (liveSnap.beacon.active) {
+      const [bx, by] = toScreen(liveSnap.beacon.x, liveSnap.beacon.y, vp);
       if (Math.hypot(px - bx, py - by) <= 26) {
         draggingBeaconRef.current = true;
         onDragBeaconState?.(true);
@@ -1184,7 +1324,7 @@ export function RealmCanvas({
     }
 
     // 2. Check individual agents
-    for (const a of snapshot.agents) {
+    for (const a of liveSnap.agents) {
       const [ax, ay] = toScreen(a.x, a.y, vp);
       if (Math.hypot(px - ax, py - ay) <= 18) {
         onSelect({ kind: "agent", id: a.id });
@@ -1194,7 +1334,7 @@ export function RealmCanvas({
 
     // 3. Check Inner Units
     if (params.normativeSpirit > 0.14 || params.unitSpecialization > 0.14) {
-      for (const u of snapshot.units) {
+      for (const u of liveSnap.units) {
         const [ux, uy] = toScreen(u.x, u.y, vp);
         if (Math.hypot(px - ux, py - uy) <= 24) {
           onSelect({ kind: "unit", id: u.id });
@@ -1205,7 +1345,7 @@ export function RealmCanvas({
 
     // 4. Check Whole Crown
     if (params.normativeSpirit > 0.14) {
-      const [wx, wy] = toScreen(snapshot.whole.x, snapshot.whole.y, vp);
+      const [wx, wy] = toScreen(liveSnap.whole.x, liveSnap.whole.y, vp);
       if (Math.hypot(px - wx, py - wy) <= 28) {
         onSelect({ kind: "whole" });
         return;
@@ -1213,7 +1353,7 @@ export function RealmCanvas({
     }
 
     // Click empty space: if beacon is active, move beacon there; else clear selection
-    if (snapshot.beacon.active) {
+    if (liveSnap.beacon.active) {
       const [wx, wy] = toWorld(px, py, vp);
       draggingBeaconRef.current = true;
       onDragBeaconState?.(true);

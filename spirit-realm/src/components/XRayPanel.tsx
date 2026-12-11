@@ -8,12 +8,70 @@ interface Props {
   agent: AgentState;
   layer: Exclude<TransparencyLayer, 0>;
   pureAIF: boolean;
+  enablePlanning: boolean;
   highlightTerm: HighlightTerm;
   onHoverTerm: (term: HighlightTerm) => void;
 }
 
 function ProvBadge({ kind, label }: { kind: "core" | "prior" | "bolted" | "pure"; label: string }) {
   return <span className={`sr-prov ${kind}`}>{label}</span>;
+}
+
+/** Compact Expected Free Energy G(pi) = Risk - Info Gain card */
+function EFEPolicyCard({ agent, enablePlanning }: { agent: AgentState; enablePlanning: boolean }) {
+  const plan = agent.decomp.plan;
+  if (!plan || plan.socialPolicies.length === 0) return null;
+
+  return (
+    <section className="sr-xray-card">
+      <div className="sr-xray-card-head">
+        <span className="sr-head-with-prov">
+          Expected Free Energy G(π)
+          <ProvBadge
+            kind={enablePlanning ? "pure" : "core"}
+            label={enablePlanning ? "Active H=5" : "Preview"}
+          />
+        </span>
+        <strong className="sr-mono" style={{ color: agent.beliefVar > 0.28 ? "#22d3ee" : "#94a3b8" }}>
+          σ² {agent.beliefVar.toFixed(2)}
+        </strong>
+      </div>
+      <div className="sr-efe-list">
+        {plan.socialPolicies.map((pol) => {
+          const isWin = pol.id === plan.topSocialId;
+          const pct = Math.round(pol.prob * 100);
+          return (
+            <div key={pol.id} className={`sr-efe-row${isWin ? " win" : ""}`}>
+              <div className="sr-efe-head">
+                <span>{pol.label}</span>
+                <span className="sr-efe-nums">
+                  <em className="risk" title="Pragmatic Risk">R {pol.risk.toFixed(1)}</em>
+                  <em className="info" title="Epistemic Info Gain">I {pol.infoGain.toFixed(1)}</em>
+                  <strong>{pct}%</strong>
+                </span>
+              </div>
+              <div className="sr-efe-track">
+                <div
+                  className="sr-efe-fill"
+                  style={{
+                    width: `${pct}%`,
+                    background:
+                      pol.id === "investigate"
+                        ? "#22d3ee"
+                        : pol.id === "mask"
+                          ? "#c084fc"
+                          : pol.id === "exit"
+                            ? "#fbbf24"
+                            : "#34d399",
+                  }}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 function fmtSigned(v: number, digits = 2): string {
@@ -75,7 +133,7 @@ function TugRow({
 }
 
 /** Layer 1: Live Signed Force Tug-of-War & Kinetic Decomposition */
-function ForcesView({ agent, pureAIF, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
+function ForcesView({ agent, pureAIF, enablePlanning, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
   const d = agent.decomp;
   const spiritForce = d.fWhole + d.fSpirit;
   const tribeForce = d.fTribe + d.fRep;
@@ -228,6 +286,8 @@ function ForcesView({ agent, pureAIF, highlightTerm, onHoverTerm }: Omit<Props, 
           ))}
         </div>
       </section>
+
+      <EFEPolicyCard agent={agent} enablePlanning={enablePlanning} />
     </div>
   );
 }
@@ -362,7 +422,7 @@ function ErrorsView({ agent, pureAIF, highlightTerm, onHoverTerm }: Omit<Props, 
 }
 
 /** Layer 3: Real-time 60fps SVG Free-Energy Bowls F(b), F(s), Membrane Phase Line dw/dt, & Hover Equations */
-function LandscapeView({ agent, pureAIF, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
+function LandscapeView({ agent, pureAIF, enablePlanning, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
   const d = agent.decomp;
   const W = 304;
 
@@ -753,16 +813,42 @@ function LandscapeView({ agent, pureAIF, highlightTerm, onHoverTerm }: Omit<Prop
           })}
         </div>
       </section>
+
+      <EFEPolicyCard agent={agent} enablePlanning={enablePlanning} />
     </div>
   );
 }
 
-export function XRayPanel({ agent, layer, pureAIF, highlightTerm, onHoverTerm }: Props) {
+export function XRayPanel({ agent, layer, pureAIF, enablePlanning, highlightTerm, onHoverTerm }: Props) {
   if (layer === 1) {
-    return <ForcesView agent={agent} pureAIF={pureAIF} highlightTerm={highlightTerm} onHoverTerm={onHoverTerm} />;
+    return (
+      <ForcesView
+        agent={agent}
+        pureAIF={pureAIF}
+        enablePlanning={enablePlanning}
+        highlightTerm={highlightTerm}
+        onHoverTerm={onHoverTerm}
+      />
+    );
   }
   if (layer === 2) {
-    return <ErrorsView agent={agent} pureAIF={pureAIF} highlightTerm={highlightTerm} onHoverTerm={onHoverTerm} />;
+    return (
+      <ErrorsView
+        agent={agent}
+        pureAIF={pureAIF}
+        enablePlanning={enablePlanning}
+        highlightTerm={highlightTerm}
+        onHoverTerm={onHoverTerm}
+      />
+    );
   }
-  return <LandscapeView agent={agent} pureAIF={pureAIF} highlightTerm={highlightTerm} onHoverTerm={onHoverTerm} />;
+  return (
+    <LandscapeView
+      agent={agent}
+      pureAIF={pureAIF}
+      enablePlanning={enablePlanning}
+      highlightTerm={highlightTerm}
+      onHoverTerm={onHoverTerm}
+    />
+  );
 }

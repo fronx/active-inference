@@ -71,6 +71,14 @@ export default function App() {
   const scrubRef = useRef(scrubIndex);
   const paramsRef = useRef(params);
   const morphRef = useRef<ActiveMorph | null>(null);
+  const canvasDrawRef = useRef<((snap: RealmSnapshot, p: RealmParams) => void) | null>(null);
+
+  const registerCanvasDraw = useCallback(
+    (fn: ((snap: RealmSnapshot, p: RealmParams) => void) | null) => {
+      canvasDrawRef.current = fn;
+    },
+    [],
+  );
 
   useEffect(() => {
     playingRef.current = playing;
@@ -85,19 +93,36 @@ export default function App() {
     paramsRef.current = params;
   }, [params]);
 
-  // Real-time 60fps Active Inference physics loop
+  // Low-overhead decoupled physics + 60fps imperative Canvas loop (12Hz React UI updates, stops completely when paused or hidden!)
   useEffect(() => {
+    if (!playing || scrubIndex !== null) return;
+
     let rafId = 0;
     let lastTs = performance.now();
+    let lastRenderTs = lastTs;
+    let lastUiTs = lastTs;
 
     const frame = (now: number) => {
+      if (document.hidden) {
+        lastTs = now;
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
+
+      // Cap at ~60fps even on 120Hz ProMotion displays (cuts work in half vs uncapped rAF!)
+      if (now - lastRenderTs < 15.5) {
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
       const elapsed = Math.min(0.04, (now - lastTs) / 1000);
       lastTs = now;
+      lastRenderTs = now;
       const eng = engineRef.current;
 
       if (eng && playingRef.current && scrubRef.current === null) {
         const dtSim = elapsed * speedRef.current;
         const m = morphRef.current;
+        let morphedParams: RealmParams | null = null;
         if (m) {
           m.elapsed += dtSim;
           const u = Math.min(1, m.elapsed / m.duration);
@@ -118,21 +143,31 @@ export default function App() {
           }
           eng.setParams(nextP);
           paramsRef.current = nextP;
-          setParams(nextP);
+          morphedParams = nextP;
           if (u >= 1) {
             morphRef.current = null;
             setActiveMorphLabel(null);
+            setParams(nextP);
           }
         }
         eng.step(dtSim);
-        setSnapshot(eng.snapshot());
+
+        // Paint <canvas> imperatively at 60fps with ZERO React commit and ZERO snapshot() deep clone!
+        canvasDrawRef.current?.(eng.liveView(), paramsRef.current);
+
+        // Throttle React HUD / Inspector / SVG / Slider commits to ~12Hz (84ms) -> 10x less DOM/SVG churn!
+        if (now - lastUiTs >= 84) {
+          lastUiTs = now;
+          if (morphedParams) setParams(morphedParams);
+          setSnapshot(eng.snapshot());
+        }
       }
       rafId = window.requestAnimationFrame(frame);
     };
 
     rafId = window.requestAnimationFrame(frame);
     return () => window.cancelAnimationFrame(rafId);
-  }, []);
+  }, [playing, scrubIndex]);
 
   const handleChangeLayer = useCallback(
     (nextLayer: TransparencyLayer) => {
@@ -205,7 +240,11 @@ export default function App() {
   const loadChapter = useCallback((idx: number) => {
     const clamped = Math.max(0, Math.min(TOUR_CHAPTERS.length - 1, idx));
     const ch = TOUR_CHAPTERS[clamped];
-    const nextParams = { ...ch.params, pureAIF: paramsRef.current.pureAIF };
+    const nextParams = {
+      ...ch.params,
+      pureAIF: paramsRef.current.pureAIF,
+      enablePlanning: paramsRef.current.enablePlanning,
+    };
     morphRef.current = null;
     setActiveMorphLabel(null);
     setChapterIdx(clamped);
@@ -258,12 +297,11 @@ export default function App() {
   );
 
   const handleMoveBeacon = useCallback((x: number, y: number) => {
-    setParams((prev) => {
-      if (!prev.beaconActive) return prev;
-      const next = { ...prev, beaconX: x, beaconY: y };
-      engineRef.current?.setBeaconDragged(true, x, y);
-      return next;
-    });
+    const eng = engineRef.current;
+    if (!eng || !paramsRef.current.beaconActive) return;
+    paramsRef.current = { ...paramsRef.current, beaconX: x, beaconY: y };
+    eng.setBeaconDragged(true, x, y);
+    canvasDrawRef.current?.(eng.liveView(), paramsRef.current);
   }, []);
 
   const handleDragBeaconState = useCallback((dragging: boolean) => {
@@ -279,6 +317,18 @@ export default function App() {
 
   const handleTogglePureAIF = useCallback(() => {
     handlePatchParams({ pureAIF: !paramsRef.current.pureAIF }, false);
+  }, [handlePatchParams]);
+
+  const handleTogglePlanning = useCallback(() => {
+    const nextOn = !paramsRef.current.enablePlanning;
+    handlePatchParams({ enablePlanning: nextOn }, false);
+    if (nextOn) {
+      setSelected((prev) =>
+        prev && prev.kind === "agent"
+          ? prev
+          : { kind: "agent", id: paramsRef.current.focalNodeId >= 0 ? paramsRef.current.focalNodeId : 0 },
+      );
+    }
   }, [handlePatchParams]);
 
   const handleStepOnce = useCallback(() => {
@@ -333,6 +383,7 @@ export default function App() {
         onSelect={setSelected}
         onMoveBeacon={handleMoveBeacon}
         onDragBeaconState={handleDragBeaconState}
+        registerDraw={registerCanvasDraw}
       />
 
       {/* Top HUD */}
@@ -381,6 +432,15 @@ export default function App() {
             title="Strip bolted-on heuristics: switches to pure Bayesian Model Selection, -dF/dp policing, Student-t precision, mixture-only double-well & Langevin noise"
           >
             {params.pureAIF ? "Pure AIF: ON" : "Pure AIF"}
+          </button>
+
+          <button
+            type="button"
+            className={`sr-plan-btn${params.enablePlanning ? " active" : ""}`}
+            onClick={handleTogglePlanning}
+            title="Multi-step Expected Free Energy G(π) planning: anticipatory predator evasion, curiosity vs. active ignorance, strategic PIMO & imagined future arcs"
+          >
+            {params.enablePlanning ? "G(π): ON" : "G(π) Plan"}
           </button>
         </div>
 

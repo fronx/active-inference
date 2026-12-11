@@ -20,6 +20,7 @@ import type {
   UnitState,
   WholeState,
 } from "./types";
+import { emptyPlan, evaluateAgentEFE } from "./efePlanner";
 
 const N_UNITS = 3;
 const PER_UNIT = 8;
@@ -99,6 +100,7 @@ function emptyDecomp(): AgentDecomposition {
     xiWhole: 0,
     xiMask: 0,
     beliefFloorF: 0,
+    plan: emptyPlan(),
   };
 }
 
@@ -169,6 +171,37 @@ export class SpiritRealmEngine {
   private wholeVelY = 0;
   private unitEvadeX = [0, 0, 0];
   private unitEvadeY = [0, 0, 0];
+  // Cached G(pi) anticipatory steering & social modulation per agent (updated once per step!)
+  private planSteerX = new Float64Array(N_AGENTS);
+  private planSteerY = new Float64Array(N_AGENTS);
+  private planMaskBias = new Float64Array(N_AGENTS);
+  private planInvestBoost = new Float64Array(N_AGENTS);
+  // Pre-allocated scratch buffers to eliminate per-substep TypedArray GC churn
+  private scratchUnitWsum = new Float64Array(N_UNITS);
+  private scratchUnitAlive = new Float64Array(N_UNITS);
+  private scratchUnitSsum = new Float64Array(N_UNITS);
+  private scratchUnitPsum = new Float64Array(N_UNITS);
+  private scratchUnitXsum = new Float64Array(N_UNITS);
+  private scratchUnitYsum = new Float64Array(N_UNITS);
+  private scratchUnitVxSum = new Float64Array(N_UNITS);
+  private scratchUnitVySum = new Float64Array(N_UNITS);
+  private scratchSUnit = new Float64Array(N_UNITS);
+  private scratchPUnit = new Float64Array(N_UNITS);
+  private scratchCxUnit = new Float64Array(N_UNITS);
+  private scratchCyUnit = new Float64Array(N_UNITS);
+  private scratchVxUnit = new Float64Array(N_UNITS);
+  private scratchVyUnit = new Float64Array(N_UNITS);
+  private scratchSWholeLoo = new Float64Array(N_UNITS);
+  private scratchPWholeLoo = new Float64Array(N_UNITS);
+  private scratchDissentUnit = new Float64Array(N_UNITS);
+  private scratchNextB = new Float64Array(N_AGENTS);
+  private scratchNextS = new Float64Array(N_AGENTS);
+  private scratchNextW = new Float64Array(N_AGENTS);
+  private scratchNextP = new Float64Array(N_AGENTS);
+  private scratchNextVx = new Float64Array(N_AGENTS);
+  private scratchNextVy = new Float64Array(N_AGENTS);
+  private scratchNextX = new Float64Array(N_AGENTS);
+  private scratchNextY = new Float64Array(N_AGENTS);
   private firedFlags = {
     policing: false,
     excomm: false,
@@ -302,6 +335,10 @@ export class SpiritRealmEngine {
     this.wholeVelY = 0;
     this.unitEvadeX = [0, 0, 0];
     this.unitEvadeY = [0, 0, 0];
+    this.planSteerX.fill(0);
+    this.planSteerY.fill(0);
+    this.planMaskBias.fill(0);
+    this.planInvestBoost.fill(0);
     this.firedFlags = {
       policing: false,
       excomm: false,
@@ -395,6 +432,7 @@ export class SpiritRealmEngine {
           vy,
           trail: [{ x, y }],
           belief: bInit,
+          beliefVar: startInTree ? 0.12 : 0.42,
           expression: bInit,
           standing: w0,
           policing: 0,
@@ -444,18 +482,29 @@ export class SpiritRealmEngine {
     const safeDt = clamp(dt, 0.001, 0.05);
     const subSteps = 2;
     const h = safeDt / subSteps;
+    const planThisStep = Boolean(this.params.enablePlanning) || this.stepCount % 4 === 0;
     for (let s = 0; s < subSteps; s++) {
-      this.integrateStep(h);
+      this.integrateStep(h, s === 0 && planThisStep, s === subSteps - 1);
     }
     this.stepCount += 1;
+    // Append motion trails cleanly once every 2 steps (outside subSteps loop!)
+    if (this.stepCount % 2 === 0) {
+      for (let i = 0; i < this.agents.length; i++) {
+        const a = this.agents[i];
+        if (!a.alive) continue;
+        a.trail.push({ x: a.x, y: a.y });
+        if (a.trail.length > TRAIL_LEN) a.trail.shift();
+      }
+    }
     this.recomputeMetrics();
     this.detectEvents();
-    if (this.stepCount % 2 === 0) {
+    // Record timeline history at ~10Hz (every 6th step) -> 3x less RAM/GC & 3x longer scrub replay!
+    if (this.stepCount % 6 === 0) {
       this.recordSnapshot();
     }
   }
 
-  private integrateStep(dt: number): void {
+  private integrateStep(dt: number, runPlan: boolean, recordDecomp: boolean): void {
     this.t += dt;
     const P = this.params;
     const eps = 1e-4;
@@ -546,15 +595,15 @@ export class SpiritRealmEngine {
       this.predTargetId = -1;
     }
 
-    // 1. Compute unit-level and whole-level standing-weighted fields (living agents only!)
-    const unitWsum = new Float64Array(N_UNITS);
-    const unitAliveCnt = new Float64Array(N_UNITS);
-    const unitSsum = new Float64Array(N_UNITS);
-    const unitPsum = new Float64Array(N_UNITS);
-    const unitXsum = new Float64Array(N_UNITS);
-    const unitYsum = new Float64Array(N_UNITS);
-    const unitVxSum = new Float64Array(N_UNITS);
-    const unitVySum = new Float64Array(N_UNITS);
+    // 1. Compute unit-level and whole-level standing-weighted fields (living agents only, zero-alloc scratch!)
+    const unitWsum = this.scratchUnitWsum.fill(0);
+    const unitAliveCnt = this.scratchUnitAlive.fill(0);
+    const unitSsum = this.scratchUnitSsum.fill(0);
+    const unitPsum = this.scratchUnitPsum.fill(0);
+    const unitXsum = this.scratchUnitXsum.fill(0);
+    const unitYsum = this.scratchUnitYsum.fill(0);
+    const unitVxSum = this.scratchUnitVxSum.fill(0);
+    const unitVySum = this.scratchUnitVySum.fill(0);
 
     for (let i = 0; i < n; i++) {
       const a = this.agents[i];
@@ -571,12 +620,12 @@ export class SpiritRealmEngine {
       unitVySum[u] += w * a.vy;
     }
 
-    const sUnit = new Float64Array(N_UNITS);
-    const pUnit = new Float64Array(N_UNITS);
-    const cxUnit = new Float64Array(N_UNITS);
-    const cyUnit = new Float64Array(N_UNITS);
-    const vxUnit = new Float64Array(N_UNITS);
-    const vyUnit = new Float64Array(N_UNITS);
+    const sUnit = this.scratchSUnit;
+    const pUnit = this.scratchPUnit;
+    const cxUnit = this.scratchCxUnit;
+    const cyUnit = this.scratchCyUnit;
+    const vxUnit = this.scratchVxUnit;
+    const vyUnit = this.scratchVyUnit;
 
     let wholeWsum = 0;
     let wholeSsum = 0;
@@ -600,8 +649,8 @@ export class SpiritRealmEngine {
     const pWhole = wholePsum / (wholeWsum + eps);
 
     // Leave-one-out unit-vs-whole consensus & policing
-    const sWholeLooU = new Float64Array(N_UNITS);
-    const pWholeLooU = new Float64Array(N_UNITS);
+    const sWholeLooU = this.scratchSWholeLoo;
+    const pWholeLooU = this.scratchPWholeLoo;
     for (let u = 0; u < N_UNITS; u++) {
       let ws = 0;
       let ss = 0;
@@ -618,7 +667,7 @@ export class SpiritRealmEngine {
     }
 
     // Per-unit weighted RMS dissent & whole weighted RMS dissent
-    const dissentUnit = new Float64Array(N_UNITS);
+    const dissentUnit = this.scratchDissentUnit;
     let wholeVarNum = 0;
     for (let u = 0; u < N_UNITS; u++) {
       let vNum = 0;
@@ -635,14 +684,14 @@ export class SpiritRealmEngine {
     const dissentWhole = Math.sqrt(wholeVarNum / (wholeWsum + eps) + 0.04 * 0.04) - 0.04;
 
     // 2. Compute topological k-nearest neighbors & integrate each agent's Active Inference step
-    const nextB = new Float64Array(n);
-    const nextS = new Float64Array(n);
-    const nextW = new Float64Array(n);
-    const nextP = new Float64Array(n);
-    const nextVx = new Float64Array(n);
-    const nextVy = new Float64Array(n);
-    const nextX = new Float64Array(n);
-    const nextY = new Float64Array(n);
+    const nextB = this.scratchNextB;
+    const nextS = this.scratchNextS;
+    const nextW = this.scratchNextW;
+    const nextP = this.scratchNextP;
+    const nextVx = this.scratchNextVx;
+    const nextVy = this.scratchNextVy;
+    const nextX = this.scratchNextX;
+    const nextY = this.scratchNextY;
 
     const piAlignKin = 0.9 + 4.4 * P.socialAlignment;
     const piCohKin = 0.65 + 1.55 * P.socialAlignment;
@@ -719,11 +768,13 @@ export class SpiritRealmEngine {
       const pUnitLoo = unitWsum[u] - w > 0.05 ? (unitPsum[u] - w * a.policing) / looDen : 0;
 
       // Direct sensory precision from ambient reality, pinned focal/unit awakening, and live Beacon
-      let piExt = 0.04 + 4.8 * P.realityAccess * P.realityAccess;
+      const planningOn = Boolean(P.enablePlanning);
+      let piExt = 0.04 + 4.8 * P.realityAccess * P.realityAccess + (planningOn ? this.planInvestBoost[i] : 0);
       let beaconAvoidX = 0;
       let beaconAvoidY = 0;
       let sensoryFlash = 0;
       let predProx = 0;
+      let indivEvadeScale = 1.0;
 
       if (i === P.focalNodeId && P.focalEvidence > 0) {
         // Scales smoothly from sub-threshold PIMO (focalEvidence ~ 0.65) to super-threshold exit (~ 0.95)
@@ -764,7 +815,7 @@ export class SpiritRealmEngine {
               tx = (-this.predVy / pSpeed) * side;
               ty = (this.predVx / pSpeed) * side;
             }
-            const indivEvadeScale = clamp(
+            indivEvadeScale = clamp(
               1 - 0.88 * P.normativeSpirit * wWhole * (1 - Math.max(P.selfAutonomy, P.realityAccess * 0.75)),
               0.08,
               1.0,
@@ -989,7 +1040,8 @@ export class SpiritRealmEngine {
           : sUnitLoo;
 
       const fAuth = -piAuth * (a.expression - bNext);
-      const fMem = -memWeight * (a.expression - conformTarget);
+      const planMemBonus = planningOn && w > 0.35 ? this.planMaskBias[i] * piMem * (w * w) * 0.45 : 0;
+      const fMem = -(memWeight + planMemBonus) * (a.expression - conformTarget);
       const dFds = -(fAuth + fMem);
       const sNext = clamp(a.expression - dt * 1.65 * dFds, -1.15, 1.15);
 
@@ -1116,9 +1168,9 @@ export class SpiritRealmEngine {
         }
       }
 
-      // 5) Predator avoidance / Reality Beacon interaction
-      ax += beaconAvoidX;
-      ay += beaconAvoidY;
+      // 5) Predator avoidance / Reality Beacon interaction + G(pi) anticipatory steering!
+      ax += beaconAvoidX + (planningOn ? this.planSteerX[i] : 0);
+      ay += beaconAvoidY + (planningOn ? this.planSteerY[i] : 0);
 
       // 6) Cruising speed homeostasis (+ deterministic swirl in Scaffolded vs Langevin noise in Pure AIF)
       if (flockFactor > 0.25) {
@@ -1182,91 +1234,148 @@ export class SpiritRealmEngine {
         0.5 * piAuth * (sNext - bNext) ** 2 +
         0.5 * memWeight * (sNext - conformTarget) ** 2;
 
-      // Exact minimum achievable belief free energy F_min >= 0 (analytic when quadratic, grid-exact for double-well!)
-      let beliefFloorF: number;
-      if (piTribe === 0 && piRep === 0) {
-        const sumPiB = piExt + piSelf + piSpec + piUnitEff + piWholeEff + piSpiritEff + 0.04;
-        const bStar =
-          (piExt * realityVal +
-            piSelf * this.selfTargets[i] +
-            piSpec * specTarget +
-            piUnitEff * socialTarget +
-            piWholeEff * sWhole +
-            piSpiritEff * spiritVal) /
-          sumPiB;
-        beliefFloorF = evalBeliefPotential(bStar);
-      } else {
-        beliefFloorF = evalBeliefPotential(bNext);
-        for (let k = 0; k <= 44; k++) {
-          const bk = -1.1 + (k / 44) * 2.2;
-          const fk = evalBeliefPotential(bk);
-          if (fk < beliefFloorF) beliefFloorF = fk;
+      // Exact minimum achievable belief free energy F_min >= 0 (only needed on final substep or when planning!)
+      let beliefFloorF = a.decomp.beliefFloorF;
+      if (recordDecomp || runPlan) {
+        if (piTribe === 0 && piRep === 0) {
+          const sumPiB = piExt + piSelf + piSpec + piUnitEff + piWholeEff + piSpiritEff + 0.04;
+          const bStar =
+            (piExt * realityVal +
+              piSelf * this.selfTargets[i] +
+              piSpec * specTarget +
+              piUnitEff * socialTarget +
+              piWholeEff * sWhole +
+              piSpiritEff * spiritVal) /
+            sumPiB;
+          beliefFloorF = evalBeliefPotential(bStar);
+        } else {
+          beliefFloorF = evalBeliefPotential(bNext);
+          for (let k = 0; k <= 36; k++) {
+            const bk = -1.1 + (k / 36) * 2.2;
+            const fk = evalBeliefPotential(bk);
+            if (fk < beliefFloorF) beliefFloorF = fk;
+          }
         }
       }
 
-      const errExt = Math.abs(bNext - realityVal);
-      const errUnit = Math.abs(bNext - socialTarget);
-      const errWhole = Math.abs(bNext - sWhole);
-      const errMask = Math.abs(sNext - bNext);
-      const errHeading = Math.hypot(avgVx - a.vx, avgVy - a.vy);
+      // Laplace posterior uncertainty sigma_i^2: shrinks under direct empirical evidence (learning) OR dogmatic Spirit certainty!
+      const piDogma = 2.2 * piSpiritEff + piUnitEff * (0.25 + 0.75 * P.exclusivity);
+      const piPost = piExt + piSelf + piSpec + piDogma + 0.35 * piWholeEff + 0.5;
+      const varEq = clamp(1.35 / (piPost + 0.65) + 0.04 * Math.min(6, beliefFloorF), 0.03, 0.85);
+      a.beliefVar = clamp(a.beliefVar + dt * 1.8 * (varEq - a.beliefVar), 0.03, 0.85);
 
-      a.decomp = {
-        kinAlign: { x: alignX, y: alignY },
-        kinCoh: { x: cohX, y: cohY },
-        kinSep: { x: sepFx, y: sepFy },
-        kinMorph: { x: morphX, y: morphY },
-        kinBeacon: { x: beaconAvoidX, y: beaconAvoidY },
-        kinNet: { x: ax, y: ay },
-        piExt,
-        targetExt: realityVal,
-        fExt,
-        piSelf,
-        targetSelf: this.selfTargets[i],
-        fSelf,
-        piSpec,
-        targetSpec: specTarget,
-        fSpec,
-        piUnitEff,
-        targetUnit: socialTarget,
-        fUnit,
-        piWholeEff,
-        targetWhole: sWhole,
-        fWhole,
-        piSpiritEff,
-        targetSpirit: spiritVal,
-        fSpirit,
-        piTribe,
-        tribePoleA,
-        tribePoleB,
-        fTribe,
-        piRep,
-        repTarget,
-        fRep,
-        echoGateMean,
-        dbDt: -1.35 * dFdb,
-        piAuth,
-        fAuth,
-        piMemEff: memWeight,
-        targetConform: conformTarget,
-        fMem,
-        dsDt: -1.65 * dFds,
-        reincCoeff,
-        ostracCoeff,
-        dwDt,
-        bmsDeltaF,
-        devInd,
-        perceivedDissent,
-        errExt,
-        errUnit,
-        errWhole,
-        errMask,
-        errHeading,
-        xiExt: piExt * errExt,
-        xiUnit: piUnitEff * errUnit,
-        xiWhole: piWholeEff * errWhole,
-        xiMask: memWeight * Math.abs(sNext - conformTarget),
-        beliefFloorF,
-      };
+      // Multi-Step Expected Free Energy G(pi) Policy Planner (H=6 spatial + H=5 social rollouts)
+      let planSummary = a.decomp.plan;
+      if (runPlan) {
+        const slotXLive = a.treeSlotX + this.wholeOffsetX + this.unitEvadeX[u];
+        const slotYLive = a.treeSlotY + this.wholeOffsetY + this.unitEvadeY[u];
+        const planRes = evaluateAgentEFE({
+          x: a.x,
+          y: a.y,
+          vx: a.vx,
+          vy: a.vy,
+          belief: bNext,
+          expression: sNext,
+          standing: wNext,
+          unitStanding: Wu,
+          policingPeer: pUnitLoo + 0.35 * Wu * pWhole,
+          beliefVar: a.beliefVar,
+          avgVx,
+          avgVy,
+          slotX: slotXLive,
+          slotY: slotYLive,
+          tauEff,
+          flockFactor,
+          indivEvadeScale,
+          sUnitLoo,
+          conformTarget,
+          piAuth,
+          piMem,
+          piExt,
+          realityVal,
+          predActive,
+          predX: this.predX,
+          predY: this.predY,
+          predVx: this.predVx,
+          predVy: this.predVy,
+          strikeRadius: STRIKE_RADIUS,
+          params: P,
+        });
+        planSummary = planRes.summary;
+        this.planSteerX[i] = planRes.steerX;
+        this.planSteerY[i] = planRes.steerY;
+        this.planMaskBias[i] = planRes.qMask;
+        this.planInvestBoost[i] = planRes.qInvestigate > 0.35 ? (planRes.qInvestigate - 0.35) * 1.8 : 0;
+      }
+
+      if (recordDecomp) {
+        const errExt = Math.abs(bNext - realityVal);
+        const errUnit = Math.abs(bNext - socialTarget);
+        const errWhole = Math.abs(bNext - sWhole);
+        const errMask = Math.abs(sNext - bNext);
+        const errHeading = Math.hypot(avgVx - a.vx, avgVy - a.vy);
+
+        a.decomp = {
+          kinAlign: { x: alignX, y: alignY },
+          kinCoh: { x: cohX, y: cohY },
+          kinSep: { x: sepFx, y: sepFy },
+          kinMorph: { x: morphX, y: morphY },
+          kinBeacon: { x: beaconAvoidX, y: beaconAvoidY },
+          kinNet: { x: ax, y: ay },
+          piExt,
+          targetExt: realityVal,
+          fExt,
+          piSelf,
+          targetSelf: this.selfTargets[i],
+          fSelf,
+          piSpec,
+          targetSpec: specTarget,
+          fSpec,
+          piUnitEff,
+          targetUnit: socialTarget,
+          fUnit,
+          piWholeEff,
+          targetWhole: sWhole,
+          fWhole,
+          piSpiritEff,
+          targetSpirit: spiritVal,
+          fSpirit,
+          piTribe,
+          tribePoleA,
+          tribePoleB,
+          fTribe,
+          piRep,
+          repTarget,
+          fRep,
+          echoGateMean,
+          dbDt: -1.35 * dFdb,
+          piAuth,
+          fAuth,
+          piMemEff: memWeight,
+          targetConform: conformTarget,
+          fMem,
+          dsDt: -1.65 * dFds,
+          reincCoeff,
+          ostracCoeff,
+          dwDt,
+          bmsDeltaF,
+          devInd,
+          perceivedDissent,
+          errExt,
+          errUnit,
+          errWhole,
+          errMask,
+          errHeading,
+          xiExt: piExt * errExt,
+          xiUnit: piUnitEff * errUnit,
+          xiWhole: piWholeEff * errWhole,
+          xiMask: memWeight * Math.abs(sNext - conformTarget),
+          beliefFloorF,
+          plan: planSummary,
+        };
+      } else if (runPlan) {
+        a.decomp.plan = planSummary;
+      }
 
       const vxNew = clamp(a.vx + dt * ax, -0.75, 0.75);
       const vyNew = clamp(a.vy + dt * ay, -0.75, 0.75);
@@ -1354,7 +1463,7 @@ export class SpiritRealmEngine {
       unit.vy = vyUnit[u];
     }
 
-    // Commit synchronous state updates & update motion trails
+    // Commit synchronous state updates (trails appended cleanly once per step in step()!)
     for (let i = 0; i < n; i++) {
       const a = this.agents[i];
       a.belief = nextB[i];
@@ -1365,10 +1474,6 @@ export class SpiritRealmEngine {
       a.vy = nextVy[i];
       a.x = nextX[i];
       a.y = nextY[i];
-      if (a.alive && this.stepCount % 2 === 0) {
-        a.trail.push({ x: a.x, y: a.y });
-        if (a.trail.length > TRAIL_LEN) a.trail.shift();
-      }
     }
   }
 
@@ -1618,25 +1723,46 @@ export class SpiritRealmEngine {
     }
   }
 
+  /** Zero-allocation read-only view for imperative 60fps Canvas2D rendering (zero heap clones!). */
+  public liveView(): RealmSnapshot {
+    return {
+      t: this.t,
+      step: this.stepCount,
+      whole: this.whole,
+      units: this.units,
+      agents: this.agents,
+      beacon: {
+        active: this.params.beaconActive,
+        mode: this.params.beaconMode,
+        x: this.params.beaconMode === "predator" ? this.predX : this.params.beaconX,
+        y: this.params.beaconMode === "predator" ? this.predY : this.params.beaconY,
+        vx: this.predVx,
+        vy: this.predVy,
+        radius: this.params.beaconRadius,
+        strikeRadius: STRIKE_RADIUS,
+        hunting:
+          this.params.beaconActive &&
+          this.params.beaconMode === "predator" &&
+          this.params.predatorAutoHunt !== false &&
+          !this.beaconDragged,
+        targetId: this.predTargetId,
+        attackFlash: this.predAttackFlash,
+      },
+    };
+  }
+
   public snapshot(): RealmSnapshot {
     return {
       t: this.t,
       step: this.stepCount,
       whole: { ...this.whole },
-      units: this.units.map((u) => ({ ...u, memberIds: [...u.memberIds] })),
+      units: this.units.map((u) => ({ ...u, memberIds: u.memberIds })),
       agents: this.agents.map((a) => ({
         ...a,
-        trail: a.trail.map((pt) => ({ ...pt })),
+        // Trail points are immutable once pushed -> shallow array copy saves 432 object clones per snapshot!
+        trail: [...a.trail],
         neighbors: [...a.neighbors],
-        decomp: {
-          ...a.decomp,
-          kinAlign: { ...a.decomp.kinAlign },
-          kinCoh: { ...a.decomp.kinCoh },
-          kinSep: { ...a.decomp.kinSep },
-          kinMorph: { ...a.decomp.kinMorph },
-          kinBeacon: { ...a.decomp.kinBeacon },
-          kinNet: { ...a.decomp.kinNet },
-        },
+        decomp: a.decomp,
       })),
       beacon: {
         active: this.params.beaconActive,

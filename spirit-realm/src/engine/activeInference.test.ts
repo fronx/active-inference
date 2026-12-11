@@ -337,4 +337,100 @@ describe("SpiritRealmEngine (pure-math Active Inference physics)", () => {
     expect(openTree.whole.evasionOpenness).toBeGreaterThan(0.90);
     expect(openTree.whole.aliveCount).toBeGreaterThan(blindCult.whole.aliveCount);
   });
+
+  it("multi-step G(pi) planning: drives curiosity vs. dogmatic ignorance, anticipatory predator evasion, and forward-looking strategic PIMO", () => {
+    // 1. Epistemic Curiosity vs. Dogmatic Cult Overconfidence (unexplored Reality Beacon at distance)
+    const openCurious = new SpiritRealmEngine({
+      ...BASE,
+      enablePlanning: true,
+      normativeSpirit: 0,
+      socialAlignment: 0.45,
+      policing: 0,
+      beaconActive: true,
+      beaconMode: "reality",
+      beaconX: 0.72,
+      beaconY: 0.30,
+      beaconRadius: 0.20,
+      beaconStrength: 1.0,
+    });
+    runSeconds(openCurious, 2.5);
+    const openAg = openCurious.agents[0];
+    const openInvest = openAg.decomp.plan.socialPolicies.find((p) => p.id === "investigate")!;
+
+    const dogmaticCult = new SpiritRealmEngine({
+      ...BASE,
+      enablePlanning: true,
+      normativeSpirit: 0.94,
+      socialAlignment: 0.88,
+      policing: 0.92,
+      exclusivity: 0.88,
+      beaconActive: true,
+      beaconMode: "reality",
+      beaconX: 0.72,
+      beaconY: 0.30,
+      beaconRadius: 0.20,
+      beaconStrength: 1.0,
+    });
+    runSeconds(dogmaticCult, 2.5);
+    const cultAg = dogmaticCult.agents[0];
+    const cultInvest = cultAg.decomp.plan.socialPolicies.find((p) => p.id === "investigate")!;
+
+    // Uncertain open agents have higher posterior variance & higher epistemic curiosity than dogmatic cultists!
+    expect(openAg.beliefVar).toBeGreaterThan(cultAg.beliefVar * 1.5);
+    expect(openInvest.infoGain).toBeGreaterThan(cultInvest.infoGain * 1.3);
+    expect(openInvest.prob).toBeGreaterThan(cultInvest.prob);
+
+    // 2. Strategic Forward-Looking PIMO vs. Freedom Outside
+    const pimoPlan = new SpiritRealmEngine({
+      ...BASE,
+      enablePlanning: true,
+      normativeSpirit: 0.92,
+      socialAlignment: 0.85,
+      policing: 0.92,
+      exclusivity: 0.80,
+      focalNodeId: 23,
+      focalEvidence: 0.66,
+      focalStartStanding: 1.0,
+    });
+    runSeconds(pimoPlan, 5.0);
+    const pimoSoc = pimoPlan.agents[23].decomp.plan.socialPolicies;
+    const pimoMask = pimoSoc.find((p) => p.id === "mask")!;
+    const pimoTruth = pimoSoc.find((p) => p.id === "truth")!;
+    expect(pimoMask.prob).toBeGreaterThan(pimoTruth.prob);
+
+    const freePlan = new SpiritRealmEngine({
+      ...BASE,
+      enablePlanning: true,
+      normativeSpirit: 0.92,
+      socialAlignment: 0.85,
+      policing: 0.92,
+      exclusivity: 0.80,
+      focalNodeId: 23,
+      focalEvidence: 0.66,
+      focalStartStanding: 0.04,
+    });
+    runSeconds(freePlan, 5.0);
+    const freeSoc = freePlan.agents[23].decomp.plan.socialPolicies;
+    const freeTruth = freeSoc.find((p) => p.id === "truth")!;
+    const freeMask = freeSoc.find((p) => p.id === "mask")!;
+    expect(freeTruth.prob).toBeGreaterThan(freeMask.prob);
+
+    // 3. Anticipatory Predator Evasion generates 5 lookahead rollouts & future predator intercept prediction
+    const evadeEng = new SpiritRealmEngine({
+      ...BASE,
+      enablePlanning: true,
+      normativeSpirit: 0,
+      socialAlignment: 0.92,
+      beaconActive: true,
+      beaconMode: "predator",
+      predatorAutoHunt: true,
+      beaconX: 0.22,
+      beaconY: 0.0,
+      beaconRadius: 0.25,
+    });
+    runSeconds(evadeEng, 5.0);
+    expect(evadeEng.agents[0].decomp.plan.navPolicies.length).toBe(5);
+    expect(evadeEng.agents[0].decomp.plan.predFuture).not.toBeNull();
+    expect(evadeEng.whole.aliveCount).toBeGreaterThanOrEqual(21);
+  });
 });

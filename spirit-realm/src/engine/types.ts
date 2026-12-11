@@ -16,6 +16,42 @@ export interface Vec2 {
   y: number;
 }
 
+export interface NavPolicyRollout {
+  label: string;
+  /** Predicted future (x, y) waypoints for H lookahead steps */
+  points: Vec2[];
+  /** Pragmatic risk component of G(pi) */
+  risk: number;
+  /** Epistemic information gain component of G(pi) */
+  infoGain: number;
+  /** Expected Free Energy G(pi) = risk - infoGain */
+  efe: number;
+  /** Posterior policy probability q(pi) = softmax(-gamma * G(pi)) */
+  prob: number;
+}
+
+export interface SocialPolicyEval {
+  id: "mask" | "truth" | "investigate" | "exit";
+  label: string;
+  risk: number;
+  infoGain: number;
+  efe: number;
+  prob: number;
+}
+
+export interface AgentPlanSummary {
+  /** Posterior belief variance sigma_b^2 (Laplace curvature inverse; drives epistemic curiosity!) */
+  beliefVar: number;
+  /** Predicted Predator intercept point at lookahead horizon (if predator active) */
+  predFuture: Vec2 | null;
+  /** 5 candidate spatial lookahead trajectories evaluated by G(pi) */
+  navPolicies: NavPolicyRollout[];
+  /** 4 candidate social/epistemic strategies evaluated over H=5 imagined steps */
+  socialPolicies: SocialPolicyEval[];
+  /** Dominant social strategy id */
+  topSocialId: SocialPolicyEval["id"];
+}
+
 /** Exact analytical decomposition of every Active Inference term acting on an agent. */
 export interface AgentDecomposition {
   // Spatial kinetic force components (dv/dt = -grad_v F_kin)
@@ -92,6 +128,8 @@ export interface AgentDecomposition {
   xiMask: number;
   /** Minimum achievable belief free energy F_min >= 0 (irreducible strain floor) */
   beliefFloorF: number;
+  /** Multi-step Expected Free Energy G(pi) planning summary & imagined futures */
+  plan: AgentPlanSummary;
 }
 
 export interface RealmParams {
@@ -115,6 +153,8 @@ export interface RealmParams {
   selectiveAttention: number;
   /** Strip bolted-on heuristics: pure Bayesian Model Selection, -dF/dp policing, Student-t precision, Langevin noise */
   pureAIF?: boolean;
+  /** Enable multi-step Expected Free Energy G(pi) policy planning (anticipatory evasion, strategic PIMO, curiosity) */
+  enablePlanning?: boolean;
   /** Interactive Reality / Predator Beacon on canvas */
   beaconActive: boolean;
   beaconMode: BeaconMode;
@@ -150,6 +190,8 @@ export interface AgentState {
   trail: TrailPoint[];
   /** Private belief b_i in [-1, +1]: -1 = external reality (cyan), +1 = collective spirit (crimson) */
   belief: number;
+  /** Posterior belief variance sigma_i^2 (uncertainty driving epistemic curiosity in G(pi)) */
+  beliefVar: number;
   /** Public expression / mask s_i in [-1, +1] */
   expression: number;
   /** Individual-to-Unit Markov blanket coupling w_i in [0, 1] */

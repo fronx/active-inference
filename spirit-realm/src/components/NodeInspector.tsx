@@ -272,6 +272,7 @@ export function NodeInspector({
             agent={a}
             layer={layer}
             pureAIF={Boolean(params.pureAIF)}
+            enablePlanning={Boolean(params.enablePlanning)}
             highlightTerm={highlightTerm}
             onHoverTerm={onHoverTerm}
           />

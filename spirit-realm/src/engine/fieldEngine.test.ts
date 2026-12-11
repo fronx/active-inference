@@ -84,6 +84,8 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     expect(eng.metrics.localCoherence).toBeGreaterThan(0.65);
     expect(eng.metrics.globalConsensus).toBeLessThan(0.62);
     expect(eng.metrics.dimensionality).toBeGreaterThan(0.22);
+    // Healthy pluralistic Millipus bundles must NEVER be mislabeled as shunned POMOs!
+    expect(eng.agents.filter((a) => a.stage === "pomo").length).toBe(0);
 
     // 2. Turn ON explicit Binary Worldview (ZERO reset!) -> collapses 2D pluralism onto a 1D binary axis (+/- x)!
     const pluralDim = eng.metrics.dimensionality;
@@ -422,5 +424,129 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     liberator.triggerEvent("predator_raid");
     runSec(liberator, 6.5);
     expect(liberator.metrics.predFollowersCount).toBe(0);
+  });
+
+  it("Ambient World Citizens & Per-Node Certainty Skeptic (alpha_i = 0): moderate independent passersby + individual skepticism overrides global hierarchy", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.34,
+        binaryPrior: 0,
+        conformityCost: 0.80,
+        realityExposure: 0.80,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 5.0);
+
+    // 1. 12 calm, non-extreme World Citizens drift independently around the perimeter
+    expect(eng.worldCitizens).toHaveLength(12);
+    const startPos = eng.worldCitizens.map((w) => ({ x: w.x, y: w.y }));
+    for (const wc of eng.worldCitizens) {
+      const mag = Math.hypot(wc.bx, wc.by);
+      expect(mag).toBeGreaterThan(0.24);
+      expect(mag).toBeLessThan(0.62);
+    }
+
+    // 2. Pick a deferring outer leaf in the Pyramid and override ONLY its personal alpha_i = 0 (Skeptic!)
+    const apexId = eng.metrics.apexId;
+    expect(apexId).toBeGreaterThanOrEqual(0);
+    const leaf =
+      [...eng.agents]
+        .filter((a) => a.alive && a.id !== apexId && a.parentId >= 0)
+        .sort((a, b) => b.tierDepth - a.tierDepth || b.sigma2 - a.sigma2)[0]!;
+    expect(leaf).toBeDefined();
+    const prevParent = leaf.parentId;
+    const prevAsym = eng.W[leaf.id * 24 + prevParent] - eng.W[prevParent * 24 + leaf.id];
+    expect(prevAsym).toBeGreaterThan(0.10);
+
+    // Setting certaintyTrust = 0 removes the asymmetric log-precision deference term for THIS mind alone!
+    eng.setAgentCertaintyTrust(leaf.id, 0);
+    runSec(eng, 4.5);
+
+    // World citizens kept drifting smoothly
+    const movedCount = eng.worldCitizens.filter(
+      (w, idx) => Math.hypot(w.x - startPos[idx].x, w.y - startPos[idx].y) > 0.02,
+    ).length;
+    expect(movedCount).toBeGreaterThanOrEqual(8);
+
+    // The skeptic's deference asymmetry toward its former mentor collapses while the rest of the Pyramid remains intact!
+    const newAsym = eng.W[leaf.id * 24 + prevParent] - eng.W[prevParent * 24 + leaf.id];
+    expect(newAsym).toBeLessThan(prevAsym - 0.08);
+    expect(eng.metrics.hierarchyAsymmetry).toBeGreaterThan(0.45);
+  });
+
+  it("External Influence Sources & Exact -grad_x F Collective Epistemic Avoidance: rigid collective steers away to persist while absorbed leaves align", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.72,
+        binaryPrior: 0,
+        conformityCost: 0.76,
+        realityExposure: 0.72,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 5.5);
+
+    // Compute rigid collective centroid & mean stance
+    const centroid = () => {
+      let cx = 0;
+      let cy = 0;
+      let n = 0;
+      for (const a of eng.agents) {
+        if (!a.alive) continue;
+        cx += a.x;
+        cy += a.y;
+        n += 1;
+      }
+      return { x: cx / n, y: cy / n };
+    };
+    const c0 = centroid();
+    const apex = eng.agents[eng.metrics.apexId];
+    const aMag = Math.hypot(apex.bx, apex.by) + 1e-4;
+    // Drop a conflicting External Influence right next to the collective on its right flank!
+    const inf = eng.addInfluence(c0.x + 0.14, c0.y, (-apex.bx / aMag) * 0.95, (-apex.by / aMag) * 0.95);
+    const distBefore = Math.hypot(c0.x - inf.x, c0.y - inf.y);
+
+    runSec(eng, 6.0);
+
+    // Measure distance of orthodox core (minds still holding original stance) from the Influence!
+    let coreX = 0;
+    let coreY = 0;
+    let coreN = 0;
+    let maxAlignedDot = -1;
+    for (const a of eng.agents) {
+      if (!a.alive) continue;
+      const dotInf =
+        (a.bx * inf.bx + a.by * inf.by) /
+        (Math.hypot(a.bx, a.by) * Math.hypot(inf.bx, inf.by) + 1e-4);
+      if (dotInf > maxAlignedDot) maxAlignedDot = dotInf;
+      if (dotInf < 0.2) {
+        coreX += a.x;
+        coreY += a.y;
+        coreN += 1;
+      }
+    }
+    expect(coreN).toBeGreaterThanOrEqual(8);
+    coreX /= coreN;
+    coreY /= coreN;
+    const distAfter = Math.hypot(coreX - inf.x, coreY - inf.y);
+    // Exact -grad_x F steers the orthodox collective safely AWAY from the opposing Influence!
+    expect(distAfter).toBeGreaterThan(distBefore + 0.14);
+    // Moving the influence right onto a specific rim mind pulls that mind's stance toward the influence!
+    const rim = [...eng.agents]
+      .filter((a) => a.alive && a.id !== eng.metrics.apexId)
+      .sort((a, b) => Math.hypot(a.x - inf.x, a.y - inf.y) - Math.hypot(b.x - inf.x, b.y - inf.y))[0]!;
+    eng.moveInfluence(inf.id, rim.x, rim.y);
+    runSec(eng, 3.0);
+    const rimDotAfter =
+      (rim.bx * inf.bx + rim.by * inf.by) /
+      (Math.hypot(rim.bx, rim.by) * Math.hypot(inf.bx, inf.by) + 1e-4);
+    expect(rimDotAfter).toBeGreaterThan(0.35);
   });
 });

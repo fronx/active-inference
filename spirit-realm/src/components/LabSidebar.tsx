@@ -14,6 +14,8 @@ interface Props {
   onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
   onTransitionTo: (req: FieldTransitionRequest) => void;
   onTriggerEvent: (kind: FieldEventKind) => void;
+  onAddInfluence: () => void;
+  onClearInfluences: () => void;
   onHealAll: () => void;
 }
 
@@ -55,6 +57,8 @@ export function LabSidebar({
   onChangeParams,
   onTransitionTo,
   onTriggerEvent,
+  onAddInfluence,
+  onClearInfluences,
   onHealAll,
 }: Props) {
   const m = snapshot.metrics;
@@ -254,12 +258,32 @@ export function LabSidebar({
 
         <div className="sr-beacon-box">
           <div className="sr-slider-head">
-            <span className="sr-slider-label">Beacon &amp; Reciprocal Field</span>
-            {m.aliveCount < 24 && (
-              <button type="button" className="sr-heal-btn" onClick={onHealAll}>
-                Heal ({m.aliveCount}/24)
+            <span className="sr-slider-label">Beacon &amp; Influences</span>
+            <span className="sr-inf-actions">
+              <button
+                type="button"
+                className="sr-inf-btn"
+                onClick={onAddInfluence}
+                title="Drop a draggable External Influence diamond (◆) — or Shift-click anywhere on the map!"
+              >
+                + Influence
               </button>
-            )}
+              {snapshot.influences.length > 0 && (
+                <button
+                  type="button"
+                  className="sr-inf-clear-btn"
+                  onClick={onClearInfluences}
+                  title="Remove all placed External Influences"
+                >
+                  Clear ({snapshot.influences.length})
+                </button>
+              )}
+              {m.aliveCount < 24 && (
+                <button type="button" className="sr-heal-btn" onClick={onHealAll}>
+                  Heal ({m.aliveCount}/24)
+                </button>
+              )}
+            </span>
           </div>
           <div className="sr-segmented">
             <button

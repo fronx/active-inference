@@ -83,8 +83,16 @@ export function VisualKey({ open, onClose }: Props) {
         <li>
           <span className="dot white-ring" />
           <span>
-            <strong>White ring</strong> = Counter-Reality Beacon (inner dot shows the antipodal
-            belief vector it radiates).
+            <strong>White ring</strong> = Counter-Reality Beacon; <strong>muted perimeter rings</strong>{" "}
+            = calm everyday World Passersby fading in with <em>Reality Exposure</em>.
+          </span>
+        </li>
+        <li>
+          <span className="dot diamond" />
+          <span>
+            <strong>White-bordered Diamond (◆)</strong> = User-placed <strong>External Influence</strong>{" "}
+            (click <em>+ Influence</em> or <strong>Shift-click</strong> canvas; drag in Space or Belief
+            Space; right-click to remove). Rigid collectives steer away via exact −∇ₓ<em>F</em>!
           </span>
         </li>
         <li>

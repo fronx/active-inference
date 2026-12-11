@@ -334,6 +334,66 @@ export default function App() {
     pipDrawRef.current?.(live, paramsRef.current);
   }, []);
 
+  const handleAddInfluence = useCallback((x?: number, y?: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.addInfluence(x, y);
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+    setPlaying(true);
+  }, []);
+
+  const handleMoveInfluence = useCallback((id: number, x: number, y: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.moveInfluence(id, x, y);
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
+  const handleDragInfluenceBelief = useCallback((id: number, bx: number, by: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.setInfluenceBelief(id, bx, by);
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
+  const handleRemoveInfluence = useCallback((id: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.removeInfluence(id);
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
+  const handleClearInfluences = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.clearInfluences();
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
+  const handleSetAgentCertaintyTrust = useCallback((agentId: number, value: number | null) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    setSelectedId(agentId);
+    eng.setAgentCertaintyTrust(agentId, value);
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
   const handleSelectAgent = useCallback((id: number | null) => {
     setSelectedId(id);
     if (id !== null) {
@@ -412,6 +472,10 @@ export default function App() {
         onMoveBeacon={handleMoveBeacon}
         onDragBeaconState={handleDragBeaconState}
         onDragBelief={handleDragBelief}
+        onAddInfluence={handleAddInfluence}
+        onMoveInfluence={handleMoveInfluence}
+        onDragInfluenceBelief={handleDragInfluenceBelief}
+        onRemoveInfluence={handleRemoveInfluence}
         registerDraw={registerCanvasDraw}
       />
 
@@ -506,6 +570,15 @@ export default function App() {
               <strong className="orange">{m.apostateCount}</strong>
             </div>
           )}
+          {snapshot.influences.length > 0 && (
+            <div
+              className="sr-hud-pill"
+              title="Placed External Influence diamonds (◆): drag in Space or Belief Space; right-click to remove"
+            >
+              <span>Influences</span>
+              <strong className="mint">{snapshot.influences.length}</strong>
+            </div>
+          )}
           <div className="sr-hud-pill" title="Local coherence inside trusted neighborhoods">
             <span>Coherence</span>
             <strong className="mint">{Math.round(m.localCoherence * 100)}%</strong>
@@ -564,6 +637,8 @@ export default function App() {
           onChangeParams={handleChangeParams}
           onTransitionTo={handleTransitionTo}
           onTriggerEvent={handleTriggerEvent}
+          onAddInfluence={() => handleAddInfluence()}
+          onClearInfluences={handleClearInfluences}
           onHealAll={handleHealAll}
         />
       )}
@@ -579,6 +654,9 @@ export default function App() {
         onToggleSection={handleToggleDockSection}
         onSelectAgent={handleSelectAgent}
         onDragBelief={handleDragBelief}
+        onDragInfluenceBelief={handleDragInfluenceBelief}
+        onRemoveInfluence={handleRemoveInfluence}
+        onSetAgentCertaintyTrust={handleSetAgentCertaintyTrust}
         onExpandToMain={setProjection}
         registerPipDraw={registerPipDraw}
       />

@@ -33,6 +33,9 @@ interface Props {
   onToggleSection: (key: keyof RightDockState) => void;
   onSelectAgent: (id: number | null) => void;
   onDragBelief: (agentId: number | null, bx?: number, by?: number) => void;
+  onDragInfluenceBelief?: (id: number, bx: number, by: number) => void;
+  onRemoveInfluence?: (id: number) => void;
+  onSetAgentCertaintyTrust?: (agentId: number, value: number | null) => void;
   onExpandToMain: (proj: ViewProjection) => void;
   registerPipDraw: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
 }
@@ -50,6 +53,7 @@ function drawBeliefPip(
   selectedId: number | null,
   hitX: Float64Array,
   hitY: Float64Array,
+  infHits: Array<{ id: number; x: number; y: number }>,
 ) {
   ctx.fillStyle = "#080d18";
   ctx.fillRect(0, 0, w, h);
@@ -110,8 +114,27 @@ function drawBeliefPip(
   ctx.fillText("+b₂", cx, 11);
   ctx.restore();
 
-  const { agents, edges, metrics, beacon } = snap;
+  const { agents, edges, metrics, beacon, worldCitizens, influences } = snap;
   const N = agents.length;
+  infHits.length = 0;
+
+  // Ambient everyday world passersby in the moderate middle ring (||b|| ~ 0.42)
+  const worldAlpha = clamp((params.realityExposure - 0.06) / 0.35, 0, 1);
+  if (worldAlpha > 0.04 && worldCitizens.length > 0) {
+    ctx.save();
+    for (const wc of worldCitizens) {
+      const wx = clamp(cx + wc.bx * unitR, 8, w - 8);
+      const wy = clamp(cy - wc.by * unitR, 8, h - 8);
+      ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.28 * worldAlpha);
+      ctx.beginPath();
+      ctx.arc(wx, wy, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(203, 213, 225, ${0.38 * worldAlpha})`;
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   for (let i = 0; i < N; i++) {
     const a = agents[i];
@@ -247,6 +270,28 @@ function drawBeliefPip(
     ctx.strokeStyle = isSel ? "#ffffff" : beliefVecColor(a.sx, a.sy, 0.92);
     ctx.lineWidth = isSel ? 1.7 : 1.1;
     ctx.stroke();
+  }
+
+  // Draggable User-Placeable External Influences (white-bordered diamonds ◆) drawn on top!
+  for (const inf of influences) {
+    const ix = clamp(cx + inf.bx * unitR, 12, w - 12);
+    const iy = clamp(cy - inf.by * unitR, 12, h - 12);
+    infHits.push({ id: inf.id, x: ix, y: iy });
+    const [ir, ig, ib] = beliefVecRGB(inf.bx, inf.by);
+    ctx.save();
+    ctx.translate(ix, iy);
+    ctx.beginPath();
+    ctx.moveTo(0, -6.5);
+    ctx.lineTo(6.5, 0);
+    ctx.lineTo(0, 6.5);
+    ctx.lineTo(-6.5, 0);
+    ctx.closePath();
+    ctx.fillStyle = `rgb(${ir}, ${ig}, ${ib})`;
+    ctx.fill();
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
   }
 }
 
@@ -462,6 +507,9 @@ export function RightLensDock({
   onToggleSection,
   onSelectAgent,
   onDragBelief,
+  onDragInfluenceBelief,
+  onRemoveInfluence,
+  onSetAgentCertaintyTrust,
   onExpandToMain,
   registerPipDraw,
 }: Props) {
@@ -469,9 +517,11 @@ export function RightLensDock({
   const treeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const beliefHitX = useRef(new Float64Array(FIELD_N));
   const beliefHitY = useRef(new Float64Array(FIELD_N));
+  const infHitRef = useRef<Array<{ id: number; x: number; y: number }>>([]);
   const treeHitX = useRef(new Float64Array(FIELD_N));
   const treeHitY = useRef(new Float64Array(FIELD_N));
   const draggingPipIdRef = useRef<number | null>(null);
+  const draggingPipInfIdRef = useRef<number | null>(null);
   const frameModRef = useRef(0);
   const uiRef = useRef({
     selectedId,
@@ -503,7 +553,17 @@ export function RightLensDock({
       const ctx = c.getContext("2d", { alpha: false });
       if (ctx) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawBeliefPip(ctx, PIP_W, BELIEF_H, snap, curParams, selId, beliefHitX.current, beliefHitY.current);
+        drawBeliefPip(
+          ctx,
+          PIP_W,
+          BELIEF_H,
+          snap,
+          curParams,
+          selId,
+          beliefHitX.current,
+          beliefHitY.current,
+          infHitRef.current,
+        );
       }
     }
 
@@ -546,9 +606,25 @@ export function RightLensDock({
   };
 
   const handleBeliefPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button === 2) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * PIP_W;
     const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * BELIEF_H;
+
+    // Prioritize dragging External Influence diamonds (◆) directly in Belief Space PiP!
+    if (onDragInfluenceBelief) {
+      for (let k = infHitRef.current.length - 1; k >= 0; k--) {
+        const ih = infHitRef.current[k];
+        if (Math.hypot(px - ih.x, py - ih.y) <= 13) {
+          draggingPipInfIdRef.current = ih.id;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const [bx, by] = pipClientToBelief(e);
+          onDragInfluenceBelief(ih.id, bx, by);
+          return;
+        }
+      }
+    }
+
     let bestId: number | null = null;
     let bestD = 15;
     for (let i = 0; i < FIELD_N; i++) {
@@ -568,13 +644,36 @@ export function RightLensDock({
     }
   };
 
+  const handleBeliefContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!onRemoveInfluence || infHitRef.current.length === 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * PIP_W;
+    const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * BELIEF_H;
+    for (let k = infHitRef.current.length - 1; k >= 0; k--) {
+      const ih = infHitRef.current[k];
+      if (Math.hypot(px - ih.x, py - ih.y) <= 14) {
+        e.preventDefault();
+        onRemoveInfluence(ih.id);
+        return;
+      }
+    }
+  };
+
   const handleBeliefPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (draggingPipInfIdRef.current !== null && onDragInfluenceBelief) {
+      const [bx, by] = pipClientToBelief(e);
+      onDragInfluenceBelief(draggingPipInfIdRef.current, bx, by);
+      return;
+    }
     if (draggingPipIdRef.current === null) return;
     const [bx, by] = pipClientToBelief(e);
     onDragBelief(draggingPipIdRef.current, bx, by);
   };
 
   const handleBeliefPointerUp = () => {
+    if (draggingPipInfIdRef.current !== null) {
+      draggingPipInfIdRef.current = null;
+    }
     if (draggingPipIdRef.current !== null) {
       draggingPipIdRef.current = null;
       onDragBelief(null);
@@ -708,9 +807,14 @@ export function RightLensDock({
               onPointerMove={handleBeliefPointerMove}
               onPointerUp={handleBeliefPointerUp}
               onPointerCancel={handleBeliefPointerUp}
+              onContextMenu={handleBeliefContextMenu}
             />
             <div className="sr-pip-caption">
-              <span>drag any dot to edit b</span>
+              <span>
+                {snapshot.influences.length > 0
+                  ? "drag dots or ◆ influences"
+                  : "drag any dot to edit b"}
+              </span>
               <span>violet = mask s</span>
             </div>
           </div>
@@ -855,6 +959,46 @@ export function RightLensDock({
                 </strong>
               </div>
             </div>
+
+            {onSetAgentCertaintyTrust && (
+              <div className={`sr-node-alpha${a.certaintyTrust !== null ? " custom" : ""}`}>
+                <div className="sr-node-alpha-head">
+                  <span>Trust in Certainty (αᵢ)</span>
+                  <span className="sr-node-alpha-right">
+                    <strong>
+                      {a.certaintyTrust === null
+                        ? `Global (${Math.round(params.certaintyFeedback * 100)}%)`
+                        : `${Math.round(a.certaintyTrust * 100)}%`}
+                    </strong>
+                    {a.certaintyTrust !== null && (
+                      <button
+                        type="button"
+                        className="sr-alpha-reset"
+                        onClick={() => onSetAgentCertaintyTrust(a.id, null)}
+                        title="Revert Mind to inherit the global Trust in Certainty (α) slider"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={a.certaintyTrust ?? params.certaintyFeedback}
+                  onChange={(e) => onSetAgentCertaintyTrust(a.id, parseFloat(e.target.value))}
+                />
+                <div className="sr-node-alpha-scale">
+                  <span>0% Skeptic</span>
+                  <span>
+                    {a.certaintyTrust === null ? "inherits global α" : "custom node αᵢ"}
+                  </span>
+                  <span>100% Deferrer</span>
+                </div>
+              </div>
+            )}
 
             {params.enablePlanning && <EfePolicyBars agent={a} />}
 

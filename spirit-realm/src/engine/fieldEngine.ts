@@ -126,6 +126,8 @@ export interface FieldAgent {
   /** Bayesian trust W_{i -> p} in an active epistemic Predator & whether this mind defers to it as a leader! */
   predTrust: number;
   followsPredator: boolean;
+  /** Optional per-node override for Trust in Certainty (alpha_i in [0, 1]; null = inherit global params.certaintyFeedback) */
+  certaintyTrust: number | null;
   /** Continuous visual state derived strictly from live kinematics (zero binary mode snaps!) */
   wingMorph: number;
   heading: number;
@@ -164,6 +166,31 @@ export interface FieldRipple {
   label: string;
 }
 
+/** Calm, non-extreme everyday outsider drifting independently around the perimeter (immune to cult pressure). */
+export interface WorldCitizen {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  /** Moderate everyday stance (||b|| ~ 0.34..0.54), spanning 360° symmetrically */
+  bx: number;
+  by: number;
+  phase: number;
+}
+
+/** User-placeable external influence source radiating a specific 2D stance (bx, by) across a spatial radius. */
+export interface ExternalInfluence {
+  id: number;
+  x: number;
+  y: number;
+  bx: number;
+  by: number;
+  radius: number;
+  strength: number;
+  label: string;
+}
+
 export interface FieldTimelineEvent {
   t: number;
   step: number;
@@ -198,6 +225,8 @@ export interface FieldSnapshot {
   edges: FieldEdge[];
   clusters: FieldClusterHull[];
   ripples: FieldRipple[];
+  worldCitizens: WorldCitizen[];
+  influences: ExternalInfluence[];
   metrics: FieldMetrics;
   beacon: {
     active: boolean;
@@ -340,7 +369,11 @@ export class UnifiedFieldEngine {
   public metrics: FieldMetrics;
   public events: FieldTimelineEvent[] = [];
   public ripples: FieldRipple[] = [];
+  public worldCitizens: WorldCitizen[] = [];
+  public influences: ExternalInfluence[] = [];
   public predatorStrikes = 0;
+
+  private nextInfluenceId = 1;
 
   private priorBx = new Float64Array(FIELD_N);
   private priorBy = new Float64Array(FIELD_N);
@@ -463,6 +496,120 @@ export class UnifiedFieldEngine {
     a.maskGap = clamp(Math.hypot(a.sx - a.bx, a.sy - a.by) / 2, 0, 1);
   }
 
+  /**
+   * Configure an individual mind's Trust in Certainty (alpha_i in [0, 1]), or pass null to inherit the global slider.
+   * When null (default for all 24 minds), 100% exchangeability is preserved; overriding lets a single skeptic (alpha_i = 0)
+   * refuse to defer inside a rigid Pyramid, or a single deferrer (alpha_i = 1) follow sharp conviction in a flat flock!
+   */
+  public setAgentCertaintyTrust(agentId: number, value: number | null): void {
+    const a = this.agents[agentId];
+    if (!a) return;
+    a.certaintyTrust = value === null ? null : clamp(value, 0, 1);
+  }
+
+  /**
+   * Add a user-placeable External Influence source on the map.
+   * Defaults to flanking the collective with an opposing (and 120°-stepped) 2D belief vector so the user can
+   * immediately watch both local belief pull AND exact -grad_x F collective epistemic avoidance!
+   */
+  public addInfluence(x?: number, y?: number, bx?: number, by?: number): ExternalInfluence {
+    let cx = 0;
+    let cy = 0;
+    let mbx = 0;
+    let mby = 0;
+    let aliveN = 0;
+    for (const a of this.agents) {
+      if (!a.alive) continue;
+      cx += a.x;
+      cy += a.y;
+      mbx += a.sx;
+      mby += a.sy;
+      aliveN += 1;
+    }
+    if (aliveN > 0) {
+      cx /= aliveN;
+      cy /= aliveN;
+      mbx /= aliveN;
+      mby /= aliveN;
+    }
+
+    const idx = this.influences.length;
+    const flankAng = idx * 2.15 + 0.32;
+    const px = clamp(x ?? cx + Math.cos(flankAng) * 0.30, -0.78, 0.78);
+    const py = clamp(y ?? cy + Math.sin(flankAng) * 0.24, -0.44, 0.44);
+
+    let ibx = bx;
+    let iby = by;
+    if (ibx === undefined || iby === undefined) {
+      const mMag = Math.hypot(mbx, mby);
+      const baseAng = mMag > 0.14 ? Math.atan2(-mby, -mbx) : Math.PI * 0.75;
+      const stanceAng = baseAng + idx * ((2 * Math.PI) / 3);
+      ibx = Math.cos(stanceAng) * 0.88;
+      iby = Math.sin(stanceAng) * 0.88;
+    }
+
+    const id = this.nextInfluenceId++;
+    const inf: ExternalInfluence = {
+      id,
+      x: px,
+      y: py,
+      bx: clamp(ibx, -1.05, 1.05),
+      by: clamp(iby, -1.05, 1.05),
+      radius: 0.23,
+      strength: 1.0,
+      label: `Influence #${id}`,
+    };
+    if (this.influences.length >= 6) {
+      this.influences.shift();
+    }
+    this.influences.push(inf);
+    const [r, g, b] = beliefVecRGB(inf.bx, inf.by);
+    this.ripples.push({
+      x: inf.x,
+      y: inf.y,
+      age: 0,
+      duration: 1.6,
+      color: `${r}, ${g}, ${b}`,
+      label: `INFLUENCE #${id}`,
+    });
+    this.pushEvent(`Placed ${inf.label}`, "policing");
+    return inf;
+  }
+
+  public moveInfluence(id: number, x: number, y: number): void {
+    const inf = this.influences.find((item) => item.id === id);
+    if (!inf) return;
+    inf.x = clamp(x, -0.82, 0.82);
+    inf.y = clamp(y, -0.48, 0.48);
+  }
+
+  public setInfluenceBelief(id: number, bx: number, by: number): void {
+    const inf = this.influences.find((item) => item.id === id);
+    if (!inf) return;
+    let nx = bx;
+    let ny = by;
+    const mag = Math.hypot(nx, ny);
+    if (mag > 1.08) {
+      nx = (nx / mag) * 1.08;
+      ny = (ny / mag) * 1.08;
+    }
+    inf.bx = nx;
+    inf.by = ny;
+  }
+
+  public removeInfluence(id: number): void {
+    const idx = this.influences.findIndex((item) => item.id === id);
+    if (idx < 0) return;
+    const [removed] = this.influences.splice(idx, 1);
+    this.pushEvent(`Removed ${removed.label}`, "calm");
+  }
+
+  public clearInfluences(): void {
+    if (this.influences.length === 0) return;
+    this.influences = [];
+    this.pushEvent("Cleared External Influences", "calm");
+  }
+
   public setParams(patch: Partial<FieldParams>): void {
     this.params = { ...this.params, ...patch };
     if (patch.beaconX !== undefined) this.predX = patch.beaconX;
@@ -506,6 +653,31 @@ export class UnifiedFieldEngine {
     this.predCooldown = 0;
     this.events = [];
     this.ripples = [];
+    this.influences = [];
+    this.nextInfluenceId = 1;
+    this.worldCitizens = [];
+    const wRand = mulberry32(seed + 9137);
+    const WORLD_CITIZEN_N = 12;
+    for (let w = 0; w < WORLD_CITIZEN_N; w++) {
+      const ang = (w / WORLD_CITIZEN_N) * Math.PI * 2 + (wRand() - 0.5) * 0.24;
+      const rx = 0.60 + 0.16 * wRand();
+      const ry = 0.36 + 0.10 * wRand();
+      const wx = Math.cos(ang) * rx;
+      const wy = Math.sin(ang) * ry;
+      const bAng = (w / WORLD_CITIZEN_N) * Math.PI * 2 + 0.4;
+      const bMag = 0.34 + 0.20 * wRand();
+      const tang = ang + Math.PI * 0.5;
+      this.worldCitizens.push({
+        id: w,
+        x: wx,
+        y: wy,
+        vx: Math.cos(tang) * 0.045,
+        vy: Math.sin(tang) * 0.032,
+        bx: Math.cos(bAng) * bMag,
+        by: Math.sin(bAng) * bMag,
+        phase: wRand() * Math.PI * 2,
+      });
+    }
     this.lastApexId = -1;
     this.lastClusters = 1;
     this.lastIsolated = 0;
@@ -574,6 +746,7 @@ export class UnifiedFieldEngine {
         stage: "member",
         predTrust: 0,
         followsPredator: false,
+        certaintyTrust: null,
         wingMorph: 0.35,
         heading,
         decomp: emptyDecomp(),
@@ -911,6 +1084,26 @@ export class UnifiedFieldEngine {
     const predActive = bStrength > 0.02 && P.beaconMode === "predator";
     if (this.predCooldown > 0) this.predCooldown = Math.max(0, this.predCooldown - dt);
 
+    // 0A. Ambient Everyday World Citizens: 12 calm, non-extreme passersby drifting independently around the outer belt!
+    // Completely unaffected by the cult's social pressure — their moderate beliefs represent everyday society outside.
+    for (let w = 0; w < this.worldCitizens.length; w++) {
+      const wc = this.worldCitizens[w];
+      const baseAng = (w / this.worldCitizens.length) * Math.PI * 2 + this.t * 0.085 + Math.sin(this.t * 0.27 + wc.phase) * 0.22;
+      const targetRx = 0.62 + 0.11 * Math.sin(this.t * 0.34 + wc.phase * 1.7);
+      const targetRy = 0.38 + 0.065 * Math.cos(this.t * 0.29 + wc.phase * 1.3);
+      const tx = Math.cos(baseAng) * targetRx;
+      const ty = Math.sin(baseAng) * targetRy;
+      wc.vx = clamp(wc.vx + dt * (1.8 * (tx - wc.x) - 1.5 * wc.vx), -0.18, 0.18);
+      wc.vy = clamp(wc.vy + dt * (1.8 * (ty - wc.y) - 1.5 * wc.vy), -0.14, 0.14);
+      wc.x = clamp(wc.x + dt * wc.vx, -0.80, 0.80);
+      wc.y = clamp(wc.y + dt * wc.vy, -0.47, 0.47);
+      // Gentle moderate belief drift inside the everyday middle ring (||b|| in [0.34, 0.52])
+      const bAng = (w / this.worldCitizens.length) * Math.PI * 2 + 0.4 + 0.28 * Math.sin(this.t * 0.18 + wc.phase);
+      const bMag = 0.42 + 0.08 * Math.cos(this.t * 0.24 + wc.phase * 1.9);
+      wc.bx += dt * 0.8 * (Math.cos(bAng) * bMag - wc.bx);
+      wc.by += dt * 0.8 * (Math.sin(bAng) * bMag - wc.by);
+    }
+
     // 0. Autonomous Hunting Predator — NOW SUSCEPTIBLE TO GROUP ACTIVE INFERENCE FORCES when predatorSusceptibility > 0!
     if (predActive) {
       let bestId = -1;
@@ -1213,15 +1406,98 @@ export class UnifiedFieldEngine {
         filterWeight > 0.02 ? Math.min(geoExposure, bubbleExposure) : geoExposure;
       a.exposure = clamp(a.exposure + dt * 1.9 * (targetExposure - a.exposure), 0.02, 1.0);
 
-      // Unbiased isotropic noisy world contact (centered at origin (0,0) -> 100% 360° belief-symmetric!)
+      const nodeCert = a.certaintyTrust !== null ? clamp(a.certaintyTrust, 0, 1) : certAmt;
+
+      // Unbiased isotropic noisy world contact + concrete everyday World Citizens on the outer belt!
+      // Conserves total ambient precision piAmbient so outer rim minds feel real nearby passersby without inflating envVol.
       const ambientSense = expAmt * Math.max(0, a.exposure - 0.14) * 0.95;
       const piAmbient = 0.01 + 0.52 * ambientSense;
-      const ambTx = 0.18 * Math.cos(this.t * 0.78 + i * 1.41);
-      const ambTy = 0.18 * Math.sin(this.t * 0.83 + i * 1.73);
+      let ambTx = 0.18 * Math.cos(this.t * 0.78 + i * 1.41);
+      let ambTy = 0.18 * Math.sin(this.t * 0.83 + i * 1.73);
+      if (expAmt > 0.08 && a.exposure > 0.28) {
+        const rWc = 0.13;
+        const inv2r2 = 1 / (2 * rWc * rWc);
+        let wcWeight = 0;
+        let wcSumX = 0;
+        let wcSumY = 0;
+        for (let w = 0; w < this.worldCitizens.length; w++) {
+          const wc = this.worldCitizens[w];
+          const dxW = a.x - wc.x;
+          const dyW = a.y - wc.y;
+          const d2W = dxW * dxW + dyW * dyW;
+          if (d2W > 0.055) continue;
+          const wProx = Math.exp(-d2W * inv2r2);
+          if (wProx > 0.08) {
+            wcWeight += wProx;
+            wcSumX += wProx * wc.bx;
+            wcSumY += wProx * wc.by;
+          }
+        }
+        if (wcWeight > 0.08) {
+          const blend = clamp(wcWeight * 0.45 * expAmt, 0, 0.58);
+          ambTx = ambTx * (1 - blend) + (wcSumX / wcWeight) * blend;
+          ambTy = ambTy * (1 - blend) + (wcSumY / wcWeight) * blend;
+        }
+      }
+
+      // User-placeable External Influence sources:
+      // 1) Exact Bayesian Kalman-weighted perception (-grad_b F_inf):
+      //      K_i = sigma_i^2 / (sigma_i^2 + 0.18)
+      //    Uncertain outer leaves (high sigma_i^2) absorb b_inf quickly, while dogmatic low-sigma_i^2 core minds
+      //    resist belief updates and minimize Free Energy via ACTION (-grad_x F) instead!
+      // 2) Exact Analytical Collective Epistemic Avoidance (-grad_x F_inf):
+      //      -grad_{x_i} [ 0.5 * Pi_0 * exp(-||x_i - x_inf||^2 / 2r^2) * ||b_i - b_inf||^2 ]
+      //    = +(Pi_inf(d) / 2r^2) * ||b_i - b_inf||^2 * (x_i - x_inf)
+      //    When a rigid collective disagrees (||b_i - b_inf||^2 large), it steers away to preserve its Markov blanket!
+      //    When an exposed leaf absorbs the influence (||b_i - b_inf||^2 -> 0), avoidance vanishes so it peels off & stays!
+      let infForceBx = 0;
+      let infForceBy = 0;
+      let infErr = 0;
+      let infHit = 0;
+      let infAvoidX = 0;
+      let infAvoidY = 0;
+      for (let mIdx = 0; mIdx < this.influences.length; mIdx++) {
+        const inf = this.influences[mIdx];
+        const dxI = a.x - inf.x;
+        const dyI = a.y - inf.y;
+        const d2I = dxI * dxI + dyI * dyI;
+        const rI = Math.max(0.10, inf.radius);
+        const proxI = Math.exp(-d2I / (2 * rI * rI)) * inf.strength;
+        if (proxI > 0.025) {
+          const piInfSense = 10.5 * proxI;
+          const kalmanGain = clamp(a.sigma2 / (a.sigma2 + 0.18), 0.04, 0.88);
+          const piInfBelief = piInfSense * kalmanGain;
+          const dbxI = a.bx - inf.bx;
+          const dbyI = a.by - inf.by;
+          const mismatchSq = dbxI * dbxI + dbyI * dbyI;
+          infForceBx += -piInfBelief * dbxI;
+          infForceBy += -piInfBelief * dbyI;
+          infErr += piInfBelief * mismatchSq;
+          infHit += proxI * kalmanGain;
+
+          // Exact -grad_x F spatial avoidance proportional to ||b_i - b_inf||^2
+          const blanketDefense = 0.28 + 0.72 * clamp(selAmt * 0.55 + nodeCert * 0.65, 0, 1);
+          const gradFactor = (piInfSense / (2 * rI * rI)) * mismatchSq * 0.105 * blanketDefense;
+          let pushX = dxI * gradFactor;
+          let pushY = dyI * gradFactor;
+          if (d2I < 0.0004) {
+            pushX = Math.cos(i * 1.7 + mIdx) * gradFactor * 0.05;
+            pushY = Math.sin(i * 1.7 + mIdx) * gradFactor * 0.05;
+          }
+          const pMag = Math.hypot(pushX, pushY);
+          if (pMag > 4.8) {
+            pushX = (pushX / pMag) * 4.8;
+            pushY = (pushY / pMag) * 4.8;
+          }
+          infAvoidX += pushX;
+          infAvoidY += pushY;
+        }
+      }
+
       let piBeacon = 0;
       let beaconHit = 0;
-      let predAvoidX = 0;
-      let predAvoidY = 0;
+      let predAvoidX = infAvoidX;
+      let predAvoidY = infAvoidY;
       let aposForceBx = 0;
       let aposForceBy = 0;
       let aposHit = 0;
@@ -1297,7 +1573,7 @@ export class UnifiedFieldEngine {
         }
       }
 
-      const piExt = piAmbient + piBeacon + aposHit * 6.0;
+      const piExt = piAmbient + piBeacon + aposHit * 6.0 + infHit * 10.5;
       const targetBx = piBeacon > 0.05 ? this.beaconTargetBx : ambTx;
       const targetBy = piBeacon > 0.05 ? this.beaconTargetBy : ambTy;
       a.piExt = piExt;
@@ -1343,15 +1619,17 @@ export class UnifiedFieldEngine {
         confPullSy += -cWeight * (a.sy - sjy);
       }
 
-      const piSelf = basePiSelf * (1 - 0.72 * certAmt * clamp(a.sigma2 / 0.25, 0, 1));
+      const piSelf = basePiSelf * (1 - 0.72 * nodeCert * clamp(a.sigma2 / 0.25, 0, 1));
       const fWorldX =
         -piAmbient * (a.bx - ambTx) -
         (predActive ? 0 : piBeacon * (a.bx - this.beaconTargetBx)) +
+        infForceBx +
         predInfluenceBx +
         aposForceBx;
       const fWorldY =
         -piAmbient * (a.by - ambTy) -
         (predActive ? 0 : piBeacon * (a.by - this.beaconTargetBy)) +
+        infForceBy +
         predInfluenceBy +
         aposForceBy;
       const fPriorX = -piSelf * (a.bx - this.priorBx[i]);
@@ -1369,7 +1647,7 @@ export class UnifiedFieldEngine {
       }
       // Isotropic 2D shell crystallizer (preserves 360° symmetry — supports Millipus pluralism AND vivid Apex hues!)
       const bMag = Math.hypot(a.bx, a.by);
-      const coreCryst = 1.65 * certAmt * clamp((0.12 - a.sigma2) / 0.08, 0, 1);
+      const coreCryst = 1.65 * nodeCert * clamp((0.12 - a.sigma2) / 0.08, 0, 1);
       const pluralCryst = 1.15 * Math.pow(selAmt, 3) * (1 - binAmt) * (1 - 0.7 * certAmt);
       const shellGain = coreCryst + pluralCryst;
       if (shellGain > 0.005) {
@@ -1419,10 +1697,12 @@ export class UnifiedFieldEngine {
       // Isotropic Insulation Paradox (exact belief-symmetric variance dynamics!)
       const extErr =
         piAmbient * ((bxNext - ambTx) ** 2 + (byNext - ambTy) ** 2) +
-        piBeacon * ((bxNext - this.beaconTargetBx) ** 2 + (byNext - this.beaconTargetBy) ** 2);
+        piBeacon * ((bxNext - this.beaconTargetBx) ** 2 + (byNext - this.beaconTargetBy) ** 2) +
+        infErr;
       const envVol =
         1.18 * expAmt * a.exposure +
-        (2.5 * beaconHit + 1.8 * aposHit) * (0.55 + 0.45 * Math.min(2.2, extErr * 0.22 + 0.35));
+        (2.5 * beaconHit + 1.8 * aposHit + 1.8 * infHit) *
+          (0.55 + 0.45 * Math.min(2.2, extErr * 0.22 + 0.35));
       const socialErr = socSurprise / Math.max(0.5, piSocTotal);
       const endorsement = 0.85 + certAmt * (4.9 * a.inTrust + 0.55 * Math.min(1, wRowSum / 4));
       const varEq = clamp((0.044 + 1.28 * envVol + 0.42 * socialErr) / endorsement, 0.012, 0.92);
@@ -1463,13 +1743,15 @@ export class UnifiedFieldEngine {
       this.nextVy[i] = predAvoidY;
     }
 
-    // 2. Local Pairwise Trust W_ij: Exact 2D BMS (own belief b_i vs peer's observed speech s_j!) + Gaussian Log-Precision Ratio
+    // 2. Local Pairwise Trust W_ij: Exact 2D BMS (own belief b_i vs peer's observed speech s_j!) + Per-Node alpha_i Log-Precision Ratio
     const piBms = 0.45 + 48.0 * selAmt * selAmt * selAmt * selAmt;
     const cPrior = 1.28 - 0.96 * selAmt;
-    const asymScale = 2.10 * certAmt;
 
     for (let i = 0; i < N; i++) {
       if (!this.agents[i].alive) continue;
+      const ag = this.agents[i];
+      const nodeCert = ag.certaintyTrust !== null ? clamp(ag.certaintyTrust, 0, 1) : certAmt;
+      const asymScale = 2.10 * nodeCert;
       const bix = this.nextBx[i];
       const biy = this.nextBy[i];
       const vI = this.nextSig2[i];
@@ -1496,16 +1778,16 @@ export class UnifiedFieldEngine {
 
       // Exact same Bayesian leadership qualification W_{i -> p} for an active epistemic Predator!
       // Sharp low-sigma_p^2 Predator recruits followers; wide high-sigma_p^2 liberator frees independent POMOs!
-      const ag = this.agents[i];
       if (predActive && this.predHostility > 0.26) {
         const dPred = Math.hypot(ag.x - this.predX, ag.y - this.predY);
         const dbp = (bix - this.predBx) ** 2 + (biy - this.predBy) ** 2;
         const logPredRatio = Math.log(vI / Math.max(0.012, this.predSigma2));
+        const predAsym = ag.certaintyTrust !== null ? 2.60 * nodeCert : 1.45 + 1.15 * certAmt;
         const ellPred = clamp(
           0.45 -
             0.55 * selAmt -
             0.5 * (1.8 + 14.0 * selAmt * selAmt) * dbp +
-            (1.45 + 1.15 * certAmt) * logPredRatio -
+            predAsym * logPredRatio -
             Math.max(0, dPred - 0.45) * 3.2,
           -5,
           5,
@@ -1724,13 +2006,26 @@ export class UnifiedFieldEngine {
         while (diffAng < -Math.PI) diffAng += Math.PI * 2;
         a.heading += diffAng * Math.min(1, dt * 10);
       }
-      const isIso = a.inTrust < 0.20 && a.outTrust < 0.24;
+      // Compute strongest pairwise bond so members of a healthy Millipus bundle (maxBond > 0.42) are NEVER
+      // misclassified as "isolated / POMO" just because their average W across k=8 mixed neighbors is low!
+      let maxBond = 0;
+      const rOff = i * N;
+      for (let j = 0; j < N; j++) {
+        if (j === i || !this.agents[j].alive || this.localMask[rOff + j] === 0) continue;
+        const bnd = Math.max(this.W[rOff + j], this.W[j * N + i]);
+        if (bnd > maxBond) maxBond = bnd;
+      }
+      const isIso = a.inTrust < 0.20 && a.outTrust < 0.24 && maxBond < 0.42;
       const targetWing = clamp((sp - 0.04) / 0.11, 0, 1);
       a.wingMorph = clamp(a.wingMorph + dt * 4.5 * (targetWing - a.wingMorph), 0, 1);
 
       // Update endogenous PIMO -> POMO -> Apostate hostility lifecycle!
+      // POMO ("Physically Out, Mentally Out") only applies relative to an orthodox hierarchy/cult, never healthy pluralistic bundles!
+      const hasOrthodoxy =
+        this.metrics.hierarchyAsymmetry > 0.22 ||
+        (this.metrics.clusterCount === 1 && orthoCount >= 10);
       const orthoMismatch = orthoCount > 0 ? Math.hypot(a.bx - orthoSx, a.by - orthoSy) : 0;
-      const isPomo = isIso && orthoMismatch > 0.38;
+      const isPomo = hasOrthodoxy && isIso && orthoMismatch > 0.38;
       if (isPomo && aposDrive > 0.05) {
         const targetHostility = clamp(
           aposDrive * clamp(orthoMismatch / 0.72, 0, 1) * (1 - 0.65 * predSusc),
@@ -2145,6 +2440,8 @@ export class UnifiedFieldEngine {
       edges: this.cachedEdges,
       clusters: this.cachedClusters,
       ripples: this.ripples,
+      worldCitizens: this.worldCitizens,
+      influences: this.influences,
       metrics: this.metrics,
       beacon: {
         active: this.params.beaconActive || this.beaconStrength > 0.02,
@@ -2190,6 +2487,8 @@ export class UnifiedFieldEngine {
       edges: this.cachedEdges,
       clusters: this.cachedClusters,
       ripples: this.ripples.map((r) => ({ ...r })),
+      worldCitizens: this.worldCitizens.map((wc) => ({ ...wc })),
+      influences: this.influences.map((inf) => ({ ...inf })),
       metrics: { ...this.metrics },
       beacon: {
         active: this.params.beaconActive || this.beaconStrength > 0.02,

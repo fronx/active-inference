@@ -23,6 +23,10 @@ interface Props {
   onMoveBeacon: (x: number, y: number) => void;
   onDragBeaconState?: (dragging: boolean) => void;
   onDragBelief?: (agentId: number | null, bx?: number, by?: number) => void;
+  onAddInfluence?: (x: number, y: number) => void;
+  onMoveInfluence?: (id: number, x: number, y: number) => void;
+  onDragInfluenceBelief?: (id: number, bx: number, by: number) => void;
+  onRemoveInfluence?: (id: number) => void;
   registerDraw?: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
 }
 
@@ -312,11 +316,17 @@ export function FieldCanvas({
   onMoveBeacon,
   onDragBeaconState,
   onDragBelief,
+  onAddInfluence,
+  onMoveInfluence,
+  onDragInfluenceBelief,
+  onRemoveInfluence,
   registerDraw,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingBeaconRef = useRef(false);
   const draggingBeliefIdRef = useRef<number | null>(null);
+  const draggingInfIdRef = useRef<number | null>(null);
+  const draggingInfBeliefIdRef = useRef<number | null>(null);
   const panningRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -464,7 +474,7 @@ export function FieldCanvas({
     ctx.drawImage(bgCacheRef.current.canvas, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const { agents, edges, clusters, metrics, beacon } = snap;
+    const { agents, edges, clusters, metrics, beacon, worldCitizens, influences } = snap;
     const hierPresence = clamp((metrics.hierarchyAsymmetry - 0.12) / 0.34, 0, 1);
     const hullPresence = clamp(1 - (metrics.hierarchyAsymmetry - 0.16) / 0.22, 0, 1);
     const apexPresence = clamp((metrics.hierarchyAsymmetry - 0.18) / 0.22, 0, 1);
@@ -620,6 +630,55 @@ export function FieldCanvas({
         const ly =
           rawLy > vp.h - vp.padBottom - 6 ? Math.max(vp.padTop + 14, hy - hr * 0.92 - 8) : rawLy;
         ctx.fillText(tag, lx, ly);
+        ctx.restore();
+      }
+    }
+
+    // 1C. Ambient Everyday Outside World (calm non-extreme passersby fading in smoothly with Reality Exposure!)
+    const worldAlpha = clamp((curParams.realityExposure - 0.04) / 0.35, 0, 1);
+    if (worldAlpha > 0.02 && worldCitizens.length > 0) {
+      if (curProj === "space") {
+        // Subtle silver-white contact filaments whenever an exposed collective rim mind brushes past a passerby
+        ctx.save();
+        ctx.lineWidth = 1.0;
+        for (const wc of worldCitizens) {
+          const [wx, wy] = toScreen(wc.x, wc.y, vp);
+          for (const a of agents) {
+            if (!a.alive || a.exposure < 0.24) continue;
+            const dW = Math.hypot(a.x - wc.x, a.y - wc.y);
+            if (dW < 0.24) {
+              const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
+              const close = clamp(1 - dW / 0.24, 0, 1);
+              ctx.strokeStyle = `rgba(226, 232, 240, ${0.28 * worldAlpha * close})`;
+              ctx.beginPath();
+              ctx.moveTo(wx, wy);
+              ctx.lineTo(ax, ay);
+              ctx.stroke();
+            }
+          }
+          // Calm translucent hollow-rimmed everyday outsider (distinct from the 24 collective minds!)
+          ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.30 * worldAlpha);
+          ctx.beginPath();
+          ctx.arc(wx, wy, 5.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = `rgba(203, 213, 225, ${0.42 * worldAlpha})`;
+          ctx.lineWidth = 1.15;
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else if (curProj === "belief" && worldAlpha > 0.08) {
+        // Show the moderate everyday world living peacefully inside the ||b|| ~ 0.42 middle ring
+        ctx.save();
+        for (const wc of worldCitizens) {
+          const [wx, wy] = toScreen(wc.bx * BELIEF_PLANE_R, -wc.by * BELIEF_PLANE_R, vp);
+          ctx.fillStyle = beliefVecColor(wc.bx, wc.by, 0.26 * worldAlpha);
+          ctx.beginPath();
+          ctx.arc(wx, wy, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = `rgba(203, 213, 225, ${0.36 * worldAlpha})`;
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+        }
         ctx.restore();
       }
     }
@@ -847,6 +906,80 @@ export function FieldCanvas({
       }
     }
 
+    // 2B. User-Placeable External Influence Sources (luminous white-bordered diamonds ◆)
+    //     - In Interaction Space: dashed colored influence radius + draggable diamond at (inf.x, inf.y)
+    //     - In Belief Space: draggable diamond at (inf.bx, inf.by) so user can aim exact 2D belief direction!
+    if (influences.length > 0 && (curProj === "space" || curProj === "belief")) {
+      for (const inf of influences) {
+        const [ir, ig, ib] = beliefVecRGB(inf.bx, inf.by);
+        if (curProj === "space") {
+          const [ix, iy] = toScreen(inf.x, inf.y, vp);
+          const radPx = inf.radius * vp.scale;
+          const grad = ctx.createRadialGradient(ix, iy, 5, ix, iy, radPx);
+          grad.addColorStop(0, `rgba(${ir}, ${ig}, ${ib}, 0.20)`);
+          grad.addColorStop(0.55, `rgba(${ir}, ${ig}, ${ib}, 0.08)`);
+          grad.addColorStop(1, `rgba(${ir}, ${ig}, ${ib}, 0)`);
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(ix, iy, radPx, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = `rgba(${ir}, ${ig}, ${ib}, 0.56)`;
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.arc(ix, iy, radPx, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Crisp luminous white-bordered diamond ◆
+          ctx.translate(ix, iy);
+          ctx.beginPath();
+          ctx.moveTo(0, -10.5);
+          ctx.lineTo(10.5, 0);
+          ctx.lineTo(0, 10.5);
+          ctx.lineTo(-10.5, 0);
+          ctx.closePath();
+          ctx.fillStyle = `rgb(${ir}, ${ig}, ${ib})`;
+          ctx.fill();
+          ctx.strokeStyle = "#f8fafc";
+          ctx.lineWidth = 2.0;
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          const [ix, iy] = toScreen(inf.bx * BELIEF_PLANE_R, -inf.by * BELIEF_PLANE_R, vp);
+          ctx.save();
+          ctx.setLineDash([3, 3]);
+          ctx.strokeStyle = `rgba(${ir}, ${ig}, ${ib}, 0.65)`;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(ix, iy, 17, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.translate(ix, iy);
+          ctx.beginPath();
+          ctx.moveTo(0, -9);
+          ctx.lineTo(9, 0);
+          ctx.lineTo(0, 9);
+          ctx.lineTo(-9, 0);
+          ctx.closePath();
+          ctx.fillStyle = `rgb(${ir}, ${ig}, ${ib})`;
+          ctx.fill();
+          ctx.strokeStyle = "#f8fafc";
+          ctx.lineWidth = 1.9;
+          ctx.stroke();
+
+          ctx.font = "600 9px -apple-system, BlinkMacSystemFont, sans-serif";
+          ctx.fillStyle = "#f8fafc";
+          ctx.textAlign = "center";
+          ctx.fillText(`INF #${inf.id}`, 0, -14);
+          ctx.restore();
+        }
+      }
+    }
+
     // 3. Horizontal Peer Filaments (or Predictive Silence Error Flux when Error Pipes is open!)
     const peerAlphaScale =
       errorsOn ? 0.08 : curProj === "belief" ? 0.14 : 0.22 - 0.12 * hierPresence;
@@ -1012,6 +1145,10 @@ export function FieldCanvas({
     }
 
     // 7. 24 100%-Exchangeable Minds (Morphing Orbs <-> Swept Wings + X-Ray Overlays!)
+    let pomoTotal = 0;
+    for (const ag of agents) {
+      if (ag.alive && ag.stage === "pomo") pomoTotal += 1;
+    }
     for (const a of agents) {
       const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
       if (!a.alive) {
@@ -1186,6 +1323,17 @@ export function FieldCanvas({
         ctx.stroke();
       }
 
+      // Custom per-node alpha_i override ring (crisp dashed cyan indicator so skeptics/deferrers stand out!)
+      if (a.certaintyTrust !== null) {
+        ctx.setLineDash([2.5, 2.5]);
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(ax, ay, r + 6.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
       // Predator hit flash ring
       if (a.hitFlash > 0.05) {
         ctx.strokeStyle = `rgba(244, 63, 94, ${a.hitFlash})`;
@@ -1237,7 +1385,7 @@ export function FieldCanvas({
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(txt, ax, ay - r - 17);
-      } else if (isPomo) {
+      } else if (isPomo && (isSel || pomoTotal <= 3)) {
         const txt = `POMO · #${a.id}`;
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
         const tw = ctx.measureText(txt).width + 10;
@@ -1252,7 +1400,16 @@ export function FieldCanvas({
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(txt, ax, ay + r + 14.5);
-      } else if (isIsolated) {
+      } else if (isPomo) {
+        // Subtle dashed silver ring instead of overlapping text pills during mass exodus
+        ctx.setLineDash([2.5, 2.5]);
+        ctx.strokeStyle = "rgba(226, 232, 240, 0.50)";
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(ax, ay, r + 4.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (isIsolated && (isSel || metrics.isolatedCount <= 3) && metrics.hierarchyAsymmetry > 0.22) {
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.fillStyle = "#e2e8f0";
         ctx.textAlign = "center";
@@ -1281,7 +1438,18 @@ export function FieldCanvas({
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.fillStyle = "#f8fafc";
         ctx.textAlign = "center";
-        ctx.fillText(`Mind #${a.id}`, ax, ay + r + 15);
+        ctx.fillText(
+          a.certaintyTrust !== null
+            ? `Mind #${a.id} · αᵢ ${Math.round(a.certaintyTrust * 100)}%`
+            : `Mind #${a.id}`,
+          ax,
+          ay + r + 15,
+        );
+      } else if (a.certaintyTrust !== null) {
+        ctx.font = "600 8.5px ui-monospace, SFMono-Regular, monospace";
+        ctx.fillStyle = "#7dd3fc";
+        ctx.textAlign = "center";
+        ctx.fillText(`α ${Math.round(a.certaintyTrust * 100)}%`, ax, ay + r + 13);
       }
       ctx.restore();
     }
@@ -1355,6 +1523,31 @@ export function FieldCanvas({
       }
     }
 
+    // 8B. User-Placeable External Influence Labels (drawn AFTER minds for 100% crisp legibility!)
+    if (curProj === "space" && influences.length > 0) {
+      for (const inf of influences) {
+        const [ix, iy] = toScreen(inf.x, inf.y, vp);
+        const [ir, ig, ib] = beliefVecRGB(inf.bx, inf.by);
+        const txt = `INFLUENCE #${inf.id} · DRAG`;
+        ctx.save();
+        ctx.font = "600 9px -apple-system, BlinkMacSystemFont, sans-serif";
+        const tw = ctx.measureText(txt).width + 12;
+        const labelY = iy - 22 > vp.padTop + 12 ? iy - 22 : iy + 22;
+        ctx.fillStyle = "rgba(7, 11, 20, 0.88)";
+        ctx.beginPath();
+        ctx.roundRect(ix - tw / 2, labelY - 7.5, tw, 15, 7.5);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${ir}, ${ig}, ${ib}, 0.72)`;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.fillStyle = "#f8fafc";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, ix, labelY);
+        ctx.restore();
+      }
+    }
+
     // 8. Expanding Catalyst Event Shockwave Ripples (Interaction Space)
     if (curProj === "space") {
       for (const rip of snap.ripples) {
@@ -1392,9 +1585,9 @@ export function FieldCanvas({
     ctx.save();
     const axisCaption =
       curProj === "space"
-        ? "x, y = physical & social proximity (isotropic)  ·  360° hue = private belief b"
+        ? "x, y = physical & social proximity  ·  Shift-click = place External Influence (right-click ◆ to remove)"
         : curProj === "belief"
-          ? "x, y = private stance b ∈ ℝ² (drag any dot to edit b!)  ·  dashed violet = public mask s"
+          ? "x, y = private stance b ∈ ℝ² (drag dots or ◆ influences!)  ·  dashed violet = public mask s"
           : "y = emergent deference tier · x = branch order (read-only · physics unchanged)";
     ctx.font = "500 10px ui-monospace, SFMono-Regular, monospace";
     ctx.fillStyle = "rgba(148, 163, 184, 0.68)";
@@ -1471,6 +1664,7 @@ export function FieldCanvas({
   ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button === 2) return; // Right-click is handled cleanly by onContextMenu
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -1480,6 +1674,31 @@ export function FieldCanvas({
     const live = latestSnapRef.current;
     const curProj = uiRef.current.projection;
     const disp = dispRef.current;
+
+    // 1. User-Placeable External Influence diamond hit-test (Interaction Space OR Belief Space!)
+    if (curProj === "space" && live.influences.length > 0 && onMoveInfluence) {
+      for (let idx = live.influences.length - 1; idx >= 0; idx--) {
+        const inf = live.influences[idx];
+        const [ix, iy] = toScreen(inf.x, inf.y, vp);
+        if (Math.hypot(px - ix, py - iy) <= 22) {
+          draggingInfIdRef.current = inf.id;
+          canvas.setPointerCapture(e.pointerId);
+          return;
+        }
+      }
+    } else if (curProj === "belief" && live.influences.length > 0 && onDragInfluenceBelief) {
+      for (let idx = live.influences.length - 1; idx >= 0; idx--) {
+        const inf = live.influences[idx];
+        const [ix, iy] = toScreen(inf.bx * BELIEF_PLANE_R, -inf.by * BELIEF_PLANE_R, vp);
+        if (Math.hypot(px - ix, py - iy) <= 20) {
+          draggingInfBeliefIdRef.current = inf.id;
+          const [wx, wy] = toWorld(px, py, vp);
+          onDragInfluenceBelief(inf.id, wx / BELIEF_PLANE_R, -wy / BELIEF_PLANE_R);
+          canvas.setPointerCapture(e.pointerId);
+          return;
+        }
+      }
+    }
 
     if (curProj === "space" && live.beacon.active) {
       const [bx, by] = toScreen(live.beacon.x, live.beacon.y, vp);
@@ -1506,6 +1725,13 @@ export function FieldCanvas({
       }
     }
 
+    // Shift-click empty Interaction Space drops a fresh External Influence right at the cursor!
+    if (curProj === "space" && e.shiftKey && onAddInfluence) {
+      const [wx, wy] = toWorld(px, py, vp);
+      onAddInfluence(clamp(wx, -0.78, 0.78), clamp(wy, -0.44, 0.44));
+      return;
+    }
+
     // Drag empty canvas to pan smoothly!
     panningRef.current = {
       active: true,
@@ -1518,12 +1744,48 @@ export function FieldCanvas({
     canvas.setPointerCapture(e.pointerId);
   };
 
+  const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !onRemoveInfluence) return;
+    const live = latestSnapRef.current;
+    if (live.influences.length === 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const vp = vpRef.current;
+    const curProj = uiRef.current.projection;
+    for (let idx = live.influences.length - 1; idx >= 0; idx--) {
+      const inf = live.influences[idx];
+      const [ix, iy] =
+        curProj === "belief"
+          ? toScreen(inf.bx * BELIEF_PLANE_R, -inf.by * BELIEF_PLANE_R, vp)
+          : toScreen(inf.x, inf.y, vp);
+      if (Math.hypot(px - ix, py - iy) <= 24) {
+        e.preventDefault();
+        onRemoveInfluence(inf.id);
+        return;
+      }
+    }
+  };
+
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
+
+    if (draggingInfIdRef.current !== null && onMoveInfluence) {
+      const [wx, wy] = toWorld(px, py, vpRef.current);
+      onMoveInfluence(draggingInfIdRef.current, clamp(wx, -0.82, 0.82), clamp(wy, -0.48, 0.48));
+      return;
+    }
+
+    if (draggingInfBeliefIdRef.current !== null && onDragInfluenceBelief) {
+      const [wx, wy] = toWorld(px, py, vpRef.current);
+      onDragInfluenceBelief(draggingInfBeliefIdRef.current, wx / BELIEF_PLANE_R, -wy / BELIEF_PLANE_R);
+      return;
+    }
 
     if (draggingBeliefIdRef.current !== null && onDragBelief) {
       const [wx, wy] = toWorld(px, py, vpRef.current);
@@ -1552,6 +1814,12 @@ export function FieldCanvas({
   };
 
   const handlePointerUp = () => {
+    if (draggingInfIdRef.current !== null) {
+      draggingInfIdRef.current = null;
+    }
+    if (draggingInfBeliefIdRef.current !== null) {
+      draggingInfBeliefIdRef.current = null;
+    }
     if (draggingBeliefIdRef.current !== null) {
       draggingBeliefIdRef.current = null;
       onDragBelief?.(null);
@@ -1578,6 +1846,7 @@ export function FieldCanvas({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onContextMenu={handleContextMenu}
         onDoubleClick={resetCamera}
       />
       <div

@@ -711,6 +711,115 @@ body,
   color: #ffffff;
 }
 
+.sr-inf-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sr-inf-btn {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(14, 165, 233, 0.16);
+  color: #bae6fd;
+  font-size: 9.8px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sr-inf-btn:hover {
+  background: rgba(14, 165, 233, 0.30);
+  color: #ffffff;
+}
+
+.sr-inf-clear-btn {
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(30, 41, 59, 0.72);
+  color: #cbd5e1;
+  font-size: 9.6px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sr-inf-clear-btn:hover {
+  border-color: rgba(244, 63, 94, 0.55);
+  color: #fda4af;
+}
+
+/* Per-node Trust in Certainty (alpha_i) micro-control inside Mind #id card */
+.sr-node-alpha {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sr-node-alpha.custom {
+  border-color: rgba(56, 189, 248, 0.48);
+  background: rgba(14, 165, 233, 0.10);
+}
+
+.sr-node-alpha-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+
+.sr-node-alpha-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sr-node-alpha-right strong {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #94a3b8;
+}
+
+.sr-node-alpha.custom .sr-node-alpha-right strong {
+  color: #7dd3fc;
+}
+
+.sr-alpha-reset {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.85);
+  color: #cbd5e1;
+  font-size: 9.2px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sr-alpha-reset:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #ffffff;
+}
+
+.sr-node-alpha input[type="range"] {
+  width: 100%;
+  accent-color: #38bdf8;
+  height: 14px;
+}
+
+.sr-node-alpha-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.2px;
+  color: #64748b;
+}
+
 /* Provenance micro-badges inside X-Ray Inspector */
 .sr-head-with-prov {
   display: inline-flex;
@@ -2240,6 +2349,13 @@ body,
 .dot.white-ring {
   background: #22d3ee;
   border: 2px solid #f8fafc;
+}
+
+.dot.diamond {
+  background: #38bdf8;
+  border: 2px solid #f8fafc;
+  border-radius: 2px;
+  transform: rotate(45deg) scale(0.84);
 }
 
 .sr-mind-swatch {

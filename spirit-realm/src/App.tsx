@@ -10,10 +10,11 @@ import {
   type FieldSnapshot,
 } from "./engine/fieldEngine";
 import { FieldCanvas, type ViewProjection } from "./components/FieldCanvas";
+import { EntityToolbar, type PlaceableEntityKind } from "./components/EntityToolbar";
 import { LearnPanel, type FieldTransitionRequest } from "./components/LearnPanel";
 import { RightLensDock, type RightDockState } from "./components/RightLensDock";
 import { NodeContextMenu, type ContextMenuState } from "./components/NodeContextMenu";
-import { SelectionDock } from "./components/SelectionDock";
+import { SelectionDock, type FieldEntitySelection } from "./components/SelectionDock";
 import type { GlideViewState } from "./components/GlideProgressBar";
 import { TimelineDock } from "./components/TimelineDock";
 import { VisualKey } from "./components/VisualKey";
@@ -95,6 +96,7 @@ export default function App() {
   const lastMathStepRef = useRef(1);
   const [params, setParams] = useState<FieldParams>(() => ({ ...DEFAULT_FIELD_PARAMS }));
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [selectedEntity, setSelectedEntity] = useState<FieldEntitySelection | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [activePreset, setActivePreset] = useState<string | null>("flock");
   const [glideView, setGlideView] = useState<GlideViewState | null>(null);
@@ -126,6 +128,7 @@ export default function App() {
   const glideRef = useRef<ActiveGlide | null>(null);
   const canvasDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
   const pipDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
+  const screenToWorldRef = useRef<((clientX: number, clientY: number) => [number, number] | null) | null>(null);
 
   const registerCanvasDraw = useCallback(
     (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => {
@@ -140,6 +143,17 @@ export default function App() {
     },
     [],
   );
+
+  const registerScreenToWorld = useCallback(
+    (fn: ((clientX: number, clientY: number) => [number, number] | null) | null) => {
+      screenToWorldRef.current = fn;
+    },
+    [],
+  );
+
+  const convertScreenToWorld = useCallback((clientX: number, clientY: number) => {
+    return screenToWorldRef.current?.(clientX, clientY) ?? null;
+  }, []);
 
   useEffect(() => {
     playingRef.current = playing;
@@ -158,8 +172,9 @@ export default function App() {
       if (e.key === "Escape") {
         if (contextMenu) {
           setContextMenu(null);
-        } else if (selectedIdsRef.current.length > 0) {
-          setSelectedIds([]);
+        } else {
+          if (selectedIdsRef.current.length > 0) setSelectedIds([]);
+          setSelectedEntity(null);
         }
       }
     };
@@ -515,17 +530,114 @@ export default function App() {
   const handlePinBelief = useCallback((agentId: number | null, bx?: number, by?: number) => {
     const eng = engineRef.current;
     if (!eng) return;
-    eng.setDraggedBelief(agentId, bx, by, undefined, true);
+    // Multi-select group pinning: if multiple agents are selected, dragging the Free-Energy Bowl pins them together!
+    const group =
+      agentId !== null && selectedIdsRef.current.length > 1 && selectedIdsRef.current.includes(agentId)
+        ? selectedIdsRef.current
+        : undefined;
+    eng.setDraggedBelief(agentId, bx, by, group, true);
     const live = eng.liveView();
     canvasDrawRef.current?.(live, paramsRef.current);
     pipDrawRef.current?.(live, paramsRef.current);
     if (agentId !== null) setPlaying(true);
   }, []);
 
+  const handleSelectEntity = useCallback((entity: FieldEntitySelection | null) => {
+    setSelectedEntity(entity);
+    if (entity !== null) {
+      setSelectedIds([]);
+      setKeyOpen(false);
+    }
+  }, []);
+
+  const handlePlaceEntity = useCallback((kind: PlaceableEntityKind, wx?: number, wy?: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    if (glideRef.current) {
+      glideRef.current.autoPlaying = false;
+      glideRef.current.holdPaused = true;
+      setGlideView(buildGlideView(glideRef.current, paramsRef.current));
+    }
+    setKeyOpen(false);
+    setSelectedIds([]);
+    if (kind === "influence") {
+      const created = eng.addInfluence(wx, wy);
+      setSelectedEntity({ kind: "influence", id: created.id });
+    } else {
+      eng.placeBeacon(kind, wx, wy);
+      const nextP: FieldParams = {
+        ...paramsRef.current,
+        beaconActive: eng.params.beaconActive,
+        beaconMode: eng.params.beaconMode,
+        beaconX: eng.params.beaconX,
+        beaconY: eng.params.beaconY,
+        beaconRadius: eng.params.beaconRadius,
+      };
+      paramsRef.current = nextP;
+      setParams(nextP);
+      setSelectedEntity({ kind });
+    }
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+    setPlaying(true);
+  }, []);
+
+  const handleSetBeaconTarget = useCallback((bx: number, by: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.setBeaconTarget(bx, by);
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
+  const handleSetPredatorBelief = useCallback((bx: number, by: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.setPredatorBelief(bx, by);
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
+  const handleUpdateInfluence = useCallback(
+    (id: number, patch: { radius?: number; strength?: number; bx?: number; by?: number }) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      eng.updateInfluence(id, patch);
+      setSnapshot(eng.snapshot());
+      const live = eng.liveView();
+      canvasDrawRef.current?.(live, paramsRef.current);
+      pipDrawRef.current?.(live, paramsRef.current);
+    },
+    [],
+  );
+
+  const handleToggleAif = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const nextOn = !paramsRef.current.enableAif;
+    const next: FieldParams = { ...paramsRef.current, enableAif: nextOn };
+    paramsRef.current = next;
+    setParams(next);
+    eng.setParams({ enableAif: nextOn });
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, next);
+    pipDrawRef.current?.(live, next);
+    setPlaying(true);
+  }, []);
+
   const handleAddInfluence = useCallback((x?: number, y?: number) => {
     const eng = engineRef.current;
     if (!eng) return;
-    eng.addInfluence(x, y);
+    const created = eng.addInfluence(x, y);
+    setSelectedIds([]);
+    setSelectedEntity({ kind: "influence", id: created.id });
     setSnapshot(eng.snapshot());
     const live = eng.liveView();
     canvasDrawRef.current?.(live, paramsRef.current);
@@ -631,6 +743,7 @@ export default function App() {
       return;
     }
     setKeyOpen(false);
+    setSelectedEntity(null);
     setRightDock((prev) => ({ ...prev, mind: true }));
     setSelectedIds((prev) => {
       if (toggle) {
@@ -645,6 +758,7 @@ export default function App() {
       const next = additive ? Array.from(new Set([...prev, ...ids])) : ids;
       if (next.length > 0) {
         setKeyOpen(false);
+        setSelectedEntity(null);
         setRightDock((d) => ({ ...d, mind: true }));
       }
       return next;
@@ -721,6 +835,7 @@ export default function App() {
         snapshot={snapshot}
         params={params}
         selectedIds={selectedIds}
+        selectedEntity={selectedEntity}
         showForces={rightDock.forces}
         showErrors={rightDock.errors}
         projection={projection}
@@ -728,6 +843,7 @@ export default function App() {
         hasWideLeftPanel={true}
         onSelect={handleSelectAgent}
         onSelectMany={handleSelectMany}
+        onSelectEntity={handleSelectEntity}
         onOpenContextMenu={setContextMenu}
         onMoveBeacon={handleMoveBeacon}
         onDragBeaconState={handleDragBeaconState}
@@ -738,6 +854,19 @@ export default function App() {
         onRemoveInfluence={handleRemoveInfluence}
         onDragCitizen={handleDragCitizen}
         registerDraw={registerCanvasDraw}
+        registerScreenToWorld={registerScreenToWorld}
+      />
+
+      {/* Top-of-Map Draggable Field-Entity Toolbar (Predator, Counter-Reality, External Influence ◆) */}
+      <EntityToolbar
+        params={params}
+        snapshot={snapshot}
+        selectedEntity={selectedEntity}
+        centerOffsetPx={canvasCenterOffsetPx}
+        screenToWorld={convertScreenToWorld}
+        onPlaceEntity={handlePlaceEntity}
+        onSelectEntity={handleSelectEntity}
+        onHealAll={handleHealAll}
       />
 
       {/* Only show a compact return pill when a PiP has been expanded onto the main canvas */}
@@ -782,6 +911,20 @@ export default function App() {
               Math Tour
             </button>
           </nav>
+
+          <button
+            type="button"
+            className={`sr-aif-btn${params.enableAif ? " on" : " off"}`}
+            onClick={handleToggleAif}
+            title={
+              params.enableAif
+                ? "Active Inference ON — click to turn OFF and watch passive Brownian drift with zero intelligence/agency"
+                : "Active Inference OFF (Passive Brownian Drift) — click to activate Free Energy minimization and watch alignment crystallize!"
+            }
+          >
+            <span className="sr-aif-dot" aria-hidden="true" />
+            {params.enableAif ? "AIF: ON" : "AIF: OFF"}
+          </button>
 
           <button
             type="button"
@@ -891,6 +1034,7 @@ export default function App() {
         snapshot={snapshot}
         W={eng.W}
         selectedId={primarySelectedId}
+        selectedCount={selectedIds.length}
         projection={projection}
         activePreset={activePreset}
         onSelectPreset={setActivePreset}
@@ -906,9 +1050,6 @@ export default function App() {
         onTransitionTo={handleTransitionTo}
         onChangeParams={handleChangeParams}
         onTriggerEvent={handleTriggerEvent}
-        onAddInfluence={() => handleAddInfluence()}
-        onClearInfluences={handleClearInfluences}
-        onHealAll={handleHealAll}
         onResetLesson={handleResetLesson}
         onResetFreshSeed={handleReshuffleSeed}
       />
@@ -933,17 +1074,29 @@ export default function App() {
         registerPipDraw={registerPipDraw}
       />
 
-      {/* Automatic Bottom Selection Detail Bar (appears whenever 1 or more minds are selected!) */}
+      {/* Automatic Bottom Selection Detail Bar (edits selected Agents, Predator, Reality, or ◆ Influences!) */}
       <SelectionDock
         selectedIds={selectedIds}
+        selectedEntity={selectedEntity}
         snapshot={snapshot}
         params={params}
         centerOffsetPx={canvasCenterOffsetPx}
         hasWideLeftPanel={true}
-        onClearSelection={() => setSelectedIds([])}
+        onClearSelection={() => {
+          setSelectedIds([]);
+          setSelectedEntity(null);
+        }}
         onSelectIds={(ids) => handleSelectMany(ids, false)}
         onSetOverrides={handleSetAgentsOverrides}
         onAgentAction={handleApplyAgentAction}
+        onChangeParams={(patch) => handleChangeParams(patch, false)}
+        onTriggerEvent={handleTriggerEvent}
+        onSetBeaconTarget={handleSetBeaconTarget}
+        onSetPredatorBelief={handleSetPredatorBelief}
+        onUpdateInfluence={handleUpdateInfluence}
+        onFlipInfluence={handleFlipInfluence}
+        onRemoveInfluence={handleRemoveInfluence}
+        onClearInfluences={handleClearInfluences}
       />
 
       {/* Right-Click Floating Context Menu (Bonus power shortcut for Minds, External Influences & World) */}

@@ -752,4 +752,47 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     expect(apex.sigma2).toBeGreaterThan(0.42);
     expect(eng.metrics.apexId).not.toBe(apexId);
   });
+
+  it("Global Active Inference ON/OFF Switch & Entity Placement: AIF OFF dissolves order into passive Brownian drift, and flipping AIF ON re-crystallizes coherence & hierarchy out of chaos", () => {
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        enableAif: true,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.34,
+        binaryPrior: 0,
+        conformityCost: 0.80,
+        realityExposure: 0.78,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 5.0);
+    expect(eng.metrics.hierarchyAsymmetry).toBeGreaterThan(0.32);
+    expect(eng.metrics.localCoherence).toBeGreaterThan(0.80);
+
+    // Turn Active Inference OFF -> passive Brownian drift dissolves trust, hierarchy & coherence!
+    eng.setParams({ enableAif: false });
+    runSec(eng, 4.5);
+    expect(eng.metrics.regimeLabel).toBe("Passive Drift (AIF OFF)");
+    expect(eng.metrics.hierarchyAsymmetry).toBeLessThan(0.05);
+    const meanInTrust =
+      eng.agents.reduce((s, a) => s + a.inTrust, 0) / eng.agents.length;
+    expect(meanInTrust).toBeLessThan(0.12);
+
+    // Flip Active Inference back ON -> order spontaneously self-organizes straight out of Brownian chaos!
+    eng.setParams({ enableAif: true });
+    runSec(eng, 6.5);
+    expect(eng.metrics.localCoherence).toBeGreaterThan(0.72);
+    expect(eng.metrics.hierarchyAsymmetry).toBeGreaterThan(0.25);
+
+    // Verify top-of-map entity placement & per-entity Detail Dock editing helpers
+    eng.placeBeacon("predator", 0.34, -0.14);
+    expect(eng.params.beaconActive).toBe(true);
+    expect(eng.params.beaconMode).toBe("predator");
+    const inf = eng.addInfluence(-0.28, 0.16);
+    eng.updateInfluence(inf.id, { radius: 0.32, strength: 1.65 });
+    expect(inf.radius).toBeCloseTo(0.32, 2);
+    expect(inf.strength).toBeCloseTo(1.65, 2);
+  });
 });

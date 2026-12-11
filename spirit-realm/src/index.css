@@ -144,6 +144,44 @@ body,
   box-shadow: 0 0 12px rgba(16, 185, 129, 0.26);
 }
 
+.sr-aif-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.16);
+  color: #a7f3d0;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.sr-aif-btn:hover {
+  border-color: rgba(110, 231, 183, 0.75);
+  color: #ffffff;
+}
+
+.sr-aif-btn.off {
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+}
+
+.sr-aif-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: #34d399;
+}
+
+.sr-aif-btn.off .sr-aif-dot {
+  background: #fbbf24;
+}
+
 .sr-plan-btn {
   padding: 5px 10px;
   border-radius: 8px;
@@ -264,10 +302,204 @@ body,
   border-color: rgba(248, 250, 252, 0.32);
 }
 
-/* Read-Only Camera Projection Pill (Floating Top-Center of Canvas) */
-.sr-proj-bar {
+/* Top-of-Map Draggable Field-Entity Toolbar (Predator, Reality, ◆ Influence) */
+.sr-entity-toolbar {
   position: absolute;
   top: 76px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 999px;
+  background: rgba(10, 16, 32, 0.90);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.38);
+  z-index: 22;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.sr-entity-tb-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+  margin-right: 2px;
+}
+
+.sr-entity-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.20);
+  background: rgba(15, 23, 42, 0.86);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: grab;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.sr-entity-chip:active {
+  cursor: grabbing;
+}
+
+.sr-entity-chip:hover {
+  border-color: rgba(148, 163, 184, 0.48);
+  color: #ffffff;
+  background: rgba(30, 41, 59, 0.94);
+}
+
+.sr-entity-chip.predator.active {
+  border-color: rgba(251, 146, 60, 0.55);
+  background: rgba(249, 115, 22, 0.16);
+  color: #fed7aa;
+}
+
+.sr-entity-chip.reality.active {
+  border-color: rgba(226, 232, 240, 0.55);
+  background: rgba(226, 232, 240, 0.14);
+  color: #f8fafc;
+}
+
+.sr-entity-chip.influence.active {
+  border-color: rgba(56, 189, 248, 0.52);
+  background: rgba(14, 165, 233, 0.16);
+  color: #e0f2fe;
+}
+
+.sr-entity-chip.selected {
+  box-shadow: 0 0 0 1.5px rgba(248, 250, 252, 0.72);
+  color: #ffffff;
+}
+
+.sr-entity-ico {
+  font-size: 10px;
+  line-height: 1;
+}
+
+.sr-entity-ico.predator {
+  color: #fb923c;
+}
+
+.sr-entity-ico.reality {
+  color: #f8fafc;
+}
+
+.sr-entity-ico.influence {
+  color: #38bdf8;
+}
+
+.sr-entity-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+}
+
+.sr-entity-dot.predator {
+  background: #fb923c;
+}
+
+.sr-entity-dot.reality {
+  background: #f8fafc;
+}
+
+.sr-entity-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.28);
+  color: #e0f2fe;
+  font-size: 9.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-entity-heal {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.20);
+  color: #a7f3d0;
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.sr-entity-heal:hover {
+  background: rgba(16, 185, 129, 0.34);
+  color: #ffffff;
+}
+
+.sr-drag-ghost {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.sr-drag-ghost-ring {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(148, 163, 184, 0.55);
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.sr-drag-ghost.predator.over-map .sr-drag-ghost-ring {
+  border-color: rgba(251, 146, 60, 0.85);
+  background: rgba(249, 115, 22, 0.16);
+}
+
+.sr-drag-ghost.reality.over-map .sr-drag-ghost-ring {
+  border-color: rgba(248, 250, 252, 0.85);
+  background: rgba(241, 245, 249, 0.15);
+}
+
+.sr-drag-ghost.influence.over-map .sr-drag-ghost-ring {
+  border-color: rgba(56, 189, 248, 0.85);
+  background: rgba(56, 189, 248, 0.15);
+}
+
+.sr-drag-ghost-core {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 14px;
+  color: #f8fafc;
+}
+
+.sr-drag-ghost.predator .sr-drag-ghost-core {
+  color: #fb923c;
+}
+
+.sr-drag-ghost.influence .sr-drag-ghost-core {
+  color: #38bdf8;
+}
+
+.sr-drag-ghost-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(7, 11, 20, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  color: #e2e8f0;
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Read-Only Camera Projection Pill (tucked cleanly below the Entity Toolbar when expanded) */
+.sr-proj-bar {
+  position: absolute;
+  top: 118px;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
@@ -1165,6 +1397,17 @@ body,
 .sr-sel-act.warn {
   border-color: rgba(251, 191, 36, 0.45);
   color: #fde68a;
+}
+
+.sr-sel-act.danger {
+  border-color: rgba(244, 63, 94, 0.48);
+  color: #fda4af;
+}
+
+.sr-sel-act.danger:hover:not(:disabled) {
+  border-color: rgba(251, 113, 133, 0.85);
+  background: rgba(244, 63, 94, 0.24);
+  color: #ffffff;
 }
 
 .sr-sel-act:disabled {

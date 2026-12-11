@@ -9,6 +9,7 @@ import {
   type FieldSnapshot,
 } from "../engine/fieldEngine";
 import type { ContextMenuState } from "./NodeContextMenu";
+import type { FieldEntitySelection } from "./SelectionDock";
 
 export type ViewProjection = "space" | "belief" | "tree";
 
@@ -16,6 +17,7 @@ interface Props {
   snapshot: FieldSnapshot;
   params: FieldParams;
   selectedIds: number[];
+  selectedEntity?: FieldEntitySelection | null;
   showForces: boolean;
   showErrors: boolean;
   projection: ViewProjection;
@@ -23,6 +25,7 @@ interface Props {
   hasWideLeftPanel?: boolean;
   onSelect: (id: number | null, toggle?: boolean) => void;
   onSelectMany?: (ids: number[], additive?: boolean) => void;
+  onSelectEntity?: (entity: FieldEntitySelection | null) => void;
   onOpenContextMenu?: (menu: ContextMenuState | null) => void;
   onMoveBeacon: (x: number, y: number) => void;
   onDragBeaconState?: (dragging: boolean) => void;
@@ -33,6 +36,9 @@ interface Props {
   onRemoveInfluence?: (id: number) => void;
   onDragCitizen?: (id: number | null, x?: number, y?: number) => void;
   registerDraw?: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
+  registerScreenToWorld?: (
+    fn: ((clientX: number, clientY: number) => [number, number] | null) | null,
+  ) => void;
 }
 
 interface Viewport {
@@ -334,6 +340,7 @@ export function FieldCanvas({
   snapshot,
   params,
   selectedIds,
+  selectedEntity = null,
   showForces,
   showErrors,
   projection,
@@ -341,6 +348,7 @@ export function FieldCanvas({
   hasWideLeftPanel = false,
   onSelect,
   onSelectMany,
+  onSelectEntity,
   onOpenContextMenu,
   onMoveBeacon,
   onDragBeaconState,
@@ -351,6 +359,7 @@ export function FieldCanvas({
   onRemoveInfluence,
   onDragCitizen,
   registerDraw,
+  registerScreenToWorld,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingBeaconRef = useRef(false);
@@ -395,6 +404,7 @@ export function FieldCanvas({
   const latestSnapRef = useRef<FieldSnapshot>(snapshot);
   const uiRef = useRef({
     selectedIds,
+    selectedEntity,
     showForces,
     showErrors,
     projection,
@@ -426,6 +436,7 @@ export function FieldCanvas({
   }
   uiRef.current = {
     selectedIds,
+    selectedEntity,
     showForces,
     showErrors,
     projection,
@@ -457,6 +468,7 @@ export function FieldCanvas({
     latestSnapRef.current = snap;
     const {
       selectedIds: selIds,
+      selectedEntity: selEnt,
       showForces: forcesOn,
       showErrors: errorsOn,
       projection: curProj,
@@ -465,6 +477,7 @@ export function FieldCanvas({
     } = uiRef.current;
     const selSet = new Set(selIds);
     const hasSel = selSet.size > 0;
+    const hasAnyDockSel = hasSel || selEnt !== null;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cw = sizeRef.current.w;
     const ch = sizeRef.current.h;
@@ -1236,6 +1249,16 @@ export function FieldCanvas({
         ctx.stroke();
         ctx.restore();
 
+        if (selEnt?.kind === "predator") {
+          ctx.save();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(bx, by, 19.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
         // Label pill is painted AFTER Pass 7 minds so orbiting followers never cover it!
       } else {
         // Luminous Silver-White Counter-Reality Ring (orthogonal to 360° belief hues!)
@@ -1278,6 +1301,13 @@ export function FieldCanvas({
             ? by + br + 14
             : by - br - 8;
         ctx.fillText("COUNTER-REALITY · DRAG", bx, labelY);
+        if (selEnt?.kind === "reality") {
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(bx, by, 15.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.restore();
       }
     }
@@ -1322,6 +1352,13 @@ export function FieldCanvas({
           ctx.strokeStyle = "#f8fafc";
           ctx.lineWidth = 2.0;
           ctx.stroke();
+          if (selEnt?.kind === "influence" && selEnt.id === inf.id) {
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(0, 0, 17, 0, Math.PI * 2);
+            ctx.stroke();
+          }
           ctx.restore();
         } else {
           const [ix, iy] = toScreen(inf.bx * BELIEF_PLANE_R, -inf.by * BELIEF_PLANE_R, vp);
@@ -1536,8 +1573,11 @@ export function FieldCanvas({
 
     // 7. 24 100%-Exchangeable Minds (Morphing Orbs <-> Swept Wings + X-Ray Overlays!)
     let pomoTotal = 0;
+    let misalignedTotal = 0;
     for (const ag of agents) {
-      if (ag.alive && ag.stage === "pomo") pomoTotal += 1;
+      if (!ag.alive) continue;
+      if (ag.stage === "pomo") pomoTotal += 1;
+      if (ag.realityStrain > 0.34 && !ag.isBeliefPinned) misalignedTotal += 1;
     }
     for (const a of agents) {
       const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
@@ -1762,7 +1802,7 @@ export function FieldCanvas({
         ctx.stroke();
       }
 
-      if (a.isBeliefPinned || a.realityStrain > 0.34) {
+      if (a.isBeliefPinned || (a.realityStrain > 0.34 && (isSel || misalignedTotal <= 2))) {
         const txt = a.isBeliefPinned
           ? `PINNED #${a.id} · F ${a.freeEnergy.toFixed(1)}`
           : `MISALIGNED #${a.id} · ${Math.round(a.realityStrain * 100)}%`;
@@ -2035,7 +2075,7 @@ export function FieldCanvas({
     }
 
     // 9. Explicit Coordinate Caption (hidden automatically when bottom SelectionDock is up so they never overlap!)
-    if (!hasSel) {
+    if (!hasAnyDockSel) {
       ctx.save();
       const axisCaption =
         curProj === "space"
@@ -2105,12 +2145,37 @@ export function FieldCanvas({
   }, [registerDraw, drawFrame]);
 
   useEffect(() => {
+    if (!registerScreenToWorld) return;
+    registerScreenToWorld((clientX: number, clientY: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+      const vp = vpRef.current;
+      // Ignore drops over the left/right sidebars or top/bottom docks
+      if (
+        px < vp.padLeft - 6 ||
+        px > vp.w - vp.padRight + 6 ||
+        py < vp.padTop - 22 ||
+        py > vp.h - vp.padBottom + 16
+      ) {
+        return null;
+      }
+      const [wx, wy] = toWorld(px, py, vp);
+      return [clamp(wx, -0.80, 0.80), clamp(wy, -0.46, 0.46)];
+    });
+    return () => registerScreenToWorld(null);
+  }, [registerScreenToWorld]);
+
+  useEffect(() => {
     drawFrame(snapshot, params);
   }, [
     drawFrame,
     snapshot,
     params,
     selectedIds,
+    selectedEntity,
     showForces,
     showErrors,
     projection,
@@ -2139,6 +2204,7 @@ export function FieldCanvas({
         const inf = live.influences[idx];
         const [ix, iy] = toScreen(inf.x, inf.y, vp);
         if (Math.hypot(px - ix, py - iy) <= 22) {
+          onSelectEntity?.({ kind: "influence", id: inf.id });
           draggingInfIdRef.current = inf.id;
           canvas.setPointerCapture(e.pointerId);
           return;
@@ -2149,6 +2215,7 @@ export function FieldCanvas({
         const inf = live.influences[idx];
         const [ix, iy] = toScreen(inf.bx * BELIEF_PLANE_R, -inf.by * BELIEF_PLANE_R, vp);
         if (Math.hypot(px - ix, py - iy) <= 20) {
+          onSelectEntity?.({ kind: "influence", id: inf.id });
           draggingInfBeliefIdRef.current = inf.id;
           const [wx, wy] = toWorld(px, py, vp);
           onDragInfluenceBelief(inf.id, wx / BELIEF_PLANE_R, -wy / BELIEF_PLANE_R);
@@ -2161,9 +2228,23 @@ export function FieldCanvas({
     if (curProj === "space" && live.beacon.active) {
       const [bx, by] = toScreen(live.beacon.x, live.beacon.y, vp);
       if (Math.hypot(px - bx, py - by) <= 28) {
+        onSelectEntity?.({ kind: live.beacon.mode });
         draggingBeaconRef.current = true;
         onDragBeaconState?.(true);
         canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    } else if (curProj === "belief" && live.beacon.active) {
+      const [bx, by] =
+        live.beacon.mode === "predator"
+          ? toScreen(live.beacon.predBx * BELIEF_PLANE_R, -live.beacon.predBy * BELIEF_PLANE_R, vp)
+          : toScreen(
+              live.beacon.targetBx * BELIEF_PLANE_R,
+              -live.beacon.targetBy * BELIEF_PLANE_R,
+              vp,
+            );
+      if (Math.hypot(px - bx, py - by) <= 22) {
+        onSelectEntity?.({ kind: live.beacon.mode });
         return;
       }
     }
@@ -2397,7 +2478,10 @@ export function FieldCanvas({
     if (panningRef.current.active) {
       const wasClick = !panningRef.current.moved;
       panningRef.current.active = false;
-      if (wasClick) onSelect(null, false);
+      if (wasClick) {
+        onSelect(null, false);
+        onSelectEntity?.(null);
+      }
     }
   };
 

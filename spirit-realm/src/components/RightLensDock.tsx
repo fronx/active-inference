@@ -1309,6 +1309,7 @@ export function RightLensDock({
               W={W}
               mode="competing"
               interactive={Boolean(onPinBelief)}
+              selectedCount={selectedAgents.length}
               onPinBelief={onPinBelief}
               onFocusAgent={(id) => onSelectAgent(id, false)}
             />

@@ -34,6 +34,7 @@ interface Props {
   snapshot: FieldSnapshot;
   W: Float64Array;
   selectedId: number | null;
+  selectedCount: number;
   projection: ViewProjection;
   activePreset: string | null;
   onSelectPreset: (id: string | null) => void;
@@ -49,9 +50,6 @@ interface Props {
   onTransitionTo: (req: FieldTransitionRequest) => void;
   onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
   onTriggerEvent: (kind: FieldEventKind) => void;
-  onAddInfluence: () => void;
-  onClearInfluences: () => void;
-  onHealAll: () => void;
   onResetLesson: (
     patch: Partial<FieldParams>,
     warmupSec?: number,
@@ -733,6 +731,7 @@ export function LearnPanel({
   snapshot,
   W,
   selectedId,
+  selectedCount,
   projection,
   activePreset,
   onSelectPreset,
@@ -748,9 +747,6 @@ export function LearnPanel({
   onTransitionTo,
   onChangeParams,
   onTriggerEvent,
-  onAddInfluence,
-  onClearInfluences,
-  onHealAll,
   onResetLesson,
   onResetFreshSeed,
 }: Props) {
@@ -1107,7 +1103,6 @@ export function LearnPanel({
         {isLab ? (
           <LabSidebar
             params={params}
-            snapshot={snapshot}
             activePreset={activePreset}
             glideView={glideView}
             anchorRef={actionAnchorRef}
@@ -1120,9 +1115,6 @@ export function LearnPanel({
             onChangeParams={onChangeParams}
             onTransitionTo={onTransitionTo}
             onTriggerEvent={onTriggerEvent}
-            onAddInfluence={onAddInfluence}
-            onClearInfluences={onClearInfluences}
-            onHealAll={onHealAll}
             onNoteForm={noteForm}
           />
         ) : (
@@ -1175,6 +1167,7 @@ export function LearnPanel({
               W={W}
               mode="single"
               interactive
+              selectedCount={selectedCount}
               onProbe={() => markGoal("error_probe")}
               onPinBelief={onPinBelief}
               onFocusAgent={(id) => onSelectAgent(id)}
@@ -1207,6 +1200,7 @@ export function LearnPanel({
               W={W}
               mode="competing"
               interactive
+              selectedCount={selectedCount}
               onPinBelief={onPinBelief}
               onFocusAgent={(id) => onSelectAgent(id)}
             />

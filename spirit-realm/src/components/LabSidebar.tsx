@@ -1,16 +1,13 @@
 import type { RefObject } from "react";
 import type {
-  FieldBeaconMode,
   FieldEventKind,
   FieldParams,
-  FieldSnapshot,
 } from "../engine/fieldEngine";
 import type { FieldTransitionRequest } from "./LearnPanel";
 import { GlideProgressBar, type GlideViewState } from "./GlideProgressBar";
 
 interface Props {
   params: FieldParams;
-  snapshot: FieldSnapshot;
   activePreset: string | null;
   glideView: GlideViewState | null;
   anchorRef?: RefObject<HTMLDivElement | null>;
@@ -23,9 +20,6 @@ interface Props {
   onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
   onTransitionTo: (req: FieldTransitionRequest) => void;
   onTriggerEvent: (kind: FieldEventKind) => void;
-  onAddInfluence: () => void;
-  onClearInfluences: () => void;
-  onHealAll: () => void;
   onNoteForm?: (formId: string) => void;
 }
 
@@ -64,7 +58,6 @@ function CompactSlider({
  */
 export function LabSidebar({
   params,
-  snapshot,
   activePreset,
   glideView,
   anchorRef,
@@ -77,14 +70,8 @@ export function LabSidebar({
   onChangeParams,
   onTransitionTo,
   onTriggerEvent,
-  onAddInfluence,
-  onClearInfluences,
-  onHealAll,
   onNoteForm,
 }: Props) {
-  const m = snapshot.metrics;
-  const beaconState: "off" | FieldBeaconMode = !params.beaconActive ? "off" : params.beaconMode;
-
   const triggerPreset = (req: FieldTransitionRequest) => {
     onNoteForm?.(req.id);
     onTransitionTo(req);
@@ -288,133 +275,15 @@ export function LabSidebar({
           }}
         />
 
-        <div className="sr-beacon-box">
-          <div className="sr-slider-head">
-            <span className="sr-slider-label">Beacon &amp; Influences</span>
-            <span className="sr-inf-actions">
-              <button
-                type="button"
-                className="sr-inf-btn"
-                onClick={onAddInfluence}
-                title="Drop a draggable External Influence diamond (◆) — or Shift-click anywhere on the map!"
-              >
-                + Influence
-              </button>
-              {snapshot.influences.length > 0 && (
-                <button
-                  type="button"
-                  className="sr-inf-clear-btn"
-                  onClick={onClearInfluences}
-                  title="Remove all placed External Influences"
-                >
-                  Clear ({snapshot.influences.length})
-                </button>
-              )}
-              {m.aliveCount < 24 && (
-                <button type="button" className="sr-heal-btn" onClick={onHealAll}>
-                  Heal ({m.aliveCount}/24)
-                </button>
-              )}
-            </span>
-          </div>
-          <div className="sr-segmented">
-            <button
-              type="button"
-              className={beaconState === "off" ? "active" : ""}
-              onClick={() => onChangeParams({ beaconActive: false })}
-            >
-              Off
-            </button>
-            <button
-              type="button"
-              className={beaconState === "predator" ? "active" : ""}
-              onClick={() =>
-                onChangeParams({
-                  beaconActive: true,
-                  beaconMode: "predator",
-                  beaconRadius: 0.23,
-                })
-              }
-            >
-              Predator
-            </button>
-            <button
-              type="button"
-              className={beaconState === "reality" ? "active" : ""}
-              onClick={() =>
-                onChangeParams({
-                  beaconActive: true,
-                  beaconMode: "reality",
-                  beaconRadius: 0.16,
-                })
-              }
-            >
-              Reality
-            </button>
-          </div>
-          <div className="sr-micro-slider-trio">
-            <label
-              className="sr-micro-slider"
-              title="Predator Susceptibility (χ): how strongly the group pulls the Predator's belief & converts it"
-            >
-              <span className="sr-micro-slider-head">
-                <span>Susc.</span>
-                <strong>{Math.round(params.predatorSusceptibility * 100)}%</strong>
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={params.predatorSusceptibility}
-                onChange={(e) => {
-                  onSelectPreset(null);
-                  onChangeParams({ predatorSusceptibility: parseFloat(e.target.value) });
-                }}
-              />
-            </label>
-            <label
-              className="sr-micro-slider"
-              title="Predator Confidence (1/σₚ²): low = humble liberator (frees POMOs) · high = charismatic rival leader (recruits followers!)"
-            >
-              <span className="sr-micro-slider-head">
-                <span>Conf.</span>
-                <strong>{Math.round(params.predatorConfidence * 100)}%</strong>
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={params.predatorConfidence}
-                onChange={(e) => {
-                  onSelectPreset(null);
-                  onChangeParams({ predatorConfidence: parseFloat(e.target.value) });
-                }}
-              />
-            </label>
-            <label
-              className="sr-micro-slider"
-              title="Apostate Drive (ρ): >42% turns a shunned POMO dissenter into a hunting Apostate counter-predator"
-            >
-              <span className="sr-micro-slider-head">
-                <span>Apost.</span>
-                <strong>{Math.round(params.apostateDrive * 100)}%</strong>
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={params.apostateDrive}
-                onChange={(e) => {
-                  onSelectPreset(null);
-                  onChangeParams({ apostateDrive: parseFloat(e.target.value) });
-                }}
-              />
-            </label>
-          </div>
-        </div>
+        <CompactSlider
+          label="Apostate Drive (ρ)"
+          hint=">42% turns shunned POMOs into hunting counter-predators"
+          value={params.apostateDrive}
+          onChange={(v) => {
+            onSelectPreset(null);
+            onChangeParams({ apostateDrive: v });
+          }}
+        />
       </div>
 
       <div className="sr-color-strip" aria-label="Unified color semantics">
@@ -427,8 +296,7 @@ export function LabSidebar({
         <div className="sr-color-strip-row">
           <span className="dot amber" />
           <span>
-            <strong>Gold</strong> Apex/Convert · <strong style={{ color: "#d8b4fe" }}>Violet</strong> PIMO ·{" "}
-            <strong style={{ color: "#f8fafc" }}>◆</strong> Influence
+            <strong>▲ ◎ ◆</strong> Drag from top toolbar · click any entity to edit
           </span>
         </div>
       </div>

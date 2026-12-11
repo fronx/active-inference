@@ -40,6 +40,8 @@ export interface FieldParams {
   conformityCost: number;
   /** Strength of unbiased noisy external world contact on exposed minds (drives the Insulation Paradox) */
   realityExposure: number;
+  /** Global Active Inference master switch (false = passive Brownian drift with zero inference, zero trust & zero agency!) */
+  enableAif: boolean;
   /** Multi-step Expected Free Energy G(pi) lookahead planning (anticipatory evasion + curiosity vs strategic PIMO) */
   enablePlanning: boolean;
   /** 0 = exogenous immune Predator · 1 = Predator is susceptible to the group's belief pull & can be converted! */
@@ -385,6 +387,7 @@ export const DEFAULT_FIELD_PARAMS: FieldParams = {
   binaryPrior: 0,
   conformityCost: 0.16,
   realityExposure: 0.18,
+  enableAif: true,
   enablePlanning: false,
   predatorSusceptibility: 0,
   predatorConfidence: 0.45,
@@ -519,6 +522,116 @@ export class UnifiedFieldEngine {
       this.params.beaconX = x;
       this.params.beaconY = y;
     }
+  }
+
+  /**
+   * Place (or reposition) the interactive Predator or Counter-Reality beacon directly onto the map
+   * (used by the top-of-map drag/click Entity Toolbar).
+   */
+  public placeBeacon(mode: FieldBeaconMode, x?: number, y?: number): void {
+    const alive = this.agents.filter((a) => a.alive);
+    let cx = 0;
+    let cy = 0;
+    let mbx = 0;
+    let mby = 0;
+    for (const a of alive) {
+      cx += a.x;
+      cy += a.y;
+      mbx += a.sx;
+      mby += a.sy;
+    }
+    if (alive.length > 0) {
+      cx /= alive.length;
+      cy /= alive.length;
+      mbx /= alive.length;
+      mby /= alive.length;
+    }
+    const mMag = Math.hypot(mbx, mby);
+    const antiX = mMag > 0.12 ? -mbx / mMag : -0.92;
+    const antiY = mMag > 0.12 ? -mby / mMag : 0.18;
+
+    let px = x;
+    let py = y;
+    if (px === undefined || py === undefined) {
+      if (mode === "predator") {
+        px = clamp(cx + (cx > 0 ? -0.34 : 0.34), -0.76, 0.76);
+        py = clamp(cy - 0.12, -0.40, 0.40);
+      } else {
+        // Place Counter-Reality on an exposed outer leaf
+        const outer = [...alive].sort((a, b) => b.exposure - a.exposure)[0];
+        px = outer ? clamp(outer.x, -0.76, 0.76) : clamp(cx + 0.24, -0.76, 0.76);
+        py = outer ? clamp(outer.y, -0.42, 0.42) : clamp(cy, -0.42, 0.42);
+      }
+    } else {
+      px = clamp(px, -0.80, 0.80);
+      py = clamp(py, -0.46, 0.46);
+    }
+
+    this.params.beaconActive = true;
+    this.params.beaconMode = mode;
+    this.params.beaconX = px;
+    this.params.beaconY = py;
+    this.params.beaconRadius = mode === "predator" ? 0.23 : 0.17;
+    this.beaconStrength = Math.max(this.beaconStrength, 0.85);
+
+    if (mode === "predator") {
+      this.predX = px;
+      this.predY = py;
+      const dx = cx - px;
+      const dy = cy - py;
+      const d = Math.hypot(dx, dy) + 1e-4;
+      this.predVx = (dx / d) * 0.24;
+      this.predVy = (dy / d) * 0.24;
+      this.predBx = clamp(antiX * 0.96, -1.04, 1.04);
+      this.predBy = clamp(antiY * 0.96, -1.04, 1.04);
+      this.predHostility = 1.0;
+      this.predConvertedLogged = false;
+      this.ripples.push({
+        x: px,
+        y: py,
+        age: 0,
+        duration: 1.5,
+        color: "249, 115, 22",
+        label: "PREDATOR PLACED",
+      });
+      this.pushEvent("Placed Predator", "excommunication");
+    } else {
+      this.beaconTargetBx = clamp(antiX * 0.98, -1.04, 1.04);
+      this.beaconTargetBy = clamp(antiY * 0.98, -1.04, 1.04);
+      this.ripples.push({
+        x: px,
+        y: py,
+        age: 0,
+        duration: 1.5,
+        color: "226, 232, 240",
+        label: "COUNTER-REALITY",
+      });
+      this.pushEvent("Placed Counter-Reality", "policing");
+    }
+  }
+
+  public setBeaconTarget(bx: number, by: number): void {
+    let nx = bx;
+    let ny = by;
+    const mag = Math.hypot(nx, ny);
+    if (mag > 1.08) {
+      nx = (nx / mag) * 1.08;
+      ny = (ny / mag) * 1.08;
+    }
+    this.beaconTargetBx = nx;
+    this.beaconTargetBy = ny;
+  }
+
+  public setPredatorBelief(bx: number, by: number): void {
+    let nx = bx;
+    let ny = by;
+    const mag = Math.hypot(nx, ny);
+    if (mag > 1.08) {
+      nx = (nx / mag) * 1.08;
+      ny = (ny / mag) * 1.08;
+    }
+    this.predBx = nx;
+    this.predBy = ny;
   }
 
   /**
@@ -790,6 +903,19 @@ export class UnifiedFieldEngine {
     }
     inf.bx = nx;
     inf.by = ny;
+  }
+
+  public updateInfluence(
+    id: number,
+    patch: { radius?: number; strength?: number; bx?: number; by?: number },
+  ): void {
+    const inf = this.influences.find((item) => item.id === id);
+    if (!inf) return;
+    if (patch.radius !== undefined) inf.radius = clamp(patch.radius, 0.10, 0.36);
+    if (patch.strength !== undefined) inf.strength = clamp(patch.strength, 0.20, 2.0);
+    if (patch.bx !== undefined && patch.by !== undefined) {
+      this.setInfluenceBelief(id, patch.bx, patch.by);
+    }
   }
 
   public removeInfluence(id: number): void {
@@ -1288,6 +1414,140 @@ export class UnifiedFieldEngine {
     this.recomputeGraphMetrics();
   }
 
+  /**
+   * Pure passive Brownian soup (Global AIF = OFF): zero variational Free Energy minimization,
+   * zero Bayesian Model Selection, zero flocking, zero avoidance, zero masks — just passive drifting particles!
+   * Flipping AIF back ON lets the user watch coherence, trust webs, and hierarchy self-organize straight out of chaos.
+   */
+  private integratePassiveBrownianStep(dt: number): void {
+    const N = FIELD_N;
+    const sqrtDt = Math.sqrt(dt);
+
+    // 1. Dissolve all directed trust W_ij smoothly toward zero
+    for (let k = 0; k < N * N; k++) {
+      this.ell[k] = clamp(this.ell[k] + dt * 2.4 * (-3.8 - this.ell[k]), -5.0, 5.0);
+      this.W[k] = 1 / (1 + Math.exp(-this.ell[k]));
+    }
+
+    // 2. Passive Brownian drift in space and belief (only gentle excluded-volume bump + arena walls)
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (!a.alive) continue;
+
+      let ax = -1.45 * a.vx + (0.48 / Math.max(0.05, sqrtDt)) * this.nextGaussian();
+      let ay = -1.45 * a.vy + (0.48 / Math.max(0.05, sqrtDt)) * this.nextGaussian();
+
+      // Soft excluded-volume bump if two passive particles physically overlap
+      for (let j = 0; j < N; j++) {
+        if (i === j || !this.agents[j].alive) continue;
+        const b = this.agents[j];
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const d2 = dx * dx + dy * dy + 1e-4;
+        const d = Math.sqrt(d2);
+        if (d < 0.095) {
+          const push = (0.095 - d) * 5.2;
+          ax += (dx / d) * push;
+          ay += (dy / d) * push;
+        }
+      }
+
+      if (a.x > 0.74) ax -= 5.5 * (a.x - 0.74);
+      if (a.x < -0.74) ax -= 5.5 * (a.x + 0.74);
+      if (a.y > 0.44) ay -= 5.5 * (a.y - 0.44);
+      if (a.y < -0.44) ay -= 5.5 * (a.y + 0.44);
+
+      this.nextVx[i] = clamp(a.vx + dt * ax, -0.32, 0.32);
+      this.nextVy[i] = clamp(a.vy + dt * ay, -0.32, 0.32);
+      this.nextX[i] = clamp(a.x + dt * this.nextVx[i], -0.82, 0.82);
+      this.nextY[i] = clamp(a.y + dt * this.nextVy[i], -0.48, 0.48);
+
+      // Random thermal belief drift (no perception, no peer alignment, no mask!)
+      const pinnedB = this.draggedBeliefs.get(i);
+      let bxNext: number;
+      let byNext: number;
+      if (pinnedB) {
+        bxNext = pinnedB.bx;
+        byNext = pinnedB.by;
+      } else {
+        bxNext = a.bx + dt * (-0.12 * a.bx) + 0.48 * sqrtDt * this.nextGaussian();
+        byNext = a.by + dt * (-0.12 * a.by) + 0.48 * sqrtDt * this.nextGaussian();
+        const mag = Math.hypot(bxNext, byNext);
+        if (mag > 1.05) {
+          bxNext = (bxNext / mag) * 1.05;
+          byNext = (byNext / mag) * 1.05;
+        }
+      }
+      this.nextBx[i] = bxNext;
+      this.nextBy[i] = byNext;
+      this.nextSx[i] = a.sx + dt * 3.0 * (bxNext - a.sx);
+      this.nextSy[i] = a.sy + dt * 3.0 * (byNext - a.sy);
+      this.nextSig2[i] = clamp(a.sigma2 + dt * 1.5 * (0.68 - a.sigma2), 0.012, 0.92);
+      a.isBeliefPinned = Boolean(pinnedB);
+    }
+
+    for (let i = 0; i < N; i++) {
+      const a = this.agents[i];
+      if (!a.alive) continue;
+      a.x = this.nextX[i];
+      a.y = this.nextY[i];
+      a.vx = this.nextVx[i];
+      a.vy = this.nextVy[i];
+      a.bx = this.nextBx[i];
+      a.by = this.nextBy[i];
+      a.sx = this.nextSx[i];
+      a.sy = this.nextSy[i];
+      a.sigma2 = this.nextSig2[i];
+      a.maskGap = clamp(Math.hypot(a.sx - a.bx, a.sy - a.by) / 2, 0, 1);
+      a.realityStrain = Math.max(0, a.realityStrain - dt * 3.5);
+      a.freeEnergy = 0;
+      a.surprise = 0;
+      a.hostility = Math.max(0, a.hostility - dt * 1.8);
+      a.predTrust = Math.max(0, a.predTrust - dt * 2.5);
+      a.followsPredator = false;
+      a.wingMorph = clamp(a.wingMorph - dt * 2.6, 0, 1);
+      a.stage = "member";
+      a.plan = null;
+      a.decomp.fWorld.x = 0;
+      a.decomp.fWorld.y = 0;
+      a.decomp.fPeers.x = 0;
+      a.decomp.fPeers.y = 0;
+      a.decomp.fPrior.x = 0;
+      a.decomp.fPrior.y = 0;
+      a.decomp.fBinary.x = 0;
+      a.decomp.fBinary.y = 0;
+      a.decomp.xiWorld = 0;
+      a.decomp.xiPeers = 0;
+      a.decomp.xiMask = 0;
+      a.decomp.kinFlock.x = 0;
+      a.decomp.kinFlock.y = 0;
+      a.decomp.kinBeacon.x = 0;
+      a.decomp.kinBeacon.y = 0;
+      a.decomp.kinMentor.x = 0;
+      a.decomp.kinMentor.y = 0;
+      const sp = Math.hypot(a.vx, a.vy);
+      if (sp > 0.02) {
+        a.heading = Math.atan2(a.vy, a.vx);
+      }
+    }
+
+    // 3. Calm outer world passersby continue gentle perimeter orbit
+    for (let w = 0; w < this.worldCitizens.length; w++) {
+      const wc = this.worldCitizens[w];
+      wc.cultTrust = Math.max(0, wc.cultTrust - dt * 1.4);
+      wc.outrage = Math.max(0, wc.outrage - dt * 1.4);
+      wc.stage = "citizen";
+      if (wc.id === this.draggedCitizenId) continue;
+      const orbitAng = Math.atan2(wc.y / 0.34, wc.x / 0.56) + dt * 0.22 * (w % 2 === 0 ? 1 : -1);
+      const tx = Math.cos(orbitAng) * 0.60;
+      const ty = Math.sin(orbitAng) * 0.35;
+      wc.vx += dt * 1.4 * (tx - wc.x - wc.vx * 0.7);
+      wc.vy += dt * 1.4 * (ty - wc.y - wc.vy * 0.7);
+      wc.x = clamp(wc.x + dt * wc.vx, -0.82, 0.82);
+      wc.y = clamp(wc.y + dt * wc.vy, -0.48, 0.48);
+    }
+  }
+
   private integrateStep(dt: number): void {
     this.t += dt;
     const N = FIELD_N;
@@ -1310,6 +1570,12 @@ export class UnifiedFieldEngine {
     );
     const bStrength = this.beaconStrength;
     const predActive = bStrength > 0.02 && P.beaconMode === "predator";
+
+    // Global Active Inference OFF switch: pure passive Brownian particles with zero inference, zero trust & zero agency!
+    if (!P.enableAif) {
+      this.integratePassiveBrownianStep(dt);
+      return;
+    }
     if (this.predCooldown > 0) this.predCooldown = Math.max(0, this.predCooldown - dt);
 
     // 0A. Reciprocal Environment Dots (WorldCitizens):
@@ -2200,10 +2466,17 @@ export class UnifiedFieldEngine {
       }
 
       // Isotropic Insulation Paradox (exact belief-symmetric variance dynamics!)
+      const realBeaconPi = predActive ? 0 : piBeacon;
       const extRealErr =
         piAmbient * ((bxNext - ambTx) ** 2 + (byNext - ambTy) ** 2) +
-        piBeacon * ((bxNext - this.beaconTargetBx) ** 2 + (byNext - this.beaconTargetBy) ** 2);
-      const extErr = extRealErr + wcErr + infErr;
+        realBeaconPi * ((bxNext - this.beaconTargetBx) ** 2 + (byNext - this.beaconTargetBy) ** 2);
+      const extErr =
+        extRealErr +
+        (predActive
+          ? piBeacon * ((bxNext - this.predBx) ** 2 + (byNext - this.predBy) ** 2)
+          : 0) +
+        wcErr +
+        infErr;
       const envVol =
         1.18 * expAmt * a.exposure +
         (2.5 * beaconHit + 1.8 * aposHit + 1.8 * infHit) *
@@ -2902,8 +3175,10 @@ export class UnifiedFieldEngine {
     const globalConsensus = Math.exp(-1.2 * (varB / Math.max(1, aliveCount)));
     const localCoherence = localAlignDen > 0.05 ? clamp(localAlignNum / localAlignDen, 0, 1) : globalConsensus;
 
-    let regimeLabel = "Living Flock";
-    if (hierarchyAsymmetry > 0.34 && maxDepth >= 1) {
+    let regimeLabel = !this.params.enableAif ? "Passive Drift (AIF OFF)" : "Living Flock";
+    if (!this.params.enableAif) {
+      regimeLabel = "Passive Drift (AIF OFF)";
+    } else if (hierarchyAsymmetry > 0.34 && maxDepth >= 1) {
       regimeLabel = pimoCount > 0 || isolatedCount > 0 ? "Cult Pyramid" : "Self-Made Tree";
     } else if (multiNodeClusters >= 2) {
       regimeLabel =

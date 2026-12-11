@@ -150,6 +150,7 @@ export function FreeEnergyBowlSvg({
   W,
   mode,
   interactive = false,
+  selectedCount = 1,
   onProbe,
   onPinBelief,
   onFocusAgent,
@@ -159,6 +160,7 @@ export function FreeEnergyBowlSvg({
   W: Float64Array;
   mode: "single" | "competing";
   interactive?: boolean;
+  selectedCount?: number;
   onProbe?: () => void;
   onPinBelief?: (agentId: number | null, bx?: number, by?: number) => void;
   onFocusAgent?: (agentId: number) => void;
@@ -339,7 +341,7 @@ export function FreeEnergyBowlSvg({
     const perp = agent.bx * -ay + agent.by * ax;
     const basis = { agentId: agent.id, ax, ay, perp };
     if (onPinBelief) {
-      onFocusAgent?.(agent.id);
+      if (selectedCount <= 1) onFocusAgent?.(agent.id);
       setDragState({ ...basis, b: bNew });
       pushLivePin(basis, bNew);
     } else {
@@ -377,8 +379,12 @@ export function FreeEnergyBowlSvg({
       <div className="sr-diagram-head">
         <span>
           {mode === "single"
-            ? `Free-Energy Bowl F(b) · #${agent.id}`
-            : `Competing Bowls · #${agent.id}`}
+            ? selectedCount > 1
+              ? `Free-Energy Bowl F(b) · ${selectedCount} Agents`
+              : `Free-Energy Bowl F(b) · #${agent.id}`
+            : selectedCount > 1
+              ? `Competing Bowls · ${selectedCount} Agents`
+              : `Competing Bowls · #${agent.id}`}
         </span>
         <span
           className="sr-mono"

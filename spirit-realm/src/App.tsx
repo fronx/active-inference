@@ -4,6 +4,7 @@ import { SpiritRealmEngine } from "./engine/activeInference";
 import {
   DEFAULT_EMERGENT_PARAMS,
   EmergentActiveInferenceEngine,
+  type EmergentEventKind,
   type EmergentParams,
   type EmergentSnapshot,
 } from "./engine/emergentEngine";
@@ -20,6 +21,7 @@ import {
   EmergentLabSidebar,
   type EmergentTransitionRequest,
 } from "./components/EmergentLabPanel";
+import { SeamsEssayPanel } from "./components/SeamsEssayPanel";
 import { TourSidebar } from "./components/TourSidebar";
 import type { MorphPreset } from "./components/PhaseCompass";
 import { NodeInspector } from "./components/NodeInspector";
@@ -78,7 +80,7 @@ const XRAY_LAYERS: Array<{ id: TransparencyLayer; label: string; tip: string }> 
 ];
 
 export default function App() {
-  const [mode, setMode] = useState<"tour" | "sandbox" | "emergent">("tour");
+  const [mode, setMode] = useState<"tour" | "sandbox" | "emergent" | "seams">("tour");
   const [chapterIdx, setChapterIdx] = useState(0);
   const [params, setParams] = useState<RealmParams>(() => ({ ...TOUR_CHAPTERS[0].params }));
   const [emergentParams, setEmergentParams] = useState<EmergentParams>(() => ({
@@ -87,6 +89,7 @@ export default function App() {
   const [emergentSelectedId, setEmergentSelectedId] = useState<number | null>(null);
   const [emergentPreset, setEmergentPreset] = useState<string | null>("pyramid");
   const [emergentMorphLabel, setEmergentMorphLabel] = useState<string | null>(null);
+  const emergentSeedRef = useRef(42);
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
@@ -156,7 +159,8 @@ export default function App() {
 
   // Low-overhead decoupled physics + 60fps imperative Canvas loop (12Hz React UI updates, stops completely when paused or hidden!)
   useEffect(() => {
-    if (!playing || (mode !== "emergent" && scrubIndex !== null)) return;
+    const usesEmergent = mode === "emergent" || mode === "seams";
+    if (!playing || (!usesEmergent && scrubIndex !== null)) return;
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -179,7 +183,7 @@ export default function App() {
       lastTs = now;
       lastRenderTs = now;
 
-      if (modeRef.current === "emergent") {
+      if (modeRef.current === "emergent" || modeRef.current === "seams") {
         const em = emergentRef.current;
         if (em && playingRef.current) {
           const dtSim = elapsed * speedRef.current;
@@ -547,8 +551,40 @@ export default function App() {
     emergentRef.current?.setBeaconDragged(dragging);
   }, []);
 
+  const handleReshuffleEmergentSeed = useCallback(() => {
+    const em = emergentRef.current;
+    if (!em) return;
+    emergentMorphRef.current = null;
+    setEmergentMorphLabel(null);
+    emergentSeedRef.current += 59;
+    em.reset(emergentParamsRef.current, emergentSeedRef.current);
+    setEmergentSelectedId(null);
+    setEmergentSnap(em.snapshot());
+    emergentDrawRef.current?.(em.liveView(), emergentParamsRef.current);
+    setPlaying(true);
+  }, []);
+
+  const handleTriggerEmergentEvent = useCallback((kind: EmergentEventKind) => {
+    const em = emergentRef.current;
+    if (!em) return;
+    const { focalId, beaconPatch } = em.triggerEvent(kind);
+    if (beaconPatch) {
+      setEmergentParams((prev) => {
+        const next = { ...prev, ...beaconPatch };
+        emergentParamsRef.current = next;
+        return next;
+      });
+    }
+    if (focalId !== null) {
+      setEmergentSelectedId(focalId);
+    }
+    setEmergentSnap(em.snapshot());
+    emergentDrawRef.current?.(em.liveView(), emergentParamsRef.current);
+    setPlaying(true);
+  }, []);
+
   const handleStepOnce = useCallback(() => {
-    if (modeRef.current === "emergent") {
+    if (modeRef.current === "emergent" || modeRef.current === "seams") {
       const em = emergentRef.current;
       if (!em) return;
       setPlaying(false);
@@ -565,10 +601,12 @@ export default function App() {
   }, []);
 
   const handleReset = useCallback(() => {
-    if (modeRef.current === "emergent") {
+    if (modeRef.current === "emergent" || modeRef.current === "seams") {
       const em = emergentRef.current;
       if (!em) return;
-      em.reset(emergentParamsRef.current, 42);
+      emergentMorphRef.current = null;
+      setEmergentMorphLabel(null);
+      em.reset(emergentParamsRef.current, emergentSeedRef.current);
       setEmergentSnap(em.snapshot());
       setPlaying(true);
       return;
@@ -603,7 +641,7 @@ export default function App() {
     scrubIndex !== null && eng.history[scrubIndex] ? eng.history[scrubIndex] : snapshot;
   const w = displayedSnapshot.whole;
   const emM = emergentSnap.metrics;
-  const isEmergent = mode === "emergent";
+  const isEmergent = mode === "emergent" || mode === "seams";
 
   return (
     <div className="sr-app">
@@ -658,9 +696,17 @@ export default function App() {
               type="button"
               className={mode === "emergent" ? "active" : ""}
               onClick={() => setMode("emergent")}
-              title="Zero-Seating-Chart Lab: no unitId, no treeSlot, no Crown — pure pairwise Bayes trust matrix W_ij"
+              title="Zero-Seating-Chart Lab: 24 100%-exchangeable minds — pure local Bayes trust matrix W_ij"
             >
               Zero-Scaffold
+            </button>
+            <button
+              type="button"
+              className={mode === "seams" ? "active" : ""}
+              onClick={() => setMode("seams")}
+              title="Interactive Field Essay: where pure Active Inference ends and minimal modeling seams begin"
+            >
+              The Seams
             </button>
           </nav>
         </div>
@@ -776,7 +822,18 @@ export default function App() {
       </header>
 
       {/* Left floating panel */}
-      {isEmergent ? (
+      {mode === "seams" ? (
+        <SeamsEssayPanel
+          params={emergentParams}
+          snapshot={emergentSnap}
+          activeMorphLabel={emergentMorphLabel}
+          onTransitionTo={handleTransitionEmergent}
+          onChangeParams={handleChangeEmergentParams}
+          onTriggerEvent={handleTriggerEmergentEvent}
+          onOpenLab={() => setMode("emergent")}
+          onResetFreshSeed={handleReshuffleEmergentSeed}
+        />
+      ) : mode === "emergent" ? (
         <EmergentLabSidebar
           params={emergentParams}
           snapshot={emergentSnap}
@@ -784,6 +841,7 @@ export default function App() {
           onSelectPreset={setEmergentPreset}
           onChangeParams={handleChangeEmergentParams}
           onTransitionTo={handleTransitionEmergent}
+          onTriggerEvent={handleTriggerEmergentEvent}
         />
       ) : (
         <TourSidebar
@@ -843,7 +901,7 @@ export default function App() {
         simTime={isEmergent ? emergentSnap.t : displayedSnapshot.t}
         historyLen={isEmergent ? 1 : eng.history.length}
         scrubIndex={isEmergent ? null : scrubIndex}
-        events={isEmergent ? [] : eng.events}
+        events={isEmergent ? em.events : eng.events}
         onTogglePlay={handleTogglePlay}
         onStep={handleStepOnce}
         onReset={handleReset}

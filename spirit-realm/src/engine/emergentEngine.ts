@@ -27,6 +27,29 @@ const TRAIL_LEN = 12;
 
 export type EmergentBeaconMode = "reality" | "predator";
 
+export type EmergentEventKind =
+  | "prophet"
+  | "wedge"
+  | "edge_leak"
+  | "expose_apex"
+  | "predator_raid";
+
+export interface EmergentRipple {
+  x: number;
+  y: number;
+  age: number;
+  duration: number;
+  color: string;
+  label: string;
+}
+
+export interface EmergentTimelineEvent {
+  t: number;
+  step: number;
+  label: string;
+  kind: "calm" | "policing" | "excommunication" | "schism";
+}
+
 export interface EmergentParams {
   /** 0 = symmetric equals (flying flock/cliques) · 1 = uncertain minds defer to unwavering ones (ln σᵢ²/σⱼ²) */
   certaintyFeedback: number;
@@ -59,6 +82,8 @@ export interface EmergentAgent {
   expression: number;
   /** Posterior belief variance / epistemic uncertainty sigma_i^2 in [0.012, 0.92] */
   sigma2: number;
+  /** Emergent live reality exposure in [0, 1] (0 = sheltered geometric interior / filter bubble, 1 = exposed periphery) */
+  exposure: number;
   /** Direct external sensory precision currently hitting agent i */
   piExt: number;
   /** External sensory target y_i */
@@ -126,6 +151,7 @@ export interface EmergentSnapshot {
   agents: EmergentAgent[];
   edges: EmergentEdge[];
   clusters: EmergentClusterHull[];
+  ripples: EmergentRipple[];
   metrics: EmergentMetrics;
   beacon: {
     active: boolean;
@@ -178,9 +204,10 @@ export class EmergentActiveInferenceEngine {
   /** Symmetric adjacency mask (local topological k-NN channel availability) */
   public localMask = new Uint8Array(EMERGENT_N * EMERGENT_N);
   public metrics: EmergentMetrics;
+  public events: EmergentTimelineEvent[] = [];
+  public ripples: EmergentRipple[] = [];
 
   private priorBelief = new Float64Array(EMERGENT_N);
-  private ambientExposure = new Float64Array(EMERGENT_N);
   private noiseRand = mulberry32(101);
   private predX = 0.22;
   private predY = 0.0;
@@ -190,6 +217,12 @@ export class EmergentActiveInferenceEngine {
   /** Smooth continuous beacon fade in [0, 1] so beacons fade in/out cleanly instead of snapping */
   private beaconStrength = 0;
   private lastBeaconPole = -1;
+  /** Temporary certainty shield timer per agent (used ONLY when a Prophet event fires so that mind holds total certainty for a short window!) */
+  private prophetBoost = new Float64Array(EMERGENT_N);
+  private lastApexId = -1;
+  private lastClusters = 1;
+  private lastIsolated = 0;
+  private lastTreeDepth = 0;
 
   // Scratch buffers
   private nextB = new Float64Array(EMERGENT_N);
@@ -263,31 +296,44 @@ export class EmergentActiveInferenceEngine {
     this.predVy = 0.08;
     this.beaconDragged = false;
     this.beaconStrength = params.beaconActive ? 1 : 0;
+    this.prophetBoost.fill(0);
+    this.events = [];
+    this.ripples = [];
+    this.lastApexId = -1;
+    this.lastClusters = 1;
+    this.lastIsolated = 0;
+    this.lastTreeDepth = 0;
     this.agents = [];
 
-    // ONE universal, preset-agnostic initial state (ZERO secret startPolarized / startFlock cheats!):
-    // Every regime (Flock, Tribes, Pyramid, PIMO, Flat Equals) emerges purely from the live dynamics!
+    // ONE universal, 100%-EXCHANGEABLE initial state (ZERO index privilege, ZERO preset cheats!):
+    // Every agent starts with identical sigma^2 = 0.25 and a Fisher-Yates shuffled position on a smooth disk
+    // so whichever random mind happens to sit in the sheltered interior breaks symmetry spontaneously!
+    const perm = Array.from({ length: EMERGENT_N }, (_, idx) => idx);
+    for (let k = EMERGENT_N - 1; k > 0; k--) {
+      const swap = Math.floor(rand() * (k + 1));
+      const tmp = perm[k];
+      perm[k] = perm[swap];
+      perm[swap] = tmp;
+    }
+
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     for (let i = 0; i < EMERGENT_N; i++) {
-      const ang = (i / EMERGENT_N) * Math.PI * 2 + (rand() - 0.5) * 0.18;
-      const rad = 0.14 + (i % 4) * 0.09 + (rand() - 0.5) * 0.04;
-      const x = Math.cos(ang) * rad * 1.35;
-      const y = Math.sin(ang) * rad * 0.72;
+      const slot = perm[i];
+      const rad = 0.05 + 0.36 * Math.sqrt((slot + 0.4) / EMERGENT_N) + (rand() - 0.5) * 0.03;
+      const ang = slot * goldenAngle + (rand() - 0.5) * 0.22;
+      const x = Math.cos(ang) * rad * 1.38;
+      const y = Math.sin(ang) * rad * 0.78;
       const heading = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.35;
       const initSp = 0.16;
 
-      // Balanced innate temperaments across [-0.85, +0.85]:
-      // Agent #0 (most sheltered) starts warm-orthodox (+0.78); overall mean is balanced near zero
-      // so consensus flocks average neutrally, high intolerance splits 12 Red vs 12 Blue,
-      // and high certainty-feedback pulls the whole pyramid warm crimson from the sheltered core!
-      const sign = i % 2 === 0 ? 1 : -1;
-      const mag = i < 3 ? 0.72 + 0.15 * rand() : 0.42 + 0.44 * rand();
+      // Balanced symmetric temperaments across [-0.88, +0.88] — ZERO Red vs Blue or index privilege!
+      const sign = slot % 2 === 0 ? 1 : -1;
+      const mag = 0.48 + 0.38 * rand();
       const b0 = sign * mag;
       this.priorBelief[i] = b0;
 
-      // Smooth continuous gradient of contact with external reality (0 = single most-insulated core, 1 = exposed periphery)
-      // Zero discrete roles — pure continuous spectrum with genuine precision slope all the way to the top!
-      const rawExp = Math.pow(i / (EMERGENT_N - 1), 1.38);
-      this.ambientExposure[i] = clamp(rawExp + (rand() - 0.5) * 0.03, 0, 1);
+      // Initial exposure starts purely from geometric radius on the disk (identical rule for every agent!)
+      const initExp = clamp(rad / 0.40, 0.04, 1.0);
 
       this.agents.push({
         id: i,
@@ -298,9 +344,10 @@ export class EmergentActiveInferenceEngine {
         trail: [{ x, y }],
         belief: b0,
         expression: b0,
-        sigma2: 0.14 + 0.34 * this.ambientExposure[i],
+        sigma2: 0.25,
+        exposure: initExp,
         piExt: 0,
-        realityTarget: -1.0,
+        realityTarget: 0,
         surprise: 0,
         inTrust: 0.5,
         outTrust: 0.5,
@@ -361,12 +408,187 @@ export class EmergentActiveInferenceEngine {
     }
   }
 
+  private pushEvent(label: string, kind: EmergentTimelineEvent["kind"]): void {
+    const prev = this.events[this.events.length - 1];
+    if (prev && prev.label === label && this.t - prev.t < 1.2) return;
+    this.events.push({ t: this.t, step: this.stepCount, label, kind });
+    if (this.events.length > 24) this.events.shift();
+  }
+
+  /**
+   * Inject a live historical CATALYST EVENT into the simulation WITHOUT touching the user's sliders
+   * and WITHOUT calling reset(). Watch how the current dynamical laws respond to the shock!
+   * Returns the focal agent ID (if applicable) for optional inspection.
+   */
+  public triggerEvent(kind: EmergentEventKind): { focalId: number | null; beaconPatch?: Partial<EmergentParams> } {
+    const N = EMERGENT_N;
+    if (kind === "prophet") {
+      // Pick a non-apex mind (preferring an interior or rival-pole mind!) and give it an unshakable certainty shock
+      const curApex = this.metrics.apexId;
+      const candidates = this.agents.filter((a) => a.id !== curApex);
+      const chosen =
+        candidates[Math.floor(this.noiseRand() * candidates.length)] ?? this.agents[0];
+      // If an apex already exists, the new Prophet challenges it with the opposite pole!
+      const pole =
+        curApex >= 0
+          ? this.agents[curApex].belief >= 0
+            ? -0.96
+            : 0.96
+          : chosen.belief >= 0
+            ? 0.96
+            : -0.96;
+      chosen.belief = pole;
+      chosen.expression = pole;
+      chosen.sigma2 = 0.012;
+      chosen.exposure = 0.02;
+      this.priorBelief[chosen.id] = pole;
+      this.prophetBoost[chosen.id] = 5.5;
+      // Nudge immediate local neighbors to notice the Prophet's loud signal
+      const rowOff = chosen.id * N;
+      for (let j = 0; j < N; j++) {
+        if (j !== chosen.id && this.localMask[rowOff + j] === 1) {
+          this.agents[j].sigma2 = clamp(this.agents[j].sigma2 + 0.14, 0.03, 0.90);
+        }
+      }
+      this.ripples.push({
+        x: chosen.x,
+        y: chosen.y,
+        age: 0,
+        duration: 1.9,
+        color: "251, 191, 36",
+        label: `PROPHET · #${chosen.id}`,
+      });
+      this.pushEvent(`Event: Prophet #${chosen.id} (${pole > 0 ? "+1" : "−1"})`, "policing");
+      return { focalId: chosen.id };
+    }
+
+    if (kind === "wedge") {
+      // Polarizing wedge issue: split the group spatially (left vs right of centroid) along opposing belief poles!
+      // If Intolerance is low, the flock heals right back; if Intolerance is high, this kicks off runaway tribal fission!
+      let cx = 0;
+      let cy = 0;
+      for (let i = 0; i < N; i++) {
+        cx += this.agents[i].x / N;
+        cy += this.agents[i].y / N;
+      }
+      for (let i = 0; i < N; i++) {
+        const a = this.agents[i];
+        const side = a.x >= cx ? 1 : -1;
+        // Pure epistemic shock (zero spatial velocity kick!): let BMS decide whether this heals or fissions!
+        a.belief = clamp(a.belief * 0.30 + side * 0.68, -1.02, 1.02);
+        a.expression = clamp(a.expression * 0.30 + side * 0.68, -1.02, 1.02);
+        this.priorBelief[i] = side * (0.58 + 0.22 * Math.abs(this.priorBelief[i]));
+      }
+      this.ripples.push({
+        x: cx,
+        y: cy,
+        age: 0,
+        duration: 1.8,
+        color: "244, 63, 94",
+        label: "WEDGE ISSUE",
+      });
+      this.pushEvent("Event: Wedge Issue Shock", "schism");
+      return { focalId: null };
+    }
+
+    if (kind === "edge_leak") {
+      // Empirical counter-evidence hits an outer leaf (spawns PIMO masks or triggers shunning depending on current dials!)
+      const leaf =
+        [...this.agents]
+          .filter((a) => a.parentId >= 0)
+          .sort((a, b) => b.tierDepth - a.tierDepth || b.exposure - a.exposure)[0] ??
+        [...this.agents].sort((a, b) => b.exposure - a.exposure)[0];
+      const beaconPatch: Partial<EmergentParams> = {
+        beaconActive: true,
+        beaconMode: "reality",
+        beaconX: leaf.x,
+        beaconY: leaf.y,
+        beaconRadius: 0.12,
+      };
+      this.setParams(beaconPatch);
+      this.ripples.push({
+        x: leaf.x,
+        y: leaf.y,
+        age: 0,
+        duration: 1.8,
+        color: "52, 211, 153",
+        label: `REALITY LEAK · #${leaf.id}`,
+      });
+      this.pushEvent(`Event: Reality Leak on #${leaf.id}`, "policing");
+      return { focalId: leaf.id, beaconPatch };
+    }
+
+    if (kind === "expose_apex") {
+      // Empirical counter-evidence strikes the current Apex (or most authoritative mind!) -> kicks off a coup!
+      const targetId =
+        this.metrics.apexId >= 0
+          ? this.metrics.apexId
+          : [...this.agents].sort((a, b) => b.authority - a.authority)[0].id;
+      const target = this.agents[targetId];
+      // Immediately shock the leader's uncertainty & filter bubble
+      target.sigma2 = Math.max(target.sigma2, 0.45);
+      target.exposure = Math.max(target.exposure, 0.65);
+      this.prophetBoost[targetId] = 0;
+      const beaconPatch: Partial<EmergentParams> = {
+        beaconActive: true,
+        beaconMode: "reality",
+        beaconX: target.x,
+        beaconY: target.y,
+        beaconRadius: 0.22,
+      };
+      this.setParams(beaconPatch);
+      this.ripples.push({
+        x: target.x,
+        y: target.y,
+        age: 0,
+        duration: 2.0,
+        color: "52, 211, 153",
+        label: `APEX EXPOSED · #${targetId}`,
+      });
+      this.pushEvent(`Event: Apex #${targetId} Exposed`, "excommunication");
+      return { focalId: targetId, beaconPatch };
+    }
+
+    // predator_raid: launch an active hunting falcon sweeping in from the flank!
+    const enterX = this.predX >= 0 ? -0.62 : 0.62;
+    const enterY = (this.noiseRand() - 0.5) * 0.36;
+    this.predX = enterX;
+    this.predY = enterY;
+    this.predVx = -Math.sign(enterX) * 0.34;
+    this.predVy = (this.noiseRand() - 0.5) * 0.16;
+    const beaconPatch: Partial<EmergentParams> = {
+      beaconActive: true,
+      beaconMode: "predator",
+      beaconX: enterX,
+      beaconY: enterY,
+      beaconRadius: 0.24,
+    };
+    this.setParams(beaconPatch);
+    this.ripples.push({
+      x: enterX,
+      y: enterY,
+      age: 0,
+      duration: 1.7,
+      color: "251, 146, 60",
+      label: "PREDATOR RAID",
+    });
+    this.pushEvent("Event: Predator Raid", "excommunication");
+    return { focalId: null, beaconPatch };
+  }
+
   public step(dt: number): void {
     const safeDt = clamp(dt, 0.001, 0.05);
     const subSteps = 2;
     const h = safeDt / subSteps;
     for (let s = 0; s < subSteps; s++) {
       this.integrateStep(h);
+    }
+    // Advance and prune visual shockwave ripples
+    for (let k = this.ripples.length - 1; k >= 0; k--) {
+      this.ripples[k].age += safeDt;
+      if (this.ripples[k].age >= this.ripples[k].duration) {
+        this.ripples.splice(k, 1);
+      }
     }
     this.stepCount += 1;
     if (this.stepCount % 2 === 0) {
@@ -433,7 +655,7 @@ export class EmergentActiveInferenceEngine {
     // Turns on smoothly as Intolerance of Dissent rises -> allows a unified flock to SPONTANEOUSLY fission into Tribes with ZERO reset!
     const mixGain = 2.15 * Math.pow(selAmt, 3) * (1 - 0.72 * certAmt);
     const mixPole = 0.86;
-    const mixBeta = 3.2;
+    const mixBeta = 4.5;
 
     // 1. Variational belief descent, active mask expression, and Bayesian uncertainty update
     //    - Ambient Reality Exposure is BELIEF-SYMMETRIC noisy contact with shifting world reality (centered at 0):
@@ -468,10 +690,65 @@ export class EmergentActiveInferenceEngine {
     else if (refSpeech < -0.14) this.lastBeaconPole = 1.0;
     const beaconRealityPole = this.lastBeaconPole;
 
+    // Compute group geometric centroid for Hamilton Selfish-Herd boundary exposure (zero index bias!)
+    let flockCx = 0;
+    let flockCy = 0;
+    for (let i = 0; i < N; i++) {
+      flockCx += this.agents[i].x / N;
+      flockCy += this.agents[i].y / N;
+    }
+
     for (let i = 0; i < N; i++) {
       const a = this.agents[i];
-      // Ambient reality hits exposed outer minds symmetrically (zero bias toward Cyan or Crimson!)
-      const ambientSense = expAmt * Math.max(0, this.ambientExposure[i] - 0.14) * 0.95;
+      // 100%-EXCHANGEABLE EMERGENT EXPOSURE:
+      // - In free space (treeAnchor ~ 0): Hamilton geometric boundary score (interior surrounded 360° -> sheltered; rim -> exposed!)
+      // - Inside an emergent hierarchy (treeAnchor -> 1): Social filter-bubble topology (high inTrust / low outTrust -> curated shelter; leaves -> exposed!)
+      let uxSum = 0;
+      let uySum = 0;
+      let uWeight = 0;
+      const rowOff0 = i * N;
+      for (let j = 0; j < N; j++) {
+        if (j === i || this.localMask[rowOff0 + j] === 0) continue;
+        const bond = 0.5 * (this.W[rowOff0 + j] + this.W[j * N + i]);
+        if (bond < 0.15) continue;
+        const dx = this.agents[j].x - a.x;
+        const dy = this.agents[j].y - a.y;
+        const dist = Math.hypot(dx, dy) + 1e-4;
+        uxSum += bond * (dx / dist);
+        uySum += bond * (dy / dist);
+        uWeight += bond;
+      }
+      const boundaryVec = uWeight > 0.05 ? Math.hypot(uxSum, uySum) / uWeight : 0.9;
+      const radialDist = Math.hypot((a.x - flockCx) / 1.35, (a.y - flockCy) / 0.85);
+      const geoExposure = clamp(0.62 * boundaryVec + 0.55 * clamp(radialDist / 0.38, 0, 1), 0.02, 1.0);
+      // Filter-bubble attenuation (100% local graph information filtering, zero index privilege!):
+      // Frontline leaves (low incoming deference) face raw world exposure; minds who receive deference
+      // hear a curated, filtered fraction of their subordinates' exposure -> creates a natural multi-tier gradient!
+      let subExpNum = 0;
+      let subExpDen = 0;
+      for (let j = 0; j < N; j++) {
+        if (j === i || this.localMask[rowOff0 + j] === 0) continue;
+        const wji = this.W[j * N + i];
+        const wij = this.W[rowOff0 + j];
+        const defIn = Math.max(0, wji - wij);
+        if (defIn > 0.04) {
+          subExpNum += defIn * this.agents[j].exposure;
+          subExpDen += defIn;
+        }
+      }
+      const filteredSubExp = subExpDen > 0.05 ? (subExpNum / subExpDen) * 0.40 : 0.88;
+      const filterWeight = clamp(subExpDen / 0.45, 0, 1);
+      const bubbleExposure = clamp(
+        (1 - filterWeight) * 0.88 + filterWeight * filteredSubExp - 0.55 * Math.max(0, a.authority - 1 / N),
+        0.02,
+        1.0,
+      );
+      // Smooth blend between spatial geometry (flat flock) and social filter-bubble topology (emergent tree)
+      const targetExposure = (1 - a.treeAnchor) * geoExposure + a.treeAnchor * bubbleExposure;
+      a.exposure = clamp(a.exposure + dt * 1.9 * (targetExposure - a.exposure), 0.02, 1.0);
+
+      // Ambient reality hits exposed outer minds symmetrically (zero bias toward Cyan or Crimson, zero index privilege!)
+      const ambientSense = expAmt * Math.max(0, a.exposure - 0.14) * 0.95;
       const piAmbient = 0.01 + 0.55 * ambientSense;
       // Shifting stochastic external observation around 0 so contact with reality keeps epistemic variance alive
       const ambientTarget = 0.22 * Math.sin(this.t * 0.85 + i * 1.37);
@@ -550,7 +827,9 @@ export class EmergentActiveInferenceEngine {
       // Exact score function of 2-component Gaussian mixture prior: -g * (b - m * tanh(beta * b))
       // Wakes up symmetrically for EITHER high dissent intolerance (Tribes) OR crystallized low-sigma^2 certainty (Pyramid Apex)
       // — ZERO hardcoded preference for Red (+1) or Blue (-1)!
-      const certaintyConviction = 1.15 * certAmt * clamp((0.18 - a.sigma2) / 0.14, 0, 1);
+      // Only deeply sheltered core minds (tiny sigma^2 < 0.12) crystallize self-reinforcing pole conviction
+      // (so Tier-1/Tier-2 minds still defer cohesively to the emergent Apex instead of locking into opposing sub-wells!)
+      const certaintyConviction = 1.85 * certAmt * clamp((0.12 - a.sigma2) / 0.08, 0, 1);
       const effMixGain = mixGain + certaintyConviction;
       const fMix = effMixGain > 0.001 ? -effMixGain * (a.belief - mixPole * Math.tanh(mixBeta * a.belief)) : 0;
       const dFdb = -(fAmb + fBeac + fSelf + fMix + socPullB) + 0.03 * a.belief;
@@ -561,18 +840,25 @@ export class EmergentActiveInferenceEngine {
       const dFds = -(fAuth + confPullS);
       const sNext = clamp(a.expression - dt * 1.75 * dFds, -1.12, 1.12);
 
-      // Insulation Paradox (exact belief-symmetric variance dynamics):
+      // Insulation Paradox (exact belief-symmetric, 100%-exchangeable variance dynamics):
       // Exposed minds absorb unbiased world volatility; sheltered & peer-endorsed minds converge to tiny sigma^2
-      // regardless of whether they hold Pole +1 (Crimson) or Pole -1 (Cyan)!
+      // regardless of agent ID or whether they hold Pole +1 (Red) or Pole -1 (Blue)!
       const extErr =
         piAmbient * (bNext - ambientTarget) ** 2 + piBeacon * (bNext - beaconRealityPole) ** 2;
       const envVol =
-        1.15 * expAmt * this.ambientExposure[i] +
-        2.35 * beaconHit * (0.55 + 0.45 * Math.min(2.2, extErr * 0.25 + 0.35));
+        1.18 * expAmt * a.exposure +
+        2.45 * beaconHit * (0.55 + 0.45 * Math.min(2.2, extErr * 0.25 + 0.35));
       const socialErr = socSurprise / Math.max(0.5, piSocTotal);
-      const endorsement = 0.85 + certAmt * (4.8 * a.inTrust + 0.55 * Math.min(1, wRowSum / 4));
-      const varEq = clamp((0.048 + 1.25 * envVol + 0.42 * socialErr) / endorsement, 0.012, 0.92);
-      const sig2Next = clamp(a.sigma2 + dt * 1.9 * (varEq - a.sigma2), 0.012, 0.92);
+      const endorsement = 0.85 + certAmt * (4.9 * a.inTrust + 0.55 * Math.min(1, wRowSum / 4));
+      const varEq = clamp((0.044 + 1.28 * envVol + 0.42 * socialErr) / endorsement, 0.012, 0.92);
+      // If a Prophet Catalyst Event recently struck this mind, hold its unshakable certainty briefly while the shock decays!
+      let targetSig2 = varEq;
+      if (this.prophetBoost[i] > 0) {
+        this.prophetBoost[i] = Math.max(0, this.prophetBoost[i] - dt);
+        const hold = clamp(this.prophetBoost[i] / 2.0, 0, 1);
+        targetSig2 = varEq * (1 - hold) + 0.012 * hold;
+      }
+      const sig2Next = clamp(a.sigma2 + dt * 1.9 * (targetSig2 - a.sigma2), 0.012, 0.92);
 
       a.surprise = extErr + socialErr;
       a.freeEnergy =
@@ -1039,6 +1325,26 @@ export class EmergentActiveInferenceEngine {
       }
     }
 
+    const finalApex = hierarchyAsymmetry > 0.22 ? rootedApex : -1;
+    // Automatically log genuine emergent milestones onto the timeline once the world is running (t > 1.5s)
+    if (this.t > 1.5) {
+      if (finalApex >= 0 && this.lastApexId >= 0 && finalApex !== this.lastApexId) {
+        this.pushEvent(`Coup: #${finalApex} Replaced #${this.lastApexId}`, "policing");
+      } else if (this.lastTreeDepth < 2 && maxDepth >= 2 && hierarchyAsymmetry > 0.35) {
+        this.pushEvent(`Pyramid Emerged (${maxDepth + 1} tiers)`, "calm");
+      }
+      if (this.lastClusters < 2 && multiNodeClusters >= 2 && hierarchyAsymmetry < 0.25) {
+        this.pushEvent(`Tribes Fissioned (${multiNodeClusters} camps)`, "schism");
+      }
+      if (isolatedCount > this.lastIsolated) {
+        this.pushEvent(`Mind Shunned (${isolatedCount} out)`, "excommunication");
+      }
+    }
+    this.lastApexId = finalApex;
+    this.lastClusters = multiNodeClusters;
+    this.lastIsolated = isolatedCount;
+    this.lastTreeDepth = maxDepth;
+
     this.metrics = {
       hierarchyAsymmetry,
       authorityGini,
@@ -1047,7 +1353,7 @@ export class EmergentActiveInferenceEngine {
       isolatedCount,
       pimoCount,
       consensus,
-      apexId: hierarchyAsymmetry > 0.22 ? rootedApex : -1,
+      apexId: finalApex,
       apexGap,
       regimeLabel,
     };
@@ -1060,6 +1366,7 @@ export class EmergentActiveInferenceEngine {
       agents: this.agents,
       edges: this.cachedEdges,
       clusters: this.cachedClusters,
+      ripples: this.ripples,
       metrics: this.metrics,
       beacon: {
         active: this.params.beaconActive || this.beaconStrength > 0.02,
@@ -1082,6 +1389,7 @@ export class EmergentActiveInferenceEngine {
       agents: this.agents.map((a) => ({ ...a, trail: [...a.trail] })),
       edges: this.cachedEdges,
       clusters: this.cachedClusters,
+      ripples: this.ripples.map((r) => ({ ...r })),
       metrics: { ...this.metrics },
       beacon: {
         active: this.params.beaconActive || this.beaconStrength > 0.02,

@@ -228,4 +228,111 @@ describe("EmergentActiveInferenceEngine (Zero-Seating-Chart Pure AIF)", () => {
     expect(eng.metrics.treeDepth).toBe(0);
     expect(flatSpeed).toBeGreaterThan(0.14);
   });
+
+  it("100% Exchangeability & Spontaneous Symmetry Breaking: different seeds crown different random Apex IDs (zero index privilege)", () => {
+    const pyramidParams: EmergentParams = {
+      ...DEFAULT_EMERGENT_PARAMS,
+      certaintyFeedback: 0.92,
+      bmsSelectivity: 0.34,
+      conformityCost: 0.82,
+      realityExposure: 0.78,
+      beaconActive: false,
+    };
+    const apexes = new Set<number>();
+    for (const seed of [42, 101, 303, 777]) {
+      const eng = new EmergentActiveInferenceEngine(pyramidParams, seed);
+      runSec(eng, 6.5);
+      expect(eng.metrics.apexId).toBeGreaterThanOrEqual(0);
+      expect(eng.metrics.treeDepth).toBeGreaterThanOrEqual(2);
+      apexes.add(eng.metrics.apexId);
+    }
+    // At least 3 distinct random agents should win the crown across 4 seeds (zero hardcoded #0 privilege!)
+    expect(apexes.size).toBeGreaterThanOrEqual(3);
+  });
+
+  it("Permanent Coup Hysteresis: dethroning the Apex transfers the filter bubble, and the new Apex KEEPS the crown after Reality turns off", () => {
+    const pyramidParams: EmergentParams = {
+      ...DEFAULT_EMERGENT_PARAMS,
+      certaintyFeedback: 0.92,
+      bmsSelectivity: 0.34,
+      conformityCost: 0.82,
+      realityExposure: 0.78,
+      beaconActive: false,
+    };
+    const eng = new EmergentActiveInferenceEngine(pyramidParams, 42);
+    runSec(eng, 6.5);
+    const oldApexId = eng.metrics.apexId;
+    expect(oldApexId).toBeGreaterThanOrEqual(0);
+    const oldApex = eng.agents[oldApexId];
+
+    // Flood the old Apex with Counter-Reality -> shatters its certainty & filter bubble!
+    eng.setParams({
+      beaconActive: true,
+      beaconMode: "reality",
+      beaconX: oldApex.x,
+      beaconY: oldApex.y,
+      beaconRadius: 0.22,
+    });
+    runSec(eng, 6.5);
+    const coupApexId = eng.metrics.apexId;
+    expect(coupApexId).toBeGreaterThanOrEqual(0);
+    expect(coupApexId).not.toBe(oldApexId);
+
+    // Turn Counter-Reality completely OFF -> true path-dependent hysteresis: the overthrown leader does NOT reclaim the crown!
+    eng.setParams({ beaconActive: false });
+    runSec(eng, 6.0);
+    expect(eng.metrics.apexId).not.toBe(oldApexId);
+    expect(eng.agents[eng.metrics.apexId].exposure).toBeLessThan(eng.agents[oldApexId].exposure);
+  });
+
+  it("Regime-Dependent Catalyst Events: the EXACT same Wedge Issue heals in an open flock (18% intolerance) but splits a high-intolerance flock (86%) into opposing tribes", () => {
+    // 1. Open flock: Wedge Issue shock ripples through and HEALS back into 1 unified cluster!
+    const openFlock = new EmergentActiveInferenceEngine(
+      {
+        ...DEFAULT_EMERGENT_PARAMS,
+        certaintyFeedback: 0,
+        bmsSelectivity: 0.18,
+        conformityCost: 0.15,
+        realityExposure: 0.12,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(openFlock, 2.5);
+    openFlock.triggerEvent("wedge");
+    expect(openFlock.ripples.length).toBeGreaterThanOrEqual(1);
+    runSec(openFlock, 5.5);
+    // In an open flock (18% intolerance), the Wedge Issue heals back into high consensus (zero opposing camps!)
+    expect(openFlock.metrics.consensus).toBeGreaterThan(0.72);
+    const openSpread =
+      Math.max(...openFlock.agents.map((a) => a.belief)) -
+      Math.min(...openFlock.agents.map((a) => a.belief));
+    expect(openSpread).toBeLessThan(0.95);
+
+    // 2. High-intolerance flock: the EXACT same Wedge Issue kicks off runaway fission into >= 2 opposing camps!
+    const tenseFlock = new EmergentActiveInferenceEngine(
+      {
+        ...DEFAULT_EMERGENT_PARAMS,
+        certaintyFeedback: 0.02,
+        bmsSelectivity: 0.86,
+        conformityCost: 0.35,
+        realityExposure: 0.06,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(tenseFlock, 1.5);
+    tenseFlock.triggerEvent("wedge");
+    runSec(tenseFlock, 4.5);
+    expect(tenseFlock.metrics.clusterCount).toBeGreaterThanOrEqual(2);
+    expect(tenseFlock.metrics.consensus).toBeLessThan(0.65);
+    const beliefs = tenseFlock.liveView().clusters.map((c) => c.meanBelief);
+    expect(Math.max(...beliefs)).toBeGreaterThan(0.35);
+    expect(Math.min(...beliefs)).toBeLessThan(-0.35);
+
+    // 3. Prophet event at alpha=0 gets absorbed with zero hierarchy; Prophet event at alpha=0.92 builds authority!
+    openFlock.triggerEvent("prophet");
+    runSec(openFlock, 4.0);
+    expect(openFlock.metrics.hierarchyAsymmetry).toBeLessThan(0.06);
+  });
 });

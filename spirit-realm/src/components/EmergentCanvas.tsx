@@ -604,6 +604,37 @@ export function EmergentCanvas({
       }
       ctx.restore();
     }
+
+    // 7. Expanding Catalyst Event Shockwave Ripples (pure crisp arcs, zero shadowBlur!)
+    for (const rip of snap.ripples) {
+      const u = clamp(rip.age / rip.duration, 0, 1);
+      const fade = (1 - u) * (1 - u);
+      if (fade < 0.02) continue;
+      const [rx, ry] = toScreen(rip.x, rip.y, vp);
+      const radius = (0.04 + 0.34 * Math.pow(u, 0.72)) * vp.scale;
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(${rip.color}, ${0.85 * fade})`;
+      ctx.lineWidth = 2.4 * (1 - 0.5 * u);
+      ctx.beginPath();
+      ctx.arc(rx, ry, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(${rip.color}, ${0.38 * fade})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(rx, ry, radius * 0.62, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (u < 0.78) {
+        ctx.font = "650 10px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = `rgba(${rip.color}, ${Math.min(1, fade * 1.4)})`;
+        ctx.textAlign = "center";
+        const ty = Math.max(vp.padTop + 14, ry - radius * 0.45 - 12);
+        ctx.fillText(`⚡ ${rip.label}`, rx, ty);
+      }
+      ctx.restore();
+    }
   }, []);
 
   useEffect(() => {

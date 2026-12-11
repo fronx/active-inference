@@ -389,6 +389,18 @@ body,
   border-color: rgba(56, 189, 248, 0.45);
 }
 
+.sr-action-btn.primary {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.48);
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.sr-action-btn.primary:hover {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: rgba(103, 232, 249, 0.72);
+}
+
 .sr-tour-nav {
   margin-top: auto;
   display: flex;
@@ -754,6 +766,54 @@ body,
   color: #ffffff;
 }
 
+.sr-chip-group-label {
+  font-size: 9.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+
+.sr-event-chips {
+  margin-bottom: 8px;
+}
+
+.sr-lab-intro {
+  margin: 4px 0 8px;
+  font-size: 11.5px;
+  line-height: 1.38;
+}
+
+.sr-compact-chips {
+  margin-bottom: 8px;
+  gap: 4px;
+}
+
+.sr-lab-sliders {
+  gap: 8px;
+}
+
+.sr-lab-sliders .sr-slider-head {
+  margin-bottom: 1px;
+}
+
+.sr-lab-sliders .sr-slider-hint {
+  font-size: 10px;
+}
+
+.sr-event-chip {
+  border-color: rgba(251, 191, 36, 0.34);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
+}
+
+.sr-event-chip:hover {
+  background: rgba(245, 158, 11, 0.26);
+  border-color: rgba(251, 191, 36, 0.68);
+  color: #ffffff;
+}
+
 .sr-morph-indicator {
   margin-bottom: 8px;
   padding: 5px 8px;
@@ -791,6 +851,163 @@ body,
   letter-spacing: 0.06em;
   color: #94a3b8;
   margin-bottom: 6px;
+}
+
+/* Interactive Field Essay ("The Seams") */
+.sr-essay-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.sr-essay-body {
+  gap: 10px;
+}
+
+.sr-essay-head {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sr-essay-head h3 {
+  font-size: 15px;
+  line-height: 1.28;
+  font-weight: 650;
+  color: #f8fafc;
+}
+
+.sr-seam-badge {
+  align-self: flex-start;
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.sr-seam-badge.pure {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+}
+
+.sr-seam-badge.seam {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.38);
+}
+
+.sr-seam-badge.lens {
+  background: rgba(168, 85, 247, 0.18);
+  color: #e9d5ff;
+  border: 1px solid rgba(192, 132, 252, 0.38);
+}
+
+.sr-essay-lead {
+  font-size: 12px;
+  line-height: 1.42;
+  color: #e2e8f0;
+  font-weight: 500;
+}
+
+.sr-essay-prose {
+  font-size: 11.8px;
+  line-height: 1.5;
+  color: #94a3b8;
+}
+
+.sr-essay-formula {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(7, 11, 20, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  color: #7dd3fc;
+  letter-spacing: 0.01em;
+}
+
+.sr-essay-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.sr-essay-readout {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.sr-essay-readout span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.sr-essay-readout strong {
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.sr-essay-gliding {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  font-size: 11px;
+  color: #bae6fd;
+}
+
+.sr-ledger-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sr-ledger-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  background: rgba(7, 11, 20, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  font-size: 11px;
+  line-height: 1.38;
+  color: #cbd5e1;
+}
+
+.sr-essay-nav {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sr-essay-nav button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.sr-essay-counter {
+  font-size: 11px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
 }
 
 .sr-trust-list {

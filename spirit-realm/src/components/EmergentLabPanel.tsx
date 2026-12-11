@@ -1,5 +1,6 @@
 import type {
   EmergentBeaconMode,
+  EmergentEventKind,
   EmergentParams,
   EmergentSnapshot,
 } from "../engine/emergentEngine";
@@ -19,6 +20,7 @@ interface SidebarProps {
   onSelectPreset: (id: string | null) => void;
   onChangeParams: (patch: Partial<EmergentParams>, reset?: boolean) => void;
   onTransitionTo: (req: EmergentTransitionRequest) => void;
+  onTriggerEvent: (kind: EmergentEventKind) => void;
 }
 
 interface InspectorProps {
@@ -66,6 +68,7 @@ export function EmergentLabSidebar({
   onSelectPreset,
   onChangeParams,
   onTransitionTo,
+  onTriggerEvent,
 }: SidebarProps) {
   const m = snapshot.metrics;
   const beaconState: "off" | EmergentBeaconMode = !params.beaconActive ? "off" : params.beaconMode;
@@ -74,9 +77,9 @@ export function EmergentLabSidebar({
     <aside className="sr-sidebar">
       <div className="sr-kicker">No Seating Chart · Pure Local Bayes</div>
       <h2 className="sr-chapter-title">Zero-Scaffold</h2>
-      <p className="sr-sandbox-intro">
-        24 identical minds with no assigned roles or tree slots. Every flock, tribe, pyramid, mask,
-        and coup emerges from local trust alone.
+      <p className="sr-sandbox-intro sr-lab-intro">
+        24 exchangeable minds with zero roles or slots. Laws glide smoothly; events inject live
+        shocks.
       </p>
 
       <div className="sr-lab-status">
@@ -87,7 +90,8 @@ export function EmergentLabSidebar({
         </strong>
       </div>
 
-      <div className="sr-quick-presets">
+      <div className="sr-chip-group-label">Glide Laws (Sliders)</div>
+      <div className="sr-quick-presets sr-compact-chips">
         <button
           type="button"
           className={`sr-chip${activePreset === "flock" ? " active" : ""}`}
@@ -110,7 +114,7 @@ export function EmergentLabSidebar({
             })
           }
         >
-          Living Flock
+          Flock
         </button>
         <button
           type="button"
@@ -130,7 +134,7 @@ export function EmergentLabSidebar({
             })
           }
         >
-          Self-Made Tribes
+          Tribes
         </button>
         <button
           type="button"
@@ -150,53 +154,7 @@ export function EmergentLabSidebar({
             })
           }
         >
-          Birth of a Pyramid
-        </button>
-        <button
-          type="button"
-          className={`sr-chip${activePreset === "pimo" ? " active" : ""}`}
-          onClick={() =>
-            onTransitionTo({
-              id: "pimo",
-              label: "Mask on the Edge",
-              target: {
-                certaintyFeedback: 0.92,
-                bmsSelectivity: 0.36,
-                conformityCost: 0.94,
-                realityExposure: 0.72,
-                beaconActive: true,
-                beaconMode: "reality",
-                beaconRadius: 0.115,
-              },
-              trackBeacon: "edgeLeaf",
-              duration: 2.6,
-            })
-          }
-        >
-          Mask on the Edge
-        </button>
-        <button
-          type="button"
-          className={`sr-chip${activePreset === "dethrone" ? " active" : ""}`}
-          onClick={() =>
-            onTransitionTo({
-              id: "dethrone",
-              label: "Dethrone Apex",
-              target: {
-                certaintyFeedback: 0.92,
-                bmsSelectivity: 0.34,
-                conformityCost: 0.82,
-                realityExposure: 0.78,
-                beaconActive: true,
-                beaconMode: "reality",
-                beaconRadius: 0.22,
-              },
-              trackBeacon: "apex",
-              duration: 2.5,
-            })
-          }
-        >
-          Dethrone Apex
+          Pyramid
         </button>
         <button
           type="button"
@@ -216,14 +174,58 @@ export function EmergentLabSidebar({
             })
           }
         >
-          Flat Equals (α=0)
+          Flat (α=0)
         </button>
       </div>
 
-      <div className="sr-controls-scroll">
+      <div className="sr-chip-group-label">Trigger Events (Keep Current Sliders)</div>
+      <div className="sr-quick-presets sr-compact-chips sr-event-chips">
+        <button
+          type="button"
+          className="sr-chip sr-event-chip"
+          title="One random mind locks into unwavering certainty (σ² → 0.01) — watch if the current dials ignore them or build a pyramid!"
+          onClick={() => onTriggerEvent("prophet")}
+        >
+          ⚡ Prophet
+        </button>
+        <button
+          type="button"
+          className="sr-chip sr-event-chip"
+          title="Polarizing shock nudges halves apart — heals in open flocks, kicks off tribal fission when Intolerance is high!"
+          onClick={() => onTriggerEvent("wedge")}
+        >
+          ⚡ Wedge Issue
+        </button>
+        <button
+          type="button"
+          className="sr-chip sr-event-chip"
+          title="Counter-evidence leaks to an outer leaf — spawns PIMO masks or triggers shunning!"
+          onClick={() => onTriggerEvent("edge_leak")}
+        >
+          ⚡ Reality Leak
+        </button>
+        <button
+          type="button"
+          className="sr-chip sr-event-chip"
+          title="Counter-evidence hits the self-made Apex — shatters its filter bubble and kicks off a permanent coup!"
+          onClick={() => onTriggerEvent("expose_apex")}
+        >
+          ⚡ Expose Apex
+        </button>
+        <button
+          type="button"
+          className="sr-chip sr-event-chip"
+          title="Send a hunting falcon sweeping across the collective!"
+          onClick={() => onTriggerEvent("predator_raid")}
+        >
+          ⚡ Predator
+        </button>
+      </div>
+
+      <div className="sr-controls-scroll sr-lab-sliders">
         <LabSlider
           label="Trust in Certainty"
-          hint="0% = flat equals · 100% = uncertain minds defer to unwavering ones"
+          hint="0% = flat equals · 100% = defer to low-σ² certainty"
           value={params.certaintyFeedback}
           onChange={(v) => {
             onSelectPreset(null);
@@ -232,7 +234,7 @@ export function EmergentLabSidebar({
         />
         <LabSlider
           label="Intolerance of Dissent"
-          hint="How sharply disagreement severs local trust (splits tribes / shuns)"
+          hint="How sharply disagreement severs local trust"
           value={params.bmsSelectivity}
           onChange={(v) => {
             onSelectPreset(null);
@@ -241,7 +243,7 @@ export function EmergentLabSidebar({
         />
         <LabSlider
           label="Pressure to Fit In"
-          hint="Cost of surprising peers who watch you (creates PIMO masks)"
+          hint="Conformity cost on public speech (creates PIMO)"
           value={params.conformityCost}
           onChange={(v) => {
             onSelectPreset(null);
@@ -250,7 +252,7 @@ export function EmergentLabSidebar({
         />
         <LabSlider
           label="Reality Exposure"
-          hint="How unevenly minds touch noisy outside reality (insulation gap)"
+          hint="Noise hitting exposed rim vs sheltered interior"
           value={params.realityExposure}
           onChange={(v) => {
             onSelectPreset(null);
@@ -441,6 +443,18 @@ export function EmergentInspector({
           <span>Mask Split</span>
           <strong style={{ color: a.maskGap > 0.18 ? "#c084fc" : "#94a3b8" }}>
             {Math.round(a.maskGap * 100)}%
+          </strong>
+        </div>
+        <div>
+          <span>World Exposure</span>
+          <strong style={{ color: a.exposure < 0.25 ? "#fbbf24" : "#6ee7b7" }}>
+            {Math.round(a.exposure * 100)}%
+          </strong>
+        </div>
+        <div>
+          <span>Filter Shelter</span>
+          <strong style={{ color: a.exposure < 0.25 ? "#fde68a" : "#94a3b8" }}>
+            {Math.round((1 - a.exposure) * 100)}%
           </strong>
         </div>
       </div>

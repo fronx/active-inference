@@ -1,23 +1,54 @@
 import type { SimulationParams, PresetName } from "./types";
 
-export const PRESETS: Record<Exclude<PresetName, "custom">, SimulationParams> =
-  {
-    healthy: {
-      beliefPrior: [1.0, 0.5, 0.3],
-      M2V: -2,
-      M1V: 3,
-      N: 48,
-    },
-    depressed: {
-      beliefPrior: [0.6, 0.2, 0.8],
-      M2V: 4,
-      M1V: 0,
-      N: 48,
-    },
-    manic: {
-      beliefPrior: [1.4, 0.8, 0.2],
-      M2V: 4,
-      M1V: 0,
-      N: 48,
-    },
-  };
+export type BuiltinPreset = Exclude<PresetName, "custom">;
+
+export const PRESET_LABELS: Record<BuiltinPreset, string> = {
+  healthy: "Healthy",
+  depressed: "Depressed",
+  manic: "Manic",
+  therapyDepressed: "Therapy (from Dep)",
+  therapyManic: "Therapy (from Manic)",
+};
+
+export const PRESETS: Record<BuiltinPreset, SimulationParams> = {
+  healthy: {
+    efficacyPrior: 0,
+    initialEfficacy: 0,
+    M2V: -1.5,
+    M1V: 3,
+    worldRewardScale: 1.0,
+    N: 48,
+  },
+  depressed: {
+    efficacyPrior: -2,
+    initialEfficacy: -2,
+    M2V: 4,
+    M1V: 0,
+    worldRewardScale: 1.0,
+    N: 48,
+  },
+  manic: {
+    efficacyPrior: 2,
+    initialEfficacy: 2,
+    M2V: 4,
+    M1V: 0,
+    worldRewardScale: 1.0,
+    N: 48,
+  },
+  therapyDepressed: {
+    efficacyPrior: 0,
+    initialEfficacy: -2,
+    M2V: -1.5,
+    M1V: 3,
+    worldRewardScale: 1.0,
+    N: 48,
+  },
+  therapyManic: {
+    efficacyPrior: 0,
+    initialEfficacy: 2,
+    M2V: -1.5,
+    M1V: 3,
+    worldRewardScale: 1.0,
+    N: 48,
+  },
+};

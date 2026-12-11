@@ -33,14 +33,19 @@ octave --gui run_psychology.m
 
 See [psychology.md](psychology.md) for the full model description.
 
-## Web UI
+## Web Explorer & Python Toolkit
 
-Interactive browser interface for the psychology model. Lets you pick presets (Healthy, Depressed, Manic) or tweak parameters with sliders, and streams simulation results as real-time charts.
+The `python/` package (`aif`) ports SPM12's continuous (`spm_ADEM`) and discrete (`spm_MDP_VB_X`) solvers to Python (`numpy`/`scipy` + optional `jax`) with a declarative modeling DSL (`aif.dsl`), compile-time diagnostics & hysteresis workbench (`aif.workbench`), and reference models (Psychology v2, Morphogenesis, T-Maze, and Cult Dynamics). See [python/README.md](python/README.md).
 
-Requires Node.js and GNU Octave.
+The interactive **Active Inference Explorer** in `web/` is backed by a persistent Python worker (`aif.workers.explorer`) and provides two workspaces:
+
+- **Cults, Swarms & Membranes**: Compare 5 shared-physics collective regimes (*Murmuration*, *Open Community*, *Echo Chamber*, *Hierarchical Cult*, and *Internalized Spirit Cult*), scrub the live collective Markov-blanket SVG ring, toggle `Start Inside` vs. `Start Outside` to observe PIMO preference falsification and excommunication snap-through, run live two-branch bimodal hysteresis sweeps, and inspect DSL anatomy & `diagnose()` guardrails.
+- **Psychology (v2)**: Compare Healthy, Depressed, Manic, and Therapy interventions with live debounced sliders (~60 ms per run).
+
+Requires Node.js and the Python environment (`cd python && uv sync --extra dev`).
 
 ```bash
-# Terminal 1: start the server (runs Octave in the background)
+# Terminal 1: start the server (runs the persistent Python explorer worker)
 cd web/server
 npm install
 npm run dev

@@ -6,26 +6,31 @@ import {
   CartesianGrid,
   Tooltip,
   Legend,
+  ReferenceLine,
   ResponsiveContainer,
 } from "recharts";
 import type { TimeStep } from "../types";
 
 interface Props {
   data: TimeStep[];
+  worldRewardScale: number;
   running: boolean;
   statusLabel: string | null;
 }
 
-const FREE_ENERGY_DOMAIN: [number, number] = [-250, 500];
-const FREE_ENERGY_TICKS = [-200, 0, 200, 400];
-const BELIEF_DOMAIN: [number, number] = [-1.5, 2.5];
-const BELIEF_TICKS = [-1, 0, 1, 2];
-const OUTPUT_DOMAIN: [number, number] = [-3, 1.75];
-const OUTPUT_TICKS = [-3, -2, -1, 0, 1];
-const BODY_DOMAIN: [number, number] = [0, 2.5];
-const BODY_TICKS = [0, 0.5, 1, 1.5, 2, 2.5];
+const EFFICACY_DOMAIN: [number, number] = [-2.5, 2.5];
+const EFFICACY_TICKS = [-2, -1, 0, 1, 2];
+const OUTPUT_DOMAIN: [number, number] = [-0.2, 1.3];
+const OUTPUT_TICKS = [0, 0.3, 0.6, 0.9, 1.2];
+const BODY_DOMAIN: [number, number] = [0, 1.3];
+const BODY_TICKS = [0, 0.3, 0.6, 0.9, 1.2];
 
-export function ChartGrid({ data, running, statusLabel }: Props) {
+export function ChartGrid({
+  data,
+  worldRewardScale,
+  running,
+  statusLabel,
+}: Props) {
   if (data.length === 0 && !running) {
     return (
       <div className="charts empty">
@@ -34,26 +39,14 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
     );
   }
 
-  const chartData = data
-    .filter((d) => d.beliefs)
-    .map((d) => ({
-      t: d.t,
-      freeEnergy: d.freeEnergy,
-      believedEnergy: d.beliefs.energy,
-      believedReward: d.beliefs.reward,
-      believedFatigue: d.beliefs.fatigue,
-      energy: d.energy,
-      feltEnergy: d.feltEnergy,
-      reward: d.reward,
-      fatigue: d.fatigue,
-      reserves: d.reserves,
-      capacity: d.capacity,
-      activation: d.activation,
-      effort: d.effort,
-      actionTarget: d.actionTarget,
-      fatigueState: d.fatigueState,
-      opportunity: d.opportunity,
-    }));
+  const totalReward = data.reduce((acc, d) => acc + d.reward, 0);
+  const endCap = data.length > 0 ? data[data.length - 1].capacity : 1;
+  const meanMob =
+    data.length > 0
+      ? data.reduce((acc, d) => acc + d.mobilization, 0) / data.length
+      : 0;
+  const peakFat =
+    data.length > 0 ? Math.max(...data.map((d) => d.fatigue)) : 0;
 
   return (
     <div className="charts">
@@ -61,18 +54,41 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
         <div className="loading-overlay">{statusLabel ?? "Waiting..."}</div>
       )}
 
+      {data.length > 0 && (
+        <div className="summary-strip wide">
+          <div className="metric-card">
+            <span className="metric-label">Total reward</span>
+            <span className="metric-value">{totalReward.toFixed(1)}</span>
+          </div>
+          <div className="metric-card">
+            <span className="metric-label">Mean mobilization</span>
+            <span className="metric-value">{meanMob.toFixed(2)}</span>
+          </div>
+          <div className="metric-card">
+            <span className="metric-label">Peak fatigue</span>
+            <span className="metric-value">{peakFat.toFixed(2)}</span>
+          </div>
+          <div className="metric-card">
+            <span className="metric-label">End capacity</span>
+            <span className="metric-value">{endCap.toFixed(2)}</span>
+          </div>
+        </div>
+      )}
+
       <div className="chart-cell">
-        <h3>Free energy</h3>
+        <h3>Free energy (−J)</h3>
         <ResponsiveContainer width="100%" height={250}>
-          <LineChart data={chartData}>
+          <LineChart data={data}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="t" label={{ value: "time", position: "bottom" }} />
-            <YAxis domain={FREE_ENERGY_DOMAIN} ticks={FREE_ENERGY_TICKS} />
+            <YAxis domain={[0, "auto"]} />
             <Tooltip />
             <Line
               type="monotone"
               dataKey="freeEnergy"
-              stroke="#333"
+              name="free energy"
+              stroke="#1f2937"
+              strokeWidth={2}
               dot={false}
               isAnimationActive={false}
             />
@@ -81,35 +97,40 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
       </div>
 
       <div className="chart-cell">
-        <h3>Beliefs about the world</h3>
+        <h3>Self-efficacy belief vs. world richness</h3>
         <ResponsiveContainer width="100%" height={250}>
-          <LineChart data={chartData}>
+          <LineChart data={data}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="t" label={{ value: "time", position: "bottom" }} />
-            <YAxis domain={BELIEF_DOMAIN} ticks={BELIEF_TICKS} />
+            <YAxis domain={EFFICACY_DOMAIN} ticks={EFFICACY_TICKS} />
             <Tooltip />
             <Legend />
-            <Line
-              type="monotone"
-              dataKey="believedEnergy"
-              name="expected vitality"
-              stroke="#333"
-              dot={false}
-              isAnimationActive={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="believedReward"
-              name="expected reward"
+            <ReferenceLine
+              y={worldRewardScale}
               stroke="#16a34a"
+              strokeDasharray="4 4"
+              label={{
+                value: `world (${worldRewardScale.toFixed(1)}×)`,
+                position: "insideTopRight",
+                fontSize: 11,
+                fill: "#16a34a",
+              }}
+            />
+            <Line
+              type="monotone"
+              dataKey="efficacy"
+              name="efficacy logit (θ)"
+              stroke="#2563eb"
+              strokeWidth={2}
               dot={false}
               isAnimationActive={false}
             />
             <Line
               type="monotone"
-              dataKey="believedFatigue"
-              name="expected fatigue"
-              stroke="#dc2626"
+              dataKey="believedGain"
+              name="believed return gain"
+              stroke="#16a34a"
+              strokeWidth={1.75}
               dot={false}
               isAnimationActive={false}
             />
@@ -118,9 +139,9 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
       </div>
 
       <div className="chart-cell">
-        <h3>Output and felt energy</h3>
+        <h3>Mobilization, reward &amp; opportunity</h3>
         <ResponsiveContainer width="100%" height={250}>
-          <LineChart data={chartData}>
+          <LineChart data={data}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="t" label={{ value: "time", position: "bottom" }} />
             <YAxis domain={OUTPUT_DOMAIN} ticks={OUTPUT_TICKS} />
@@ -128,49 +149,28 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
             <Legend />
             <Line
               type="monotone"
-              dataKey="energy"
-              name="realized energy"
-              stroke="#333"
+              dataKey="mobilization"
+              name="mobilization"
+              stroke="#7c3aed"
               strokeWidth={2}
               dot={false}
               isAnimationActive={false}
             />
             <Line
               type="monotone"
-              dataKey="feltEnergy"
-              name="felt energy"
-              stroke="#7c3aed"
+              dataKey="energy"
+              name="realized energy"
+              stroke="#1f2937"
               strokeWidth={1.75}
               dot={false}
               isAnimationActive={false}
             />
             <Line
               type="monotone"
-              dataKey="actionTarget"
-              name="action target"
-              stroke="#ea580c"
-              strokeDasharray="8 3"
-              strokeWidth={1.5}
-              dot={false}
-              isAnimationActive={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="reserves"
-              name="reserves"
-              stroke="#2563eb"
-              strokeDasharray="6 3"
-              strokeWidth={1.5}
-              dot={false}
-              isAnimationActive={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="activation"
-              name="activation"
-              stroke="#a855f7"
-              strokeDasharray="2 2"
-              strokeWidth={1.5}
+              dataKey="reward"
+              name="reward"
+              stroke="#16a34a"
+              strokeWidth={1.75}
               dot={false}
               isAnimationActive={false}
             />
@@ -178,8 +178,8 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
               type="monotone"
               dataKey="opportunity"
               name="opportunity"
-              stroke="#111827"
-              strokeDasharray="10 4"
+              stroke="#6b7280"
+              strokeDasharray="8 4"
               strokeWidth={1.25}
               dot={false}
               isAnimationActive={false}
@@ -189,9 +189,9 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
       </div>
 
       <div className="chart-cell">
-        <h3>Body state and cost memory</h3>
+        <h3>Body state &amp; allostatic capacity</h3>
         <ResponsiveContainer width="100%" height={250}>
-          <LineChart data={chartData}>
+          <LineChart data={data}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="t" label={{ value: "time", position: "bottom" }} />
             <YAxis domain={BODY_DOMAIN} ticks={BODY_TICKS} />
@@ -201,7 +201,7 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
               type="monotone"
               dataKey="capacity"
               name="capacity"
-              stroke="#06b6d4"
+              stroke="#0891b2"
               strokeWidth={2}
               dot={false}
               isAnimationActive={false}
@@ -212,14 +212,14 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
               name="reserves"
               stroke="#2563eb"
               strokeDasharray="6 3"
-              strokeWidth={1.5}
+              strokeWidth={1.75}
               dot={false}
               isAnimationActive={false}
             />
             <Line
               type="monotone"
               dataKey="fatigue"
-              name="observed fatigue"
+              name="fatigue"
               stroke="#dc2626"
               strokeWidth={2}
               dot={false}
@@ -227,10 +227,10 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
             />
             <Line
               type="monotone"
-              dataKey="fatigueState"
-              name="fatigue state"
-              stroke="#1a1a1a"
-              strokeDasharray="6 3"
+              dataKey="feltEnergy"
+              name="felt energy"
+              stroke="#a855f7"
+              strokeDasharray="3 3"
               strokeWidth={1.5}
               dot={false}
               isAnimationActive={false}
@@ -240,77 +240,53 @@ export function ChartGrid({ data, running, statusLabel }: Props) {
       </div>
 
       <div className="chart-cell wide">
-        <h3>Variable guide</h3>
+        <h3>Variable guide (Psychology v2 — strict shared physics)</h3>
         <div className="glossary">
           <div className="glossary-item">
-            <code>expected vitality</code>
-            <p>Intuitive: how energized the agent expects itself to feel.</p>
-            <p>Mechanical: the first high-level belief prior, mixed into predicted <code>feltEnergy</code>.</p>
+            <code>efficacy logit (θ)</code>
+            <p>
+              Core latent belief about whether effort pays off. Identical model
+              equations run for all regimes; only prior <code>U</code> and
+              precision balance change.
+            </p>
           </div>
           <div className="glossary-item">
-            <code>expected reward</code>
-            <p>Intuitive: how worth it the agent expects action to be.</p>
-            <p>Mechanical: the second high-level belief prior, mixed into predicted opportunity-gated payoff.</p>
+            <code>believed return gain</code>
+            <p>
+              Mapped via <code>0.4 + 1.2 · σ(θ)</code>. Equals <code>1.0×</code>{" "}
+              at realistic <code>θ = 0</code>; healthy tracks world richness,
+              while rigid priors resist evidence.
+            </p>
           </div>
           <div className="glossary-item">
-            <code>expected fatigue</code>
-            <p>Intuitive: how costly or draining the agent expects action to be.</p>
-            <p>Mechanical: the third high-level belief prior, mixed into predicted fatigue observations.</p>
+            <code>mobilization</code>
+            <p>
+              Bodily activation driven by a proprioceptive reflex arc fulfilling
+              expected mobilization paced to exogenous opportunity pulses.
+            </p>
           </div>
           <div className="glossary-item">
-            <code>opportunity</code>
-            <p>Intuitive: whether there is something salient to act on right now.</p>
-            <p>Mechanical: an exogenous pulse train that gates reward and body adaptation.</p>
+            <code>realized energy &amp; reward</code>
+            <p>
+              Output is <code>reserves × mobilization</code>; reward has
+              diminishing returns gated by opportunity and world richness.
+            </p>
           </div>
           <div className="glossary-item">
-            <code>action target</code>
-            <p>Intuitive: how strongly the agent is trying to mobilize.</p>
-            <p>Mechanical: the raw action variable before body-limited leverage turns it into realized activation.</p>
-          </div>
-          <div className="glossary-item">
-            <code>activation</code>
-            <p>Intuitive: the latent mobilization state of the body.</p>
-            <p>Mechanical: the fast hidden state <code>x(3)</code>, shaped by opportunity, beliefs, fatigue, and reserves.</p>
-          </div>
-          <div className="glossary-item">
-            <code>felt energy</code>
-            <p>Intuitive: how energized the person feels.</p>
-            <p>Mechanical: an interoceptive observation derived from reserve-scaled activation, opportunity boost, and an activation-buffered fatigue penalty.</p>
-          </div>
-          <div className="glossary-item">
-            <code>realized energy</code>
-            <p>Intuitive: how much output the body is actually producing.</p>
-            <p>Mechanical: approximately <code>reserves × activation</code>.</p>
-          </div>
-          <div className="glossary-item">
-            <code>reward</code>
-            <p>Intuitive: the payoff or value of acting.</p>
-            <p>Mechanical: opportunity-gated output benefit minus a fatigue penalty.</p>
-          </div>
-          <div className="glossary-item">
-            <code>reserves</code>
-            <p>Intuitive: currently available expendable energy.</p>
-            <p>Mechanical: a slow body state that depletes under output and recovers toward capacity during rest.</p>
+            <code>reserves &amp; fatigue</code>
+            <p>
+              Shared physiology: exertion drains reserves and builds strain;
+              rest during opportunity troughs clears fatigue and restores
+              reserves.
+            </p>
           </div>
           <div className="glossary-item">
             <code>capacity</code>
-            <p>Intuitive: the body&apos;s longer-term ability to restore reserves.</p>
-            <p>Mechanical: a slower body state shaped by homeostasis, opportunity-gated use, atrophy, and damage.</p>
-          </div>
-          <div className="glossary-item">
-            <code>fatigue state</code>
-            <p>Intuitive: accumulated internal tiredness.</p>
-            <p>Mechanical: the latent fatigue state that builds with output and decays with rest.</p>
-          </div>
-          <div className="glossary-item">
-            <code>observed fatigue</code>
-            <p>Intuitive: how tired or strained the body feels.</p>
-            <p>Mechanical: fatigue state plus an extra output-dependent load term.</p>
-          </div>
-          <div className="glossary-item">
-            <code>free energy</code>
-            <p>Intuitive: how badly the current model is explaining or controlling what is happening.</p>
-            <p>Mechanical: the plotted <code>-DEM.J</code> time series from the ADEM solver, not a guaranteed monotone training loss.</p>
+            <p>
+              Slow allostatic ceiling: strengthens under moderate pacing,
+              atrophies under chronic underuse (depression), and erodes under
+              sustained fatigue (mania).
+            </p>
           </div>
         </div>
       </div>

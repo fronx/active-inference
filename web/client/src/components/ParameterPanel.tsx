@@ -1,4 +1,5 @@
-import { type SimulationParams, type PresetName } from "../types";
+import { PRESET_LABELS, type BuiltinPreset } from "../presets";
+import type { SimulationParams, PresetName } from "../types";
 
 interface Props {
   params: SimulationParams;
@@ -17,6 +18,7 @@ function Slider({
   step,
   onChange,
   suffix,
+  digits = 1,
 }: {
   label: string;
   value: number;
@@ -25,13 +27,14 @@ function Slider({
   step: number;
   onChange: (v: number) => void;
   suffix?: string;
+  digits?: number;
 }) {
   return (
     <div className="slider-row">
       <label>
         <span className="slider-label">{label}</span>
         <span className="slider-value">
-          {value.toFixed(1)}
+          {value.toFixed(digits)}
           {suffix}
         </span>
       </label>
@@ -47,15 +50,13 @@ function Slider({
   );
 }
 
-function setBelief(
-  params: SimulationParams,
-  idx: number,
-  val: number,
-): SimulationParams {
-  const arr = [...params.beliefPrior] as [number, number, number];
-  arr[idx] = val;
-  return { ...params, beliefPrior: arr };
+function sigmoidGain(theta: number): string {
+  const eta = 1 / (1 + Math.exp(-theta));
+  return `${(0.4 + 1.2 * eta).toFixed(2)}×`;
 }
+
+const REGIME_PRESETS: BuiltinPreset[] = ["healthy", "depressed", "manic"];
+const THERAPY_PRESETS: BuiltinPreset[] = ["therapyDepressed", "therapyManic"];
 
 export function ParameterPanel({
   params,
@@ -74,79 +75,96 @@ export function ParameterPanel({
 
   return (
     <div className="panel">
-      <h2>Parameters</h2>
+      <h2>Regimes &amp; Interventions</h2>
 
       <div className="preset-list">
-        {(["healthy", "depressed", "manic"] as const).map((name) => (
+        {REGIME_PRESETS.map((name) => (
           <button
             key={name}
             className={`preset-btn${preset === name ? " active" : ""}`}
-            disabled={running}
             onClick={() => onPreset(name)}
           >
-            {name}
+            {PRESET_LABELS[name]}
+          </button>
+        ))}
+      </div>
+
+      <div className="preset-list">
+        {THERAPY_PRESETS.map((name) => (
+          <button
+            key={name}
+            className={`preset-btn${preset === name ? " active" : ""}`}
+            onClick={() => onPreset(name)}
+          >
+            {PRESET_LABELS[name]}
           </button>
         ))}
       </div>
 
       <fieldset>
-        <legend>Beliefs about the world</legend>
+        <legend>Self-efficacy belief (same shared body)</legend>
         <Slider
-          label="Expected energy"
-          value={params.beliefPrior[0]}
-          min={0}
-          max={2}
-          step={0.1}
-          onChange={(v) => onChange(setBelief(params, 0, v))}
+          label="Chronic prior (U)"
+          value={params.efficacyPrior}
+          min={-3}
+          max={3}
+          step={0.25}
+          digits={2}
+          onChange={(v) => set("efficacyPrior", v)}
+          suffix={` (${sigmoidGain(params.efficacyPrior)})`}
         />
         <Slider
-          label="Expected reward"
-          value={params.beliefPrior[1]}
-          min={0}
-          max={1.5}
-          step={0.1}
-          onChange={(v) => onChange(setBelief(params, 1, v))}
-        />
-        <Slider
-          label="Expected fatigue"
-          value={params.beliefPrior[2]}
-          min={0}
-          max={1.5}
-          step={0.1}
-          onChange={(v) => onChange(setBelief(params, 2, v))}
+          label="Initial belief (θ₀)"
+          value={params.initialEfficacy}
+          min={-3}
+          max={3}
+          step={0.25}
+          digits={2}
+          onChange={(v) => set("initialEfficacy", v)}
+          suffix={` (${sigmoidGain(params.initialEfficacy)})`}
         />
       </fieldset>
 
       <fieldset>
-        <legend>Precision (how rigid vs flexible)</legend>
+        <legend>Precision balance (rigidity vs. evidence)</legend>
         <Slider
-          label="Prior precision"
+          label="Prior precision (M2V)"
           value={params.M2V}
           min={-4}
-          max={8}
+          max={6}
           step={0.5}
           onChange={(v) => set("M2V", v)}
-          suffix={` (exp=${Math.exp(params.M2V).toFixed(1)})`}
+          suffix={` (e=${Math.exp(params.M2V).toFixed(1)})`}
         />
         <Slider
-          label="Sensory precision"
+          label="Sensory precision (M1V)"
           value={params.M1V}
           min={-2}
-          max={8}
+          max={6}
           step={0.5}
           onChange={(v) => set("M1V", v)}
-          suffix={` (exp=${Math.exp(params.M1V).toFixed(1)})`}
+          suffix={` (e=${Math.exp(params.M1V).toFixed(1)})`}
         />
       </fieldset>
 
       <fieldset>
-        <legend>Simulation</legend>
+        <legend>Environment &amp; horizon</legend>
         <Slider
-          label="Time steps"
+          label="World reward richness"
+          value={params.worldRewardScale}
+          min={0.4}
+          max={1.6}
+          step={0.1}
+          onChange={(v) => set("worldRewardScale", v)}
+          suffix="×"
+        />
+        <Slider
+          label="Time steps (N)"
           value={params.N}
           min={16}
           max={96}
           step={8}
+          digits={0}
           onChange={(v) => set("N", v)}
         />
       </fieldset>

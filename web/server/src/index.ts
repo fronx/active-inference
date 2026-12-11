@@ -1,8 +1,21 @@
 import express from "express";
 import cors from "cors";
-import { startWorker, stopWorker, runSimulation } from "./octave.js";
-import { getCache, setCache, paramHash } from "./cache.js";
-import type { SimulationParams } from "./types.js";
+import {
+  startWorker,
+  stopWorker,
+  runSimulation,
+  runCultSimulation,
+  runCultSweep,
+} from "./python.js";
+import { cacheHash, getCache, setCache, paramHash } from "./cache.js";
+import type {
+  CultParams,
+  CultResult,
+  CultSweepParams,
+  CultSweepResult,
+  SimulationParams,
+  SimulationResult,
+} from "./types.js";
 
 const app = express();
 app.use(cors());
@@ -14,30 +27,145 @@ function log(msg: string) {
 
 const PRESETS: Record<string, SimulationParams> = {
   healthy: {
-    beliefPrior: [1.0, 0.5, 0.3],
-    M2V: -2,
+    efficacyPrior: 0,
+    initialEfficacy: 0,
+    M2V: -1.5,
     M1V: 3,
+    worldRewardScale: 1.0,
     N: 48,
   },
   depressed: {
-    beliefPrior: [0.6, 0.2, 0.8],
+    efficacyPrior: -2,
+    initialEfficacy: -2,
     M2V: 4,
     M1V: 0,
+    worldRewardScale: 1.0,
     N: 48,
   },
   manic: {
-    beliefPrior: [1.4, 0.8, 0.2],
+    efficacyPrior: 2,
+    initialEfficacy: 2,
     M2V: 4,
     M1V: 0,
+    worldRewardScale: 1.0,
+    N: 48,
+  },
+  therapyDepressed: {
+    efficacyPrior: 0,
+    initialEfficacy: -2,
+    M2V: -1.5,
+    M1V: 3,
+    worldRewardScale: 1.0,
+    N: 48,
+  },
+  therapyManic: {
+    efficacyPrior: 0,
+    initialEfficacy: 2,
+    M2V: -1.5,
+    M1V: 3,
+    worldRewardScale: 1.0,
     N: 48,
   },
 };
+
+const CULT_PRESETS: Record<string, CultParams> = {
+  murmuration: {
+    regime: "murmuration",
+    edgeRole: "whistleblower",
+    edgeRealityPrecision: 3.5,
+    edgeInitialStanding: 1.0,
+    coreRealityPrecision: -3.0,
+    socialPrecision: 3.5,
+    policeActionPrecision: -4.0,
+    membranePrecision: -4.0,
+    realityShock: true,
+    nAgents: 8,
+    N: 48,
+  },
+  open_community: {
+    regime: "open_community",
+    edgeRole: "conformist",
+    edgeRealityPrecision: 2.5,
+    edgeInitialStanding: 1.0,
+    coreRealityPrecision: 2.5,
+    socialPrecision: 1.0,
+    policeActionPrecision: -4.0,
+    membranePrecision: -4.0,
+    realityShock: true,
+    nAgents: 8,
+    N: 48,
+  },
+  echo_chamber_whistle: {
+    regime: "echo_chamber",
+    edgeRole: "whistleblower",
+    edgeRealityPrecision: 4.5,
+    edgeInitialStanding: 1.0,
+    coreRealityPrecision: -2.5,
+    socialPrecision: 3.5,
+    policeActionPrecision: -4.0,
+    membranePrecision: -4.0,
+    realityShock: true,
+    nAgents: 8,
+    N: 48,
+  },
+  cult_whistle: {
+    regime: "cult",
+    edgeRole: "whistleblower",
+    edgeRealityPrecision: 4.5,
+    edgeInitialStanding: 1.0,
+    coreRealityPrecision: -2.5,
+    socialPrecision: 3.5,
+    policeActionPrecision: 6.2,
+    membranePrecision: 2.5,
+    realityShock: true,
+    nAgents: 8,
+    N: 48,
+  },
+  internalized_pimo: {
+    regime: "internalized_cult",
+    edgeRole: "doubter",
+    edgeRealityPrecision: 4.2,
+    edgeInitialStanding: 1.0,
+    coreRealityPrecision: -2.5,
+    socialPrecision: 3.5,
+    policeActionPrecision: 6.2,
+    membranePrecision: 2.5,
+    realityShock: true,
+    nAgents: 8,
+    N: 48,
+  },
+  internalized_whistle: {
+    regime: "internalized_cult",
+    edgeRole: "whistleblower",
+    edgeRealityPrecision: 5.2,
+    edgeInitialStanding: 1.0,
+    coreRealityPrecision: -2.5,
+    socialPrecision: 3.5,
+    policeActionPrecision: 6.2,
+    membranePrecision: 2.5,
+    realityShock: true,
+    nAgents: 8,
+    N: 48,
+  },
+};
+
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    backend: "python",
+    models: ["psychology_v2", "cult_dynamics"],
+  });
+});
 
 app.get("/api/presets", (_req, res) => {
   res.json(PRESETS);
 });
 
-// SSE endpoint: streams results one timestep at a time
+app.get("/api/cult/presets", (_req, res) => {
+  res.json(CULT_PRESETS);
+});
+
+// Psychology v2 SSE endpoint
 app.post("/api/simulate", async (req, res) => {
   const params: SimulationParams = req.body;
 
@@ -48,43 +176,42 @@ app.post("/api/simulate", async (req, res) => {
 
   try {
     const hash = paramHash(params);
-    const cached = getCache(hash);
+    const cached = getCache<SimulationResult>(hash);
 
     if (cached) {
-      log(`Cache hit (${hash})`);
+      log(`Cache hit psych (${hash})`);
     } else {
-      log(`Cache miss (${hash}) — running simulation...`);
+      log(`Cache miss psych (${hash}) — running Python simulation...`);
       res.write(`data: ${JSON.stringify({ status: "computing" })}\n\n`);
     }
 
     const result = cached ?? (await runSimulation(params));
     if (!cached) {
       setCache(hash, result);
-      log(`Simulation complete, cached as ${hash}`);
+      log(`Psych simulation complete (${result.elapsedMs}ms), cached as ${hash}`);
     }
 
-    // stream one timestep at a time
+    res.write(
+      `data: ${JSON.stringify({ meta: { elapsedMs: result.elapsedMs, cached: Boolean(cached) } })}\n\n`,
+    );
+
     const N = result.timesteps.length;
     for (let t = 0; t < N; t++) {
       const point = {
         t: result.timesteps[t],
         freeEnergy: result.freeEnergy[t],
-        beliefs: {
-          energy: result.beliefs.energy[t],
-          reward: result.beliefs.reward[t],
-          fatigue: result.beliefs.fatigue[t],
-        },
+        efficacy: result.efficacy[t],
+        efficacyProb: result.efficacyProb[t],
+        believedGain: result.believedGain[t],
+        mobilization: result.mobilization[t],
         energy: result.energy[t],
         feltEnergy: result.feltEnergy[t],
         reward: result.reward[t],
         fatigue: result.fatigue[t],
         reserves: result.reserves[t],
         capacity: result.capacity[t],
-        activation: result.activation[t],
-        effort: result.effort[t],
-        fatigueState: result.fatigueState[t],
-        actionTarget: result.actionTarget[t],
         opportunity: result.opportunity[t],
+        actionDrive: result.actionDrive[t],
       };
       res.write(`data: ${JSON.stringify(point)}\n\n`);
     }
@@ -99,7 +226,51 @@ app.post("/api/simulate", async (req, res) => {
   }
 });
 
-const PORT = 3001;
+// Cult & Murmuration simulation endpoint (cached JSON)
+app.post("/api/cult/simulate", async (req, res) => {
+  const params: CultParams = req.body;
+  try {
+    const hash = cacheHash("cult", params);
+    const cached = getCache<CultResult>(hash);
+    if (cached) {
+      log(`Cache hit cult (${hash})`);
+      res.json({ ...cached, cached: true });
+      return;
+    }
+    const result = await runCultSimulation(params);
+    setCache(hash, result);
+    log(`Cult simulation complete (${result.elapsedMs}ms), cached as ${hash}`);
+    res.json({ ...result, cached: false });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log(`Cult error: ${message}`);
+    res.status(400).json({ error: message });
+  }
+});
+
+// Bimodal collective membrane hysteresis phase sweep endpoint (cached JSON)
+app.post("/api/cult/sweep", async (req, res) => {
+  const params: CultSweepParams = req.body;
+  try {
+    const hash = cacheHash("cult_sweep", params);
+    const cached = getCache<CultSweepResult>(hash);
+    if (cached) {
+      log(`Cache hit cult_sweep (${hash})`);
+      res.json({ ...cached, cached: true });
+      return;
+    }
+    const result = await runCultSweep(params);
+    setCache(hash, result);
+    log(`Cult sweep complete (${result.elapsedMs}ms), cached as ${hash}`);
+    res.json({ ...result, cached: false });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log(`Cult sweep error: ${message}`);
+    res.status(400).json({ error: message });
+  }
+});
+
+const PORT = Number(process.env.PORT ?? 3042);
 
 async function main() {
   log("Booting...");

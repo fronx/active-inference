@@ -68,6 +68,14 @@ function emptyDecomp(): AgentDecomposition {
     piSpiritEff: 0,
     targetSpirit: 1,
     fSpirit: 0,
+    piTribe: 0,
+    tribePoleA: -0.75,
+    tribePoleB: 0.75,
+    fTribe: 0,
+    piRep: 0,
+    repTarget: 0,
+    fRep: 0,
+    echoGateMean: 1,
     dbDt: 0,
     piAuth: 2.2,
     fAuth: 0,
@@ -163,6 +171,9 @@ export class SpiritRealmEngine {
       coherence: 1,
       consensusLevel: 1,
       hierarchyIndex: 0,
+      polarization: 0,
+      echoClosure: 0,
+      regimeLabel: "Murmuration",
       meanFreeEnergy: 0,
       meanMaskGap: 0,
       meanPolicing: 0,
@@ -219,7 +230,8 @@ export class SpiritRealmEngine {
     this.units = [];
 
     const startInTree = params.normativeSpirit > 0.45;
-    const startInMillipus = !startInTree && params.unitSpecialization > 0.45;
+    const startInTribes = !startInTree && (params.outgroupRepulsion > 0.35 || params.selectiveAttention > 0.45);
+    const startInMillipus = !startInTree && !startInTribes && params.unitSpecialization > 0.45;
     const initSpiritBelief = params.normativeSpirit > 0.45 ? 0.85 : 0.0;
 
     for (let u = 0; u < N_UNITS; u++) {
@@ -240,6 +252,15 @@ export class SpiritRealmEngine {
           y = slot.y + (rand() - 0.5) * 0.07;
           vx = (rand() - 0.5) * 0.04;
           vy = (rand() - 0.5) * 0.04;
+        } else if (startInTribes) {
+          // Two rival tribal camps (Red left, Blue right) with Bridge Cell moderates near center
+          const campX = u === 0 ? -0.52 : u === 2 ? 0.52 : (rand() - 0.5) * 0.24;
+          const campY = u === 1 ? 0.14 : -0.02;
+          x = campX + (rand() - 0.5) * 0.18;
+          y = campY + (rand() - 0.5) * 0.24;
+          const ang = rand() * Math.PI * 2;
+          vx = Math.cos(ang) * 0.16;
+          vy = Math.sin(ang) * 0.16;
         } else if (startInMillipus) {
           x = milli.x + (rand() - 0.5) * 0.12;
           y = milli.y + (rand() - 0.5) * 0.12;
@@ -266,11 +287,13 @@ export class SpiritRealmEngine {
           vy = 0.05;
         }
 
-        const bInit = startInMillipus
-          ? meta.specializedTarget * 0.65
-          : isFocal && w0 < 0.2
-            ? -0.85
-            : initSpiritBelief + (rand() - 0.5) * 0.08;
+        const bInit = startInTribes
+          ? meta.specializedTarget * 0.85 + (rand() - 0.5) * 0.12
+          : startInMillipus
+            ? meta.specializedTarget * 0.65
+            : isFocal && w0 < 0.2
+              ? -0.85
+              : initSpiritBelief + (rand() - 0.5) * 0.08;
 
         // Distinct embodied personal life-plan pulls (creating natural diversity & split-self tension)
         this.selfTargets.push(-0.45 - 0.45 * rand());
@@ -459,6 +482,22 @@ export class SpiritRealmEngine {
     const piSelf = 2.8 * P.selfAutonomy;
     const piMem = P.policing > 0.03 ? 0.6 + 5.6 * P.policing * (0.4 + 0.6 * P.exclusivity) : 0.0;
     const piAuth = 2.2;
+    const repAmt = clamp(P.outgroupRepulsion ?? 0, 0, 1);
+    const echoAmt = clamp(P.selectiveAttention ?? 0, 0, 1);
+    const TRIBE_GAMMA = 2.0;
+    const SIGMA_REP = 0.65;
+
+    // Emergent bipolar tribe poles (Unit 2 Blue / Left vs Unit 0 Red / Right) with spontaneous symmetry breaking
+    const rawDiff = sUnit[0] - sUnit[2];
+    const symBreak = repAmt > 0.05 && Math.abs(rawDiff) < 0.30 ? 0.34 * repAmt : 0;
+    const tribePoleA = clamp(sUnit[2] - symBreak, -1.0, 1.0); // Blue / Left pole
+    const tribePoleB = clamp(sUnit[0] + symBreak, -1.0, 1.0); // Red / Right pole
+    const piTribe = repAmt > 0.02 ? 5.6 * repAmt * (1 - 0.55 * P.normativeSpirit) : 0.0;
+    const poleGapSq = (tribePoleB - tribePoleA) * (tribePoleB - tribePoleA);
+    const tribeBaseline =
+      piTribe > 0
+        ? -(1 / TRIBE_GAMMA) * Math.log(1 + Math.exp(-0.5 * TRIBE_GAMMA * piTribe * poleGapSq))
+        : 0;
 
     for (let i = 0; i < n; i++) {
       const a = this.agents[i];
@@ -524,9 +563,10 @@ export class SpiritRealmEngine {
         const dy = b.y - a.y;
         const d2 = dx * dx + dy * dy;
 
-        // Blanket compatibility: ejected nodes decouple from inside nodes; schismed units flock with own unit!
+        // Blanket compatibility: ejected nodes decouple from inside nodes; schismed units flock with own unit;
+        // bottom-up selective attention smoothly gates out discordant peers into echo chambers!
         let compat = 1.0;
-        if (P.normativeSpirit > 0.1 || P.unitSpecialization > 0.25) {
+        if (P.normativeSpirit > 0.1 || P.unitSpecialization > 0.25 || repAmt > 0.05) {
           const sameU = b.unitId === u;
           const bOut = b.standing < 0.25;
           const aOut = w < 0.25;
@@ -534,8 +574,12 @@ export class SpiritRealmEngine {
             compat = 0.02;
           } else if (!sameU) {
             const WuB = this.units[b.unitId].standing;
-            compat = Math.max(0.05, Wu * WuB * (1 - 0.75 * P.unitSpecialization));
+            compat = Math.max(0.05, Wu * WuB * (1 - 0.75 * Math.max(P.unitSpecialization, repAmt * 0.85)));
           }
+        }
+        if (echoAmt > 0.02) {
+          const sDiff = a.expression - b.expression;
+          compat *= Math.exp(-4.5 * echoAmt * sDiff * sDiff);
         }
         dists.push({ j, d2, compat });
       }
@@ -587,8 +631,49 @@ export class SpiritRealmEngine {
       const socialTarget = flatFrac * avgNbS + (1 - flatFrac) * sUnitLoo;
 
       const piUnitEff = piUnitSoc * (w * w);
-      const piWholeEff = piWholeSoc * (wWhole * wWhole);
+      const echoWholeGate =
+        (echoAmt > 0.02 ? Math.exp(-3.8 * echoAmt * (a.expression - sWhole) ** 2) : 1.0) *
+        (1 - 0.75 * repAmt * (1 - P.normativeSpirit));
+      const piWholeEff = piWholeSoc * (wWhole * wWhole) * echoWholeGate;
       const piSpiritEff = piSpirit * (wWhole * wWhole);
+
+      // Measure mean selective-attention gate to out-of-unit peers (for Layer 2 / telemetry)
+      let outGateSum = 0;
+      let outGateCnt = 0;
+      for (let j = 0; j < n; j++) {
+        if (this.agents[j].unitId === u) continue;
+        const sd = a.expression - this.agents[j].expression;
+        outGateSum += echoAmt > 0.02 ? Math.exp(-4.5 * echoAmt * sd * sd) : 1.0;
+        outGateCnt += 1;
+      }
+      const echoGateMean = outGateCnt > 0 ? outGateSum / outGateCnt : 1.0;
+
+      // Exact mixture-of-tribes double-well free energy force: -dF_tribes/db
+      let fTribe = 0;
+      if (piTribe > 0) {
+        const eA = 0.5 * piTribe * (a.belief - tribePoleA) ** 2;
+        const eB = 0.5 * piTribe * (a.belief - tribePoleB) ** 2;
+        const qA = 1 / (1 + Math.exp(clamp(TRIBE_GAMMA * (eA - eB), -30, 30)));
+        const qB = 1 - qA;
+        fTribe = -piTribe * (qA * (a.belief - tribePoleA) + qB * (a.belief - tribePoleB));
+      }
+
+      // Smooth Gaussian out-group repulsion: V_rep(b) = 0.5 * piRep * exp(-(b - repTarget)^2 / (2*sigma^2))
+      const repTarget =
+        u === 0
+          ? tribePoleA
+          : u === 2
+            ? tribePoleB
+            : a.belief >= 0
+              ? tribePoleA
+              : tribePoleB;
+      const piRep = repAmt > 0.02 ? (u === 1 ? 0.85 : 2.2) * repAmt * (1 - 0.55 * P.normativeSpirit) : 0.0;
+      let fRep = 0;
+      if (piRep > 0) {
+        const dRep = a.belief - repTarget;
+        const repExp = Math.exp(-(dRep * dRep) / (2 * SIGMA_REP * SIGMA_REP));
+        fRep = piRep * (dRep / (SIGMA_REP * SIGMA_REP)) * repExp;
+      }
 
       const fExt = -piExt * (a.belief - realityVal);
       const fSelf = -piSelf * (a.belief - this.selfTargets[i]);
@@ -597,7 +682,7 @@ export class SpiritRealmEngine {
       const fWhole = -piWholeEff * (a.belief - sWhole);
       const fSpirit = -piSpiritEff * (a.belief - spiritVal);
 
-      const dFdb = -(fExt + fSelf + fSpec + fUnit + fWhole + fSpirit) + 0.04 * a.belief;
+      const dFdb = -(fExt + fSelf + fSpec + fUnit + fWhole + fSpirit + fTribe + fRep) + 0.04 * a.belief;
 
       // Smooth damped gradient descent on private belief
       const bNext = clamp(a.belief - dt * 1.35 * dFdb, -1.15, 1.15);
@@ -630,7 +715,8 @@ export class SpiritRealmEngine {
       const dev2 = devInd * devInd;
       const dev4 = dev2 * dev2;
       const th4 = 0.56 ** 4;
-      const reincCoeff = 0.22 * Math.exp(-dev2 / (2 * 0.28 * 0.28));
+      const openReinc = 0.55 * (1 - P.policing) * (1 - P.exclusivity);
+      const reincCoeff = 0.22 * Math.exp(-dev2 / (2 * 0.28 * 0.28)) + openReinc;
       const reinc = reincCoeff * (1 - w);
       const polPressure = (pUnitLoo + 0.45 * Wu * pWhole) * (0.45 + 0.55 * P.exclusivity);
       const ostracCoeff = 5.2 * P.policing * polPressure * (dev4 / (dev4 + th4));
@@ -669,6 +755,16 @@ export class SpiritRealmEngine {
         const kMilli = 1.6 * P.unitSpecialization * (1 - P.normativeSpirit);
         ax += kMilli * (milli.x - a.x) - 0.8 * kMilli * a.vx;
         ay += kMilli * (milli.y - a.y) - 0.8 * kMilli * a.vy;
+      }
+
+      // 3B) Tribal affective spatial sorting & out-group repulsion (continuous with Millipus & Cult!)
+      if (repAmt > 0.03 && tauEff < 0.72) {
+        const triScale = repAmt * (1 - tauEff);
+        // Red (+1) gathers left matching Core Circle; Blue (-1) gathers right matching Outer Family; moderates hover center
+        const campTargetX = clamp(-a.belief * 0.58, -0.62, 0.62);
+        const campTargetY = Math.abs(a.belief) < 0.35 ? 0.14 : -0.02;
+        ax += 1.45 * triScale * (campTargetX - a.x) - 0.65 * triScale * a.vx;
+        ay += 0.95 * triScale * (campTargetY - a.y) - 0.55 * triScale * a.vy;
       }
 
       // 4) Excommunicated / Schismed freedom: once membrane bond snaps (w -> 0 or Wu -> 0), drift past membrane wall!
@@ -721,34 +817,56 @@ export class SpiritRealmEngine {
       const strain = clamp(maskGapNow * 1.4 + selfConflict * 0.35, 0, 1);
       a.strain = strain;
 
+      const evalBeliefPotential = (bVal: number): number => {
+        let val =
+          0.5 * piExt * (bVal - realityVal) ** 2 +
+          0.5 * piSelf * (bVal - this.selfTargets[i]) ** 2 +
+          0.5 * piSpec * (bVal - specTarget) ** 2 +
+          0.5 * piUnitEff * (bVal - socialTarget) ** 2 +
+          0.5 * piWholeEff * (bVal - sWhole) ** 2 +
+          0.5 * piSpiritEff * (bVal - spiritVal) ** 2;
+        if (piTribe > 0) {
+          const eA = 0.5 * piTribe * (bVal - tribePoleA) ** 2;
+          const eB = 0.5 * piTribe * (bVal - tribePoleB) ** 2;
+          const m = eA < eB ? eA : eB;
+          const diff = Math.abs(eA - eB);
+          const fTr = m - (1 / TRIBE_GAMMA) * Math.log(1 + Math.exp(-TRIBE_GAMMA * diff)) - tribeBaseline;
+          val += Math.max(0, fTr);
+        }
+        if (piRep > 0) {
+          const dr = bVal - repTarget;
+          val += 0.5 * piRep * Math.exp(-(dr * dr) / (2 * SIGMA_REP * SIGMA_REP));
+        }
+        return val;
+      };
+
       // Exact instantaneous variational free energy F_i
       a.freeEnergy =
-        0.5 * piExt * (bNext - realityVal) ** 2 +
-        0.5 * piSelf * (bNext - this.selfTargets[i]) ** 2 +
-        0.5 * piSpec * (bNext - specTarget) ** 2 +
-        0.5 * piUnitEff * (bNext - socialTarget) ** 2 +
-        0.5 * piWholeEff * (bNext - sWhole) ** 2 +
-        0.5 * piSpiritEff * (bNext - spiritVal) ** 2 +
+        evalBeliefPotential(bNext) +
         0.5 * piAuth * (sNext - bNext) ** 2 +
         0.5 * memWeight * (sNext - conformTarget) ** 2;
 
-      // Exact minimum achievable belief free energy F_min >= 0 (analytic parabola floor!)
-      const sumPiB = piExt + piSelf + piSpec + piUnitEff + piWholeEff + piSpiritEff + 0.04;
-      const bStar =
-        (piExt * realityVal +
-          piSelf * this.selfTargets[i] +
-          piSpec * specTarget +
-          piUnitEff * socialTarget +
-          piWholeEff * sWhole +
-          piSpiritEff * spiritVal) /
-        sumPiB;
-      const beliefFloorF =
-        0.5 * piExt * (bStar - realityVal) ** 2 +
-        0.5 * piSelf * (bStar - this.selfTargets[i]) ** 2 +
-        0.5 * piSpec * (bStar - specTarget) ** 2 +
-        0.5 * piUnitEff * (bStar - socialTarget) ** 2 +
-        0.5 * piWholeEff * (bStar - sWhole) ** 2 +
-        0.5 * piSpiritEff * (bStar - spiritVal) ** 2;
+      // Exact minimum achievable belief free energy F_min >= 0 (analytic when quadratic, grid-exact for double-well!)
+      let beliefFloorF: number;
+      if (piTribe === 0 && piRep === 0) {
+        const sumPiB = piExt + piSelf + piSpec + piUnitEff + piWholeEff + piSpiritEff + 0.04;
+        const bStar =
+          (piExt * realityVal +
+            piSelf * this.selfTargets[i] +
+            piSpec * specTarget +
+            piUnitEff * socialTarget +
+            piWholeEff * sWhole +
+            piSpiritEff * spiritVal) /
+          sumPiB;
+        beliefFloorF = evalBeliefPotential(bStar);
+      } else {
+        beliefFloorF = evalBeliefPotential(bNext);
+        for (let k = 0; k <= 44; k++) {
+          const bk = -1.1 + (k / 44) * 2.2;
+          const fk = evalBeliefPotential(bk);
+          if (fk < beliefFloorF) beliefFloorF = fk;
+        }
+      }
 
       const errExt = Math.abs(bNext - realityVal);
       const errUnit = Math.abs(bNext - socialTarget);
@@ -781,6 +899,14 @@ export class SpiritRealmEngine {
         piSpiritEff,
         targetSpirit: spiritVal,
         fSpirit,
+        piTribe,
+        tribePoleA,
+        tribePoleB,
+        fTribe,
+        piRep,
+        repTarget,
+        fRep,
+        echoGateMean,
         dbDt: -1.35 * dFdb,
         piAuth,
         fAuth,
@@ -828,7 +954,8 @@ export class SpiritRealmEngine {
       const d2 = devU * devU;
       const d4 = d2 * d2;
       const th4 = 0.42 ** 4;
-      const reincU = 0.14 * (1 - Wu) * Math.exp(-d2 / (2 * 0.26 * 0.26));
+      const openReincU = 0.65 * (1 - P.policing) * (1 - P.exclusivity);
+      const reincU = (0.14 * Math.exp(-d2 / (2 * 0.26 * 0.26)) + openReincU) * (1 - Wu);
       const schismRate = 2.8 * P.exclusivity * P.policing * (pWholeLooU[u] + 0.45 * pWhole);
       const ostracU = schismRate * (d4 / (d4 + th4)) * Wu;
       unit.standing = clamp(Wu + dt * (reincU - ostracU), 0, 1);
@@ -915,8 +1042,12 @@ export class SpiritRealmEngine {
     const vyWhole = wholeVy / (wholeW + eps);
     const wholeSpeed = Math.hypot(vxWhole, vyWhole) + eps;
 
-    // Smoothly blend kinetic heading alignment (in flock) with belief alignment (in collective/tree)
-    const beliefWeight = clamp(0.25 + 0.75 * Math.max(P.normativeSpirit, P.unitSpecialization), 0.25, 1.0);
+    // Smoothly blend kinetic heading alignment (in flock) with belief alignment (in collective/tree/tribes)
+    const beliefWeight = clamp(
+      0.25 + 0.75 * Math.max(P.normativeSpirit, P.unitSpecialization, P.outgroupRepulsion ?? 0),
+      0.25,
+      1.0,
+    );
     const kinWeight = 1 - beliefWeight;
 
     let sumF = 0;
@@ -983,6 +1114,33 @@ export class SpiritRealmEngine {
       1,
     );
 
+    // Emergent Bipolar Tribal Polarization & Epistemic Closure indices
+    const stdB = Math.sqrt(varWholeB / n);
+    const bipolarSpread = clamp((stdB / 0.72) * (1 - 0.65 * Math.abs(bWhole)), 0, 1);
+    const repP = clamp(P.outgroupRepulsion ?? 0, 0, 1);
+    const echoP = clamp(P.selectiveAttention ?? 0, 0, 1);
+    const polarization = clamp(bipolarSpread * (0.28 + 0.72 * Math.max(repP, echoP)), 0, 1);
+    const echoClosure = clamp(
+      0.55 * P.exclusivity * P.normativeSpirit +
+        0.30 * Math.min(1, sumPol / n) +
+        0.55 * echoP * (1 - 0.35 * P.normativeSpirit),
+      0,
+      1,
+    );
+
+    let regimeLabel = "Transitional";
+    if (schismCnt > 0) {
+      regimeLabel = "Branch Schism";
+    } else if (hierarchyIndex > 0.56) {
+      regimeLabel = "Totalizing Cult";
+    } else if (polarization > 0.44) {
+      regimeLabel = "Political Tribes";
+    } else if (coherence > 0.65 && consensusLevel < 0.78 && hierarchyIndex < 0.35) {
+      regimeLabel = "Millipus";
+    } else if (hierarchyIndex < 0.25 && polarization < 0.30) {
+      regimeLabel = "Murmuration";
+    }
+
     const wholeTargetX = P.normativeSpirit * CROWN_X + (1 - P.normativeSpirit) * (wholeX / (wholeW + eps));
     const wholeTargetY = P.normativeSpirit * CROWN_Y + (1 - P.normativeSpirit) * (wholeY / (wholeW + eps));
 
@@ -994,6 +1152,9 @@ export class SpiritRealmEngine {
       coherence,
       consensusLevel,
       hierarchyIndex,
+      polarization,
+      echoClosure,
+      regimeLabel,
       meanFreeEnergy: sumF / n,
       meanMaskGap: meanMask,
       meanPolicing: sumPol / n,

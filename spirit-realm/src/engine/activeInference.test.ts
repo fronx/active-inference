@@ -10,6 +10,8 @@ const BASE: RealmParams = {
   selfAutonomy: 0,
   unitSpecialization: 0,
   realityAccess: 0,
+  outgroupRepulsion: 0,
+  selectiveAttention: 0,
   beaconActive: false,
   beaconMode: "predator",
   beaconX: 0.35,
@@ -169,5 +171,66 @@ describe("SpiritRealmEngine (pure-math Active Inference physics)", () => {
     // Irreducible residual free energy floor F_min > 0 when competing forces disagree
     expect(d.beliefFloorF).toBeGreaterThan(2.0);
     expect(a.freeEnergy).toBeGreaterThanOrEqual(d.beliefFloorF - 0.05);
+  });
+
+  it("tribal polarization: out-group repulsion & selective attention split flock into bipolar echo chambers with double-well ridge", () => {
+    const eng = new SpiritRealmEngine({
+      ...BASE,
+      normativeSpirit: 0.05,
+      socialAlignment: 0.85,
+      outgroupRepulsion: 0.90,
+      selectiveAttention: 0.85,
+      policing: 0.40,
+      exclusivity: 0.20,
+    });
+    runSeconds(eng, 6.0);
+
+    // Opposite poles separate sharply while staying fluid (low hierarchy, zero total excommunication)
+    expect(eng.units[0].consensus).toBeGreaterThan(0.65);
+    expect(eng.units[2].consensus).toBeLessThan(-0.65);
+    expect(eng.whole.polarization).toBeGreaterThan(0.55);
+    expect(eng.whole.hierarchyIndex).toBeLessThan(0.15);
+    expect(eng.whole.excommunicatedCount).toBe(0);
+    expect(eng.whole.regimeLabel).toBe("Political Tribes");
+    // Cross-tribe selective attention chokes down out-of-unit channel precision
+    expect(eng.agents[0].decomp.echoGateMean).toBeLessThan(0.55);
+    expect(eng.agents[0].decomp.piTribe).toBeGreaterThan(2.0);
+  });
+
+  it("continuous dial morph: transitions Murmuration -> Millipus -> Political Tribes -> Totalizing Cult -> Murmuration without reset", () => {
+    const eng = new SpiritRealmEngine({
+      ...BASE,
+      normativeSpirit: 0,
+      socialAlignment: 0.92,
+    });
+    runSeconds(eng, 2.5);
+    expect(eng.whole.regimeLabel).toBe("Murmuration");
+
+    // 1. Dial up role specialization -> Millipus
+    eng.setParams({ unitSpecialization: 0.95, normativeSpirit: 0.12 });
+    runSeconds(eng, 4.5);
+    expect(eng.whole.regimeLabel).toBe("Millipus");
+    expect(eng.whole.coherence).toBeGreaterThan(0.80);
+
+    // 2. Dial up out-group repulsion & selective attention -> Political Tribes
+    eng.setParams({ unitSpecialization: 0.15, outgroupRepulsion: 0.92, selectiveAttention: 0.88, policing: 0.35, exclusivity: 0.20 });
+    runSeconds(eng, 5.5);
+    expect(eng.whole.regimeLabel).toBe("Political Tribes");
+    expect(eng.whole.polarization).toBeGreaterThan(0.50);
+
+    // 3. Gradual ideological capture (Normative Spirit rises first, then membrane hardens) -> Totalizing Cult
+    eng.setParams({ normativeSpirit: 0.94, outgroupRepulsion: 0.0, selectiveAttention: 0.1, policing: 0.25, exclusivity: 0.2 });
+    runSeconds(eng, 4.5);
+    eng.setParams({ policing: 0.85, exclusivity: 0.85 });
+    runSeconds(eng, 3.0);
+    expect(eng.whole.regimeLabel).toBe("Totalizing Cult");
+    expect(eng.whole.hierarchyIndex).toBeGreaterThan(0.75);
+    expect(eng.whole.consensus).toBeGreaterThan(0.70);
+
+    // 4. Dissolve spirit & membrane -> back to open Murmuration!
+    eng.setParams({ normativeSpirit: 0, policing: 0, exclusivity: 0, unitSpecialization: 0, outgroupRepulsion: 0, selectiveAttention: 0 });
+    runSeconds(eng, 5.0);
+    expect(eng.whole.regimeLabel).toBe("Murmuration");
+    expect(eng.whole.hierarchyIndex).toBeLessThan(0.05);
   });
 });

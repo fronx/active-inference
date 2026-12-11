@@ -5,6 +5,7 @@ export type HighlightTerm =
   | "self"
   | "unit"
   | "spirit"
+  | "tribe"
   | "auth"
   | "membrane"
   | "policing"
@@ -49,6 +50,16 @@ export interface AgentDecomposition {
   piSpiritEff: number;
   targetSpirit: number;
   fSpirit: number;
+
+  // Bipolar tribal double-well mixture & out-group repulsion terms
+  piTribe: number;
+  tribePoleA: number;
+  tribePoleB: number;
+  fTribe: number;
+  piRep: number;
+  repTarget: number;
+  fRep: number;
+  echoGateMean: number;
 
   dbDt: number;
 
@@ -96,6 +107,10 @@ export interface RealmParams {
   unitSpecialization: number;
   /** Ambient external reality access for interior nodes (0 = insulated, 1 = open) */
   realityAccess: number;
+  /** Out-group repulsion / negative affective polarization (0 = cooperative, 1 = fierce double-well tribalism) */
+  outgroupRepulsion: number;
+  /** Bottom-up homophily selective attention / echo-chamber gating (0 = open bridges, 1 = epistemic echo chambers) */
+  selectiveAttention: number;
   /** Interactive Reality / Predator Beacon on canvas */
   beaconActive: boolean;
   beaconMode: BeaconMode;
@@ -190,6 +205,12 @@ export interface WholeState {
   consensusLevel: number;
   /** Emergent Hierarchy Index H in [0, 1] (0 = flat flock/web, 1 = rigid tree) */
   hierarchyIndex: number;
+  /** Emergent Bipolar Tribal Polarization index in [0, 1] */
+  polarization: number;
+  /** Emergent Epistemic / Membrane Closure index in [0, 1] */
+  echoClosure: number;
+  /** Emergent phase regime classification */
+  regimeLabel: string;
   /** Mean internal variational free energy / strain */
   meanFreeEnergy: number;
   meanMaskGap: number;

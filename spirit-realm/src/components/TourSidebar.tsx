@@ -1,13 +1,18 @@
 import { TOUR_CHAPTERS, type ChapterAction, type TourChapter } from "../chapters";
-import type { BeaconMode, RealmParams } from "../engine/types";
+import type { BeaconMode, RealmParams, RealmSnapshot } from "../engine/types";
+import { PhaseCompass, type MorphPreset } from "./PhaseCompass";
 
 interface Props {
   mode: "tour" | "sandbox";
   chapterIdx: number;
   params: RealmParams;
+  snapshot: RealmSnapshot;
+  history: RealmSnapshot[];
+  activeMorphLabel: string | null;
   onSelectChapter: (idx: number) => void;
   onChapterAction: (action: ChapterAction) => void;
   onChangeParams: (patch: Partial<RealmParams>) => void;
+  onMorphTo: (preset: MorphPreset) => void;
   onEnterSandbox: () => void;
 }
 
@@ -45,9 +50,13 @@ export function TourSidebar({
   mode,
   chapterIdx,
   params,
+  snapshot,
+  history,
+  activeMorphLabel,
   onSelectChapter,
   onChapterAction,
   onChangeParams,
+  onMorphTo,
   onEnterSandbox,
 }: Props) {
   const chapter: TourChapter = TOUR_CHAPTERS[chapterIdx] ?? TOUR_CHAPTERS[0];
@@ -135,43 +144,40 @@ export function TourSidebar({
 
   return (
     <aside className="sr-sidebar">
-      <div className="sr-kicker">Active Inference Physics Engine</div>
-      <h2 className="sr-chapter-title">Free Sandbox</h2>
-      <p className="sr-sandbox-intro">
-        Every movement, tree branch, mask split, and excommunication follows directly from these
-        free-energy precisions.
-      </p>
+      <div className="sr-kicker">Unified Collective Continuum</div>
+      <h2 className="sr-chapter-title">Phase Sandbox</h2>
 
-      <div className="sr-quick-presets">
-        <button type="button" className="sr-chip" onClick={() => onSelectChapter(0)}>
-          Murmuration
-        </button>
-        <button type="button" className="sr-chip" onClick={() => onSelectChapter(1)}>
-          Millipus
-        </button>
-        <button type="button" className="sr-chip" onClick={() => onSelectChapter(2)}>
-          Cult Tree
-        </button>
-        <button type="button" className="sr-chip" onClick={() => onSelectChapter(4)}>
-          PIMO
-        </button>
-        <button type="button" className="sr-chip" onClick={() => onSelectChapter(6)}>
-          Schism
-        </button>
-      </div>
+      <PhaseCompass
+        snapshot={snapshot}
+        history={history}
+        activeMorphLabel={activeMorphLabel}
+        onMorphTo={onMorphTo}
+      />
 
       <div className="sr-controls-scroll">
         <ControlSlider
           label="Normative Spirit"
-          hint="0% = open flying flock · 100% = morphogenetic tree"
+          hint="0% = fluid flock · 100% = single morphogenetic tree"
           value={params.normativeSpirit}
           onChange={(v) => onChangeParams({ normativeSpirit: v })}
         />
         <ControlSlider
-          label="Social Alignment"
-          hint="Strength of local neighbor & peer coupling"
-          value={params.socialAlignment}
-          onChange={(v) => onChangeParams({ socialAlignment: v })}
+          label="Out-Group Repulsion (Tribal)"
+          hint="Negative affective polarization sculpting a double-well ridge"
+          value={params.outgroupRepulsion}
+          onChange={(v) => onChangeParams({ outgroupRepulsion: v })}
+        />
+        <ControlSlider
+          label="Selective Attention (Echo)"
+          hint="Bottom-up homophily precision gating across rival camps"
+          value={params.selectiveAttention}
+          onChange={(v) => onChangeParams({ selectiveAttention: v })}
+        />
+        <ControlSlider
+          label="Unit Specialization (Millipus)"
+          hint="Complementary unit roles without forced consensus"
+          value={params.unitSpecialization}
+          onChange={(v) => onChangeParams({ unitSpecialization: v })}
         />
         <ControlSlider
           label="Peer Policing & Membrane"
@@ -181,21 +187,21 @@ export function TourSidebar({
         />
         <ControlSlider
           label="Exclusivity"
-          hint="Boundary sharpness & unit-level branch pruning"
+          hint="Soft reputational friction (low) vs hard shunning cliff (high)"
           value={params.exclusivity}
           onChange={(v) => onChangeParams({ exclusivity: v })}
+        />
+        <ControlSlider
+          label="Social Alignment"
+          hint="Strength of local neighbor & peer coupling"
+          value={params.socialAlignment}
+          onChange={(v) => onChangeParams({ socialAlignment: v })}
         />
         <ControlSlider
           label="Embodied Self Autonomy"
           hint="Personal life plans & reality pull (0% = self attenuated)"
           value={params.selfAutonomy}
           onChange={(v) => onChangeParams({ selfAutonomy: v })}
-        />
-        <ControlSlider
-          label="Unit Specialization (Millipus)"
-          hint="Complementary unit roles without forced consensus"
-          value={params.unitSpecialization}
-          onChange={(v) => onChangeParams({ unitSpecialization: v })}
         />
         <ControlSlider
           label="Ambient Reality Access"

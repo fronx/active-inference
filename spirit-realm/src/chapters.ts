@@ -4,6 +4,11 @@ export interface ChapterAction {
   label: string;
   patch: Partial<RealmParams>;
   reset?: boolean;
+  /** Smoothly glide dials over ~3 seconds instead of jumping abruptly. */
+  morph?: boolean;
+  /** Stage normativeSpirit ahead of exclusivity/policing for ideological capture. */
+  stagedCapture?: boolean;
+  morphLabel?: string;
 }
 
 export interface TourChapter {
@@ -26,6 +31,8 @@ const DEFAULT_BASE: RealmParams = {
   selfAutonomy: 0,
   unitSpecialization: 0,
   realityAccess: 0,
+  outgroupRepulsion: 0,
+  selectiveAttention: 0,
   beaconActive: false,
   beaconMode: "predator",
   beaconX: 0.22,
@@ -90,12 +97,31 @@ export const TOUR_CHAPTERS: TourChapter[] = [
     },
     tryActions: [
       {
-        label: "Force Uniform Consensus",
-        patch: { unitSpecialization: 0, normativeSpirit: 0.92, policing: 0.85, exclusivity: 0.8 },
+        label: "Polarize into Political Tribes →",
+        morph: true,
+        morphLabel: "Political Tribes",
+        patch: {
+          unitSpecialization: 0.18,
+          normativeSpirit: 0.06,
+          outgroupRepulsion: 0.92,
+          selectiveAttention: 0.86,
+          policing: 0.36,
+          exclusivity: 0.18,
+        },
       },
       {
-        label: "Release into Open Flock",
-        patch: { unitSpecialization: 0, normativeSpirit: 0, beaconActive: true, beaconMode: "predator" },
+        label: "Force Uniform Consensus (Cult) →",
+        morph: true,
+        stagedCapture: true,
+        morphLabel: "Totalizing Cult",
+        patch: {
+          unitSpecialization: 0,
+          normativeSpirit: 0.94,
+          policing: 0.86,
+          exclusivity: 0.85,
+          outgroupRepulsion: 0,
+          selectiveAttention: 0.1,
+        },
       },
     ],
   },
@@ -231,12 +257,12 @@ export const TOUR_CHAPTERS: TourChapter[] = [
   {
     id: "branch-schism",
     number: 7,
-    title: "Branch Schism & Sandbox",
+    title: "Branch Schism",
     subtitle: "Unit vs. Whole · When an Inner Unit Breaks Away Together",
     narrative:
       "What happens when an entire inner unit—a family or local cell—encounters reality together? Because all 8 members stay aligned with one another, their local Unit Alignment stays near 95% even as their Whole Alignment collapses. The Whole prunes the entire branch, and the unit flies away as its own coherent flock.",
     watchFor:
-      "Look at each Outer Family node's two arcs: the right arc (Unit) stays glowing cyan-green while the left arc (Whole) drops dark, and the entire right branch detaches together. Switch to Sandbox to experiment freely!",
+      "Look at each Outer Family node's two arcs: the right arc (Unit) stays glowing cyan-green while the left arc (Whole) drops dark, and the entire right branch detaches together.",
     params: {
       ...DEFAULT_BASE,
       normativeSpirit: 0.90,
@@ -261,16 +287,73 @@ export const TOUR_CHAPTERS: TourChapter[] = [
         reset: true,
       },
       {
-        label: "Flatten Everything into Murmuration",
+        label: "Dissolve Back to Open Flock →",
+        morph: true,
+        morphLabel: "Murmuration",
         patch: {
           normativeSpirit: 0,
           policing: 0,
           exclusivity: 0,
+          outgroupRepulsion: 0,
+          selectiveAttention: 0,
           awakenedUnitId: -1,
           beaconActive: true,
           beaconMode: "predator",
           beaconX: 0.2,
           beaconY: 0,
+        },
+      },
+    ],
+  },
+  {
+    id: "political-tribes",
+    number: 8,
+    title: "Political Tribes",
+    subtitle: "Bipolar Echo Chambers · Between Millipus and Cult",
+    narrative:
+      "Tribal politics is a softer, two-pole cousin of a cult. Instead of one Spirit behind an excommunication cliff, two rival camps repel each other while bottom-up selective attention filters out the other side. Moderates sit on a precarious double-well ridge—and turning just a few dials morphs this smoothly into a Millipus, a Cult, or a Schism.",
+    watchFor:
+      "Open Layer 3 (Landscape) on the highlighted Bridge moderate to see the live double-well bowl between Red and Blue valleys. Then trigger a smooth morph below—or open Free Sandbox to steer the Phase Compass yourself.",
+    params: {
+      ...DEFAULT_BASE,
+      normativeSpirit: 0.06,
+      socialAlignment: 0.86,
+      policing: 0.36,
+      exclusivity: 0.18,
+      selfAutonomy: 0.12,
+      unitSpecialization: 0.18,
+      outgroupRepulsion: 0.92,
+      selectiveAttention: 0.86,
+      beaconActive: false,
+    },
+    focusNodeId: 11,
+    tryActions: [
+      {
+        label: "Bridge Back into Millipus →",
+        morph: true,
+        morphLabel: "Millipus",
+        patch: {
+          outgroupRepulsion: 0,
+          selectiveAttention: 0,
+          policing: 0,
+          exclusivity: 0,
+          unitSpecialization: 0.96,
+          normativeSpirit: 0.12,
+        },
+      },
+      {
+        label: "Capture Both Tribes into a Cult →",
+        morph: true,
+        stagedCapture: true,
+        morphLabel: "Totalizing Cult",
+        patch: {
+          normativeSpirit: 0.94,
+          outgroupRepulsion: 0,
+          selectiveAttention: 0.10,
+          policing: 0.86,
+          exclusivity: 0.85,
+          unitSpecialization: 0,
+          selfAutonomy: 0.04,
         },
       },
     ],

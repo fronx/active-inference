@@ -9,9 +9,36 @@ import type {
 } from "./engine/types";
 import { RealmCanvas, type SelectedEntity } from "./components/RealmCanvas";
 import { TourSidebar } from "./components/TourSidebar";
+import type { MorphPreset } from "./components/PhaseCompass";
 import { NodeInspector } from "./components/NodeInspector";
 import { TimelineDock } from "./components/TimelineDock";
 import { VisualKey } from "./components/VisualKey";
+
+interface ActiveMorph {
+  label: string;
+  start: RealmParams;
+  target: RealmParams;
+  elapsed: number;
+  duration: number;
+  stagedCapture: boolean;
+}
+
+const SMOOTH_KEYS: Array<keyof RealmParams> = [
+  "normativeSpirit",
+  "socialAlignment",
+  "policing",
+  "exclusivity",
+  "selfAutonomy",
+  "unitSpecialization",
+  "realityAccess",
+  "outgroupRepulsion",
+  "selectiveAttention",
+];
+
+function smoothstep(x: number): number {
+  const t = Math.max(0, Math.min(1, x));
+  return t * t * (3 - 2 * t);
+}
 
 const XRAY_LAYERS: Array<{ id: TransparencyLayer; label: string; tip: string }> = [
   { id: 0, label: "0 Surface", tip: "Clean emergent dynamics" },
@@ -31,6 +58,7 @@ export default function App() {
   const [layer, setLayer] = useState<TransparencyLayer>(0);
   const [highlightTerm, setHighlightTerm] = useState<HighlightTerm>(null);
   const [keyOpen, setKeyOpen] = useState(false);
+  const [activeMorphLabel, setActiveMorphLabel] = useState<string | null>(null);
 
   const engineRef = useRef<SpiritRealmEngine | null>(null);
   if (!engineRef.current) {
@@ -41,6 +69,8 @@ export default function App() {
   const playingRef = useRef(playing);
   const speedRef = useRef(speed);
   const scrubRef = useRef(scrubIndex);
+  const paramsRef = useRef(params);
+  const morphRef = useRef<ActiveMorph | null>(null);
 
   useEffect(() => {
     playingRef.current = playing;
@@ -51,6 +81,9 @@ export default function App() {
   useEffect(() => {
     scrubRef.current = scrubIndex;
   }, [scrubIndex]);
+  useEffect(() => {
+    paramsRef.current = params;
+  }, [params]);
 
   // Real-time 60fps Active Inference physics loop
   useEffect(() => {
@@ -63,7 +96,35 @@ export default function App() {
       const eng = engineRef.current;
 
       if (eng && playingRef.current && scrubRef.current === null) {
-        eng.step(elapsed * speedRef.current);
+        const dtSim = elapsed * speedRef.current;
+        const m = morphRef.current;
+        if (m) {
+          m.elapsed += dtSim;
+          const u = Math.min(1, m.elapsed / m.duration);
+          const sBase = smoothstep(u);
+          const sLead = m.stagedCapture ? smoothstep(Math.min(1, u * 1.65)) : sBase;
+          const sLag = m.stagedCapture ? smoothstep(Math.max(0, (u - 0.35) / 0.65)) : sBase;
+          const nextP: RealmParams = { ...m.target };
+          for (const key of SMOOTH_KEYS) {
+            const aVal = m.start[key] as number;
+            const bVal = m.target[key] as number;
+            const w =
+              key === "normativeSpirit" || key === "outgroupRepulsion" || key === "selectiveAttention"
+                ? sLead
+                : key === "policing" || key === "exclusivity"
+                  ? sLag
+                  : sBase;
+            (nextP as unknown as Record<string, number>)[key] = aVal + (bVal - aVal) * w;
+          }
+          eng.setParams(nextP);
+          paramsRef.current = nextP;
+          setParams(nextP);
+          if (u >= 1) {
+            morphRef.current = null;
+            setActiveMorphLabel(null);
+          }
+        }
+        eng.step(dtSim);
         setSnapshot(eng.snapshot());
       }
       rafId = window.requestAnimationFrame(frame);
@@ -104,10 +165,49 @@ export default function App() {
     [params.focalNodeId],
   );
 
+  const startContinuousMorph = useCallback(
+    (label: string, patch: Partial<RealmParams>, stagedCapture = false) => {
+      const start = { ...paramsRef.current };
+      const target: RealmParams = { ...start, ...patch };
+      // Apply discrete/beacon switches cleanly at start while continuous dials glide
+      const immediatePatch: Partial<RealmParams> = {};
+      if (patch.beaconActive !== undefined) immediatePatch.beaconActive = patch.beaconActive;
+      if (patch.beaconMode !== undefined) immediatePatch.beaconMode = patch.beaconMode;
+      if (patch.beaconX !== undefined) immediatePatch.beaconX = patch.beaconX;
+      if (patch.beaconY !== undefined) immediatePatch.beaconY = patch.beaconY;
+      if (patch.focalNodeId !== undefined) immediatePatch.focalNodeId = patch.focalNodeId;
+      if (patch.focalEvidence !== undefined) immediatePatch.focalEvidence = patch.focalEvidence;
+      if (patch.awakenedUnitId !== undefined) immediatePatch.awakenedUnitId = patch.awakenedUnitId;
+      engineRef.current?.setParams(immediatePatch);
+
+      morphRef.current = {
+        label,
+        start: { ...start, ...immediatePatch },
+        target,
+        elapsed: 0,
+        duration: stagedCapture ? 4.2 : 2.8,
+        stagedCapture,
+      };
+      setActiveMorphLabel(label);
+      setScrubIndex(null);
+      setPlaying(true);
+    },
+    [],
+  );
+
+  const handleMorphPreset = useCallback(
+    (preset: MorphPreset) => {
+      startContinuousMorph(preset.label, preset.target, Boolean(preset.stagedCapture));
+    },
+    [startContinuousMorph],
+  );
+
   const loadChapter = useCallback((idx: number) => {
     const clamped = Math.max(0, Math.min(TOUR_CHAPTERS.length - 1, idx));
     const ch = TOUR_CHAPTERS[clamped];
     const nextParams = { ...ch.params };
+    morphRef.current = null;
+    setActiveMorphLabel(null);
     setChapterIdx(clamped);
     setParams(nextParams);
     setScrubIndex(null);
@@ -123,6 +223,8 @@ export default function App() {
   }, [layer]);
 
   const handlePatchParams = useCallback((patch: Partial<RealmParams>, reset = false) => {
+    morphRef.current = null;
+    setActiveMorphLabel(null);
     setParams((prev) => {
       const next = { ...prev, ...patch };
       const eng = engineRef.current;
@@ -142,9 +244,17 @@ export default function App() {
 
   const handleChapterAction = useCallback(
     (action: ChapterAction) => {
-      handlePatchParams(action.patch, Boolean(action.reset));
+      if (action.morph) {
+        startContinuousMorph(
+          action.morphLabel ?? action.label.replace(/\s*→\s*$/, ""),
+          action.patch,
+          Boolean(action.stagedCapture),
+        );
+      } else {
+        handlePatchParams(action.patch, Boolean(action.reset));
+      }
     },
-    [handlePatchParams],
+    [handlePatchParams, startContinuousMorph],
   );
 
   const handleMoveBeacon = useCallback((x: number, y: number) => {
@@ -256,6 +366,10 @@ export default function App() {
             <span>Consensus</span>
             <strong className="coral">{Math.round(w.consensusLevel * 100)}%</strong>
           </div>
+          <div className="sr-hud-pill" title="Bipolar tribal polarization across rival camps">
+            <span>Polariz.</span>
+            <strong className="violet">{Math.round(w.polarization * 100)}%</strong>
+          </div>
           <div className="sr-hud-pill" title="Degree of collapse into a rigid top-down tree">
             <span>Hierarchy</span>
             <strong className="amber">{Math.round(w.hierarchyIndex * 100)}%</strong>
@@ -280,9 +394,13 @@ export default function App() {
         mode={mode}
         chapterIdx={chapterIdx}
         params={params}
+        snapshot={displayedSnapshot}
+        history={eng.history}
+        activeMorphLabel={activeMorphLabel}
         onSelectChapter={loadChapter}
         onChapterAction={handleChapterAction}
         onChangeParams={(p) => handlePatchParams(p, false)}
+        onMorphTo={handleMorphPreset}
         onEnterSandbox={() => setMode("sandbox")}
       />
 

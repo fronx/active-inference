@@ -206,8 +206,54 @@ export function RealmCanvas({
     }
 
     const spiritVis = Math.max(0, Math.min(1, params.normativeSpirit));
-    const unitVis = Math.max(spiritVis, params.unitSpecialization * 0.9);
+    const tribeVis = Math.max(0, Math.min(1, snapshot.whole.polarization * (1 - spiritVis * 1.1)));
+    const unitVis = Math.max(spiritVis, params.unitSpecialization * 0.9, tribeVis * 0.65);
     const { whole, units, agents, beacon } = snapshot;
+
+    // 1B. Soft Bipolar Tribal Echo-Chamber Camps (purely emergent from polarization & fades out into Cult!)
+    if (tribeVis > 0.14) {
+      const tribeLit = highlightTerm === "tribe";
+      const [rx, ry] = toScreen(units[0].x, units[0].y, vp);
+      const [bx, by] = toScreen(units[2].x, units[2].y, vp);
+      const campR = 0.29 * vp.scale;
+
+      const drawCamp = (cx: number, cy: number, rgb: string, title: string) => {
+        ctx.save();
+        const g = ctx.createRadialGradient(cx, cy, 8, cx, cy, campR);
+        g.addColorStop(0, `rgba(${rgb}, ${(tribeLit ? 0.24 : 0.14) * tribeVis})`);
+        g.addColorStop(1, `rgba(${rgb}, 0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, campR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.setLineDash(tribeLit ? [] : [5, 5]);
+        ctx.strokeStyle = `rgba(${rgb}, ${(tribeLit ? 0.85 : 0.42) * tribeVis})`;
+        ctx.lineWidth = tribeLit ? 2.2 : 1.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, campR * 0.88, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = `rgba(${rgb}, ${Math.min(0.95, 0.72 * tribeVis + (tribeLit ? 0.25 : 0))})`;
+        ctx.textAlign = "center";
+        ctx.fillText(title, cx, cy + campR * 0.88 + 15);
+        ctx.restore();
+      };
+
+      drawCamp(rx, ry, "244, 63, 94", "RED TRIBE · ECHO CAMP");
+      drawCamp(bx, by, "34, 211, 238", "BLUE TRIBE · ECHO CAMP");
+
+      // Center double-well ridge zone indicator for Bridge Cell moderates
+      const [mx, my] = toScreen(0, 0.12, vp);
+      ctx.save();
+      ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.fillStyle = `rgba(192, 132, 252, ${0.65 * tribeVis})`;
+      ctx.textAlign = "center";
+      ctx.fillText("DOUBLE-WELL RIDGE · BRIDGERS", mx, my + 0.26 * vp.scale);
+      ctx.restore();
+    }
 
     // 2. Collective Membrane Boundary (proportional to normativeSpirit & policing)
     if (spiritVis > 0.18 && (params.policing > 0.08 || params.exclusivity > 0.08)) {
@@ -587,7 +633,16 @@ export function RealmCanvas({
         }
 
         // Unit label & compact alignment pill cleanly above node (zero overlap with circle!)
-        const displayName = params.unitSpecialization > 0.45 ? unit.roleLabel : unit.name;
+        const displayName =
+          tribeVis > 0.35
+            ? unit.id === 0
+              ? "Red Tribe"
+              : unit.id === 2
+                ? "Blue Tribe"
+                : "Bridge / Moderates"
+            : params.unitSpecialization > 0.45
+              ? unit.roleLabel
+              : unit.name;
         const metricText =
           unit.standing < 0.25
             ? `SCHISM · U ${Math.round(unit.cohesion * 100)}%`
@@ -812,6 +867,11 @@ export function RealmCanvas({
             drawForceArrow(ctx, ax + 12, ay, rightPull, 0, epScale, epMax, "#fb7185", lw, isSel ? 0.95 : 0.65);
           }
         }
+        // Tribal bipolar / out-group repulsion force arrow (amber-violet)
+        const tribeNet = d.fTribe + d.fRep;
+        if (isSel && Math.abs(tribeNet) > 0.18) {
+          drawForceArrow(ctx, ax, ay - 14, -tribeNet, 0, 12, 54, "#f59e0b", 2.4, 0.96);
+        }
       }
     }
 
@@ -895,6 +955,24 @@ export function RealmCanvas({
         ctx.arc(ax, ay, 21, 0, Math.PI * 2);
         ctx.stroke();
         drawCanvasBadge(ctx, ax - 32, ay - 36, "Π_mem·w²·p² · (s − s̄)", "#c4b5fd", "#e9d5ff");
+      } else if (highlightTerm === "tribe") {
+        const [rx, ry] = toScreen(units[0].x, units[0].y, vp);
+        const [bx, by] = toScreen(units[2].x, units[2].y, vp);
+        ctx.strokeStyle = "#f59e0b";
+        ctx.lineWidth = 2.4;
+        ctx.shadowColor = "#f59e0b";
+        ctx.shadowBlur = 12;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(ax, ay, 20, 0, Math.PI * 2);
+        ctx.stroke();
+        drawCanvasBadge(ctx, ax, ay - 30, "F_tribes(b) + V_rep(b)", "#f59e0b", "#fde68a");
       } else if (highlightTerm === "policing") {
         const peers = agents.filter((p) => p.unitId === selAgent.unitId && p.id !== selAgent.id && p.policing > 0.06);
         for (const p of peers) {

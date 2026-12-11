@@ -73,6 +73,7 @@ function TugRow({
 function ForcesView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">) {
   const d = agent.decomp;
   const spiritForce = d.fWhole + d.fSpirit;
+  const tribeForce = d.fTribe + d.fRep;
   const maxB = Math.max(
     1.6,
     Math.abs(d.fExt),
@@ -80,6 +81,7 @@ function ForcesView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
     Math.abs(d.fSpec),
     Math.abs(d.fUnit),
     Math.abs(spiritForce),
+    Math.abs(tribeForce),
   );
   const maxS = Math.max(1.6, Math.abs(d.fAuth), Math.abs(d.fMem));
 
@@ -151,6 +153,17 @@ function ForcesView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
           activeTerm={highlightTerm}
           onHoverTerm={onHoverTerm}
         />
+        {(d.piTribe > 0.05 || d.piRep > 0.05) && (
+          <TugRow
+            label={`Tribal / Repel (Π ${d.piTribe.toFixed(1)})`}
+            value={tribeForce}
+            maxAbs={maxB}
+            color="#f59e0b"
+            term="tribe"
+            activeTerm={highlightTerm}
+            onHoverTerm={onHoverTerm}
+          />
+        )}
       </section>
 
       <section className="sr-xray-card">
@@ -277,15 +290,19 @@ function ErrorsView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer">)
         onMouseLeave={() => onHoverTerm(null)}
       >
         <div className="sr-xray-card-head">
-          <span>Markov Blanket Gate (w²)</span>
-          <strong className="sr-mono" style={{ color: wSq < 0.08 ? "#22d3ee" : "#c084fc" }}>
-            {Math.round(wSq * 100)}% open
+          <span>{d.echoGateMean < 0.92 ? "Blanket (w²) & Echo Gate" : "Markov Blanket Gate (w²)"}</span>
+          <strong className="sr-mono" style={{ color: wSq < 0.08 || d.echoGateMean < 0.5 ? "#22d3ee" : "#c084fc" }}>
+            {d.echoGateMean < 0.92
+              ? `w² ${Math.round(wSq * 100)}% · echo ${Math.round(d.echoGateMean * 100)}%`
+              : `${Math.round(wSq * 100)}% open`}
           </strong>
         </div>
         <p className="sr-gate-note">
-          {wSq < 0.08
-            ? `w = ${agent.standing.toFixed(2)} → w² = ${wSq.toFixed(2)}. Social & membrane error pipes are pinched shut — external belief no longer triggers peer strain.`
-            : `w = ${agent.standing.toFixed(2)} → w² = ${wSq.toFixed(2)}. Every unit & membrane channel scales by w²; dissent stays loud until either belief conforms or w collapses.`}
+          {d.echoGateMean < 0.65
+            ? `Selective attention leaves only ${Math.round(d.echoGateMean * 100)}% precision open to out-tribe peers — echo chambers form bottom-up without formal shunning.`
+            : wSq < 0.08
+              ? `w = ${agent.standing.toFixed(2)} → w² = ${wSq.toFixed(2)}. Social & membrane error pipes are pinched shut — external belief no longer triggers peer strain.`
+              : `w = ${agent.standing.toFixed(2)} → w² = ${wSq.toFixed(2)}. Every unit & membrane channel scales by w²; dissent stays loud until either belief conforms or w collapses.`}
         </p>
       </section>
 
@@ -332,6 +349,14 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
   const bMax = 1.1;
   const samples = 44;
 
+  const TRIBE_GAMMA = 2.0;
+  const SIGMA_REP = 0.65;
+  const poleGapSq = (d.tribePoleB - d.tribePoleA) ** 2;
+  const tribeBaseline =
+    d.piTribe > 0
+      ? -(1 / TRIBE_GAMMA) * Math.log(1 + Math.exp(-0.5 * TRIBE_GAMMA * d.piTribe * poleGapSq))
+      : 0;
+
   const evalExt = (b: number) => 0.5 * d.piExt * (b - d.targetExt) ** 2;
   const evalSelf = (b: number) => 0.5 * d.piSelf * (b - d.targetSelf) ** 2;
   const evalSpec = (b: number) => 0.5 * d.piSpec * (b - d.targetSpec) ** 2;
@@ -339,8 +364,24 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
   const evalSpirit = (b: number) =>
     0.5 * d.piWholeEff * (b - d.targetWhole) ** 2 +
     0.5 * d.piSpiritEff * (b - d.targetSpirit) ** 2;
+  const evalTribeAndRep = (b: number) => {
+    let val = 0;
+    if (d.piTribe > 0.02) {
+      const eA = 0.5 * d.piTribe * (b - d.tribePoleA) ** 2;
+      const eB = 0.5 * d.piTribe * (b - d.tribePoleB) ** 2;
+      const m = eA < eB ? eA : eB;
+      const diff = Math.abs(eA - eB);
+      val += Math.max(0, m - (1 / TRIBE_GAMMA) * Math.log(1 + Math.exp(-TRIBE_GAMMA * diff)) - tribeBaseline);
+    }
+    if (d.piRep > 0.02) {
+      const dr = b - d.repTarget;
+      val += 0.5 * d.piRep * Math.exp(-(dr * dr) / (2 * SIGMA_REP * SIGMA_REP));
+    }
+    return val;
+  };
   const evalTotalB = (b: number) =>
-    evalExt(b) + evalSelf(b) + evalSpec(b) + evalUnit(b) + evalSpirit(b) + 0.02 * b * b;
+    evalExt(b) + evalSelf(b) + evalSpec(b) + evalUnit(b) + evalSpirit(b) + evalTribeAndRep(b) + 0.02 * b * b;
+  const isDoubleWell = d.piTribe > 0.4 && Math.abs(d.tribePoleB - d.tribePoleA) > 0.45;
 
   const liveFb = evalTotalB(agent.belief);
   const fEdgeL = evalTotalB(-1.0);
@@ -442,12 +483,19 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
       formula: `−${d.piMemEff.toFixed(1)}·(s−s̄) = ${fmtSigned(d.fMem)}`,
       color: "#c084fc",
     },
-    {
-      term: "policing",
-      label: "Ostracism",
-      formula: `−${d.ostracCoeff.toFixed(2)}·w = ${fmtSigned(-d.ostracCoeff * agent.standing)}`,
-      color: "#fbbf24",
-    },
+    d.piTribe > 0.05 || d.piRep > 0.05
+      ? {
+          term: "tribe",
+          label: "Tribal 2-Well",
+          formula: `F_tr+V_rep = ${fmtSigned(d.fTribe + d.fRep)}`,
+          color: "#f59e0b",
+        }
+      : {
+          term: "policing",
+          label: "Ostracism",
+          formula: `−${d.ostracCoeff.toFixed(2)}·w = ${fmtSigned(-d.ostracCoeff * agent.standing)}`,
+          color: "#fbbf24",
+        },
   ];
 
   return (
@@ -455,9 +503,9 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
       {/* SVG 1: Belief Free-Energy Bowl F(b) */}
       <section className="sr-xray-card sr-plot-card">
         <div className="sr-xray-card-head">
-          <span>Belief Energy Bowl F(b)</span>
-          <strong className="sr-mono" style={{ color: d.beliefFloorF > 0.35 ? "#fbbf24" : "#94a3b8" }}>
-            F_min {d.beliefFloorF.toFixed(2)}
+          <span>{isDoubleWell ? "Belief Double-Well F(b)" : "Belief Energy Bowl F(b)"}</span>
+          <strong className="sr-mono" style={{ color: isDoubleWell ? "#f59e0b" : d.beliefFloorF > 0.35 ? "#fbbf24" : "#94a3b8" }}>
+            {isDoubleWell ? `2-WELL · F_min ${d.beliefFloorF.toFixed(1)}` : `F_min ${d.beliefFloorF.toFixed(2)}`}
           </strong>
         </div>
         <svg viewBox={`0 0 ${W} ${H1}`} className="sr-svg-plot" role="img" aria-label="Belief Free Energy Bowl">
@@ -510,6 +558,16 @@ function LandscapeView({ agent, highlightTerm, onHoverTerm }: Omit<Props, "layer
                 strokeOpacity={highlightTerm === "spirit" ? 1 : 0.48}
                 strokeWidth={highlightTerm === "spirit" ? 2.4 : 1.1}
                 strokeDasharray={highlightTerm === "spirit" ? undefined : "3 3"}
+              />
+            )}
+            {(d.piTribe > 0.05 || d.piRep > 0.05) && (
+              <path
+                d={buildCurve(evalTribeAndRep, bMin, bMax, bxToX, fyToY1)}
+                fill="none"
+                stroke="#f59e0b"
+                strokeOpacity={highlightTerm === "tribe" ? 1 : 0.72}
+                strokeWidth={highlightTerm === "tribe" ? 2.6 : 1.35}
+                strokeDasharray={highlightTerm === "tribe" ? undefined : "4 2"}
               />
             )}
 

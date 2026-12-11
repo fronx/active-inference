@@ -1,4 +1,85 @@
 export type BeaconMode = "predator" | "reality";
+export type TransparencyLayer = 0 | 1 | 2 | 3;
+export type HighlightTerm =
+  | "reality"
+  | "self"
+  | "unit"
+  | "spirit"
+  | "auth"
+  | "membrane"
+  | "policing"
+  | null;
+
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+/** Exact analytical decomposition of every Active Inference term acting on an agent. */
+export interface AgentDecomposition {
+  // Spatial kinetic force components (dv/dt = -grad_v F_kin)
+  kinAlign: Vec2;
+  kinCoh: Vec2;
+  kinSep: Vec2;
+  kinMorph: Vec2;
+  kinBeacon: Vec2;
+  kinNet: Vec2;
+
+  // Epistemic belief precision-weighted forces (-dF/db, signed toward -1 reality vs +1 spirit)
+  piExt: number;
+  targetExt: number;
+  fExt: number;
+
+  piSelf: number;
+  targetSelf: number;
+  fSelf: number;
+
+  piSpec: number;
+  targetSpec: number;
+  fSpec: number;
+
+  piUnitEff: number;
+  targetUnit: number;
+  fUnit: number;
+
+  piWholeEff: number;
+  targetWhole: number;
+  fWhole: number;
+
+  piSpiritEff: number;
+  targetSpirit: number;
+  fSpirit: number;
+
+  dbDt: number;
+
+  // Public expression / mask forces (-dF/ds)
+  piAuth: number;
+  fAuth: number;
+  piMemEff: number;
+  targetConform: number;
+  fMem: number;
+  dsDt: number;
+
+  // Bimodal membrane velocity decomposition: dw/dt = reincCoeff*(1-w) - ostracCoeff*w
+  reincCoeff: number;
+  ostracCoeff: number;
+  dwDt: number;
+  devInd: number;
+  perceivedDissent: number;
+
+  // Precision-weighted prediction error magnitudes (for Layer 2 Error Flow)
+  errExt: number;
+  errUnit: number;
+  errWhole: number;
+  errMask: number;
+  errHeading: number;
+  xiExt: number;
+  xiUnit: number;
+  xiWhole: number;
+  xiMask: number;
+  /** Minimum achievable belief free energy F_min >= 0 (irreducible strain floor) */
+  beliefFloorF: number;
+}
 
 export interface RealmParams {
   /** 0 = flat open murmuration; 1 = strong top-down / internalized morphogenetic tree */
@@ -71,6 +152,8 @@ export interface AgentState {
   treeSlotY: number;
   /** Topological k-nearest neighbors (for pure-math flocking filaments) */
   neighbors: number[];
+  /** Full live mathematical decomposition for X-Ray Transparency layers 1-3 */
+  decomp: AgentDecomposition;
 }
 
 export interface UnitState {

@@ -1,5 +1,10 @@
 import { useEffect, useRef } from "react";
-import type { RealmParams, RealmSnapshot } from "../engine/types";
+import type {
+  HighlightTerm,
+  RealmParams,
+  RealmSnapshot,
+  TransparencyLayer,
+} from "../engine/types";
 
 export type SelectedEntity =
   | { kind: "whole" }
@@ -12,6 +17,8 @@ interface Props {
   params: RealmParams;
   selected: SelectedEntity;
   hasRightPanel: boolean;
+  layer: TransparencyLayer;
+  highlightTerm: HighlightTerm;
   onSelect: (entity: SelectedEntity) => void;
   onMoveBeacon: (x: number, y: number) => void;
 }
@@ -46,11 +53,16 @@ interface Viewport {
   scale: number;
 }
 
-function getViewport(w: number, h: number, hasRightPanel: boolean): Viewport {
+function getViewport(
+  w: number,
+  h: number,
+  hasRightPanel: boolean,
+  layer: TransparencyLayer,
+): Viewport {
   // World box: x in [-1, 1], y in [-0.62, 0.62]
   const padLeft = w > 960 ? 336 : 24;
-  const padRight = hasRightPanel && w > 1060 ? 296 : 28;
-  const padTop = 80;
+  const padRight = hasRightPanel && w > 1060 ? (layer >= 1 ? 364 : 296) : 28;
+  const padTop = layer >= 1 ? 104 : 80;
   const padBottom = 88;
   const usableW = Math.max(300, w - padLeft - padRight);
   const usableH = Math.max(260, h - padTop - padBottom);
@@ -58,6 +70,80 @@ function getViewport(w: number, h: number, hasRightPanel: boolean): Viewport {
   const cx = padLeft + usableW / 2;
   const cy = padTop + usableH / 2;
   return { w, h, cx, cy, scale };
+}
+
+function drawForceArrow(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  fx: number,
+  fy: number,
+  pxPerUnit: number,
+  maxLen: number,
+  color: string,
+  lineWidth: number,
+  alpha: number,
+): boolean {
+  const mag = Math.hypot(fx, fy);
+  if (mag < 0.015) return false;
+  // Soft saturating length preserves direction & relative ordering without shooting off-screen
+  const rawLen = mag * pxPerUnit;
+  const len = Math.min(maxLen, rawLen / (1 + rawLen / (maxLen * 1.45)));
+  if (len < 4.5) return false;
+
+  const ux = fx / mag;
+  const uy = fy / mag;
+  const ex = x + ux * len;
+  const ey = y + uy * len;
+  const headLen = Math.min(8, Math.max(4.5, len * 0.28));
+  const headW = headLen * 0.56;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.lineCap = "round";
+
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(ex - ux * headLen * 0.65, ey - uy * headLen * 0.65);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(ex, ey);
+  ctx.lineTo(ex - ux * headLen - uy * headW, ey - uy * headLen + ux * headW);
+  ctx.lineTo(ex - ux * headLen + uy * headW, ey - uy * headLen - ux * headW);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  return true;
+}
+
+function drawCanvasBadge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  text: string,
+  borderColor: string,
+  textColor: string,
+): void {
+  ctx.save();
+  ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
+  const tw = ctx.measureText(text).width + 10;
+  const th = 16;
+  ctx.fillStyle = "rgba(6, 10, 20, 0.88)";
+  ctx.beginPath();
+  ctx.roundRect(x - tw / 2, y - th / 2, tw, th, 8);
+  ctx.fill();
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = textColor;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y + 0.5);
+  ctx.restore();
 }
 
 function toScreen(wx: number, wy: number, vp: Viewport): [number, number] {
@@ -73,6 +159,8 @@ export function RealmCanvas({
   params,
   selected,
   hasRightPanel,
+  layer,
+  highlightTerm,
   onSelect,
   onMoveBeacon,
 }: Props) {
@@ -97,7 +185,7 @@ export function RealmCanvas({
     }
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const vp = getViewport(cw, ch, hasRightPanel);
+    const vp = getViewport(cw, ch, hasRightPanel, layer);
     vpRef.current = vp;
 
     // 1. Deep Luminous Obsidian Studio backdrop
@@ -123,6 +211,7 @@ export function RealmCanvas({
 
     // 2. Collective Membrane Boundary (proportional to normativeSpirit & policing)
     if (spiritVis > 0.18 && (params.policing > 0.08 || params.exclusivity > 0.08)) {
+      const memLit = highlightTerm === "membrane";
       const memAlpha = spiritVis * (0.16 + 0.50 * Math.max(params.policing, params.exclusivity));
       const [mcx, mcy] = toScreen(0, -0.02, vp);
       const rx = 0.80 * vp.scale;
@@ -132,19 +221,22 @@ export function RealmCanvas({
       ctx.beginPath();
       ctx.ellipse(mcx, mcy, rx, ry, 0, 0, Math.PI * 2);
       const polGlow = Math.min(1, whole.meanPolicing * 1.4);
-      ctx.fillStyle = `rgba(244, 63, 94, ${(0.03 + 0.04 * polGlow) * spiritVis})`;
+      ctx.fillStyle = memLit
+        ? "rgba(167, 139, 250, 0.09)"
+        : `rgba(244, 63, 94, ${(0.03 + 0.04 * polGlow) * spiritVis})`;
       ctx.fill();
-      ctx.setLineDash([7, 6]);
-      ctx.lineWidth = 1.4 + polGlow * 2.0;
-      ctx.strokeStyle =
-        polGlow > 0.15
+      ctx.setLineDash(memLit ? [] : [7, 6]);
+      ctx.lineWidth = memLit ? 3.2 : 1.4 + polGlow * 2.0;
+      ctx.strokeStyle = memLit
+        ? "rgba(196, 181, 253, 0.95)"
+        : polGlow > 0.15
           ? `rgba(245, 158, 11, ${Math.min(0.85, memAlpha + polGlow * 0.4)})`
           : `rgba(148, 163, 184, ${memAlpha * 0.65})`;
       ctx.stroke();
 
       ctx.setLineDash([]);
       ctx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
-      ctx.fillStyle = `rgba(148, 163, 184, ${memAlpha * 0.9})`;
+      ctx.fillStyle = memLit ? "#ddd6fe" : `rgba(148, 163, 184, ${memAlpha * 0.9})`;
       ctx.textAlign = "center";
       ctx.fillText("COLLECTIVE MEMBRANE", mcx, mcy + ry + 15);
       ctx.restore();
@@ -192,34 +284,72 @@ export function RealmCanvas({
     }
 
     // 4. Local Topological Neighbor Filaments (Murmuration, Millipus & Free-Flying Schismed Units!)
+    const isErrorLayer = layer === 2;
     const flockLineBase = Math.max(0.06, 1 - spiritVis * 0.9);
+    const errorCallouts: Array<{ x: number; y: number; xi: number; label: string; color: string }> = [];
+
     for (const a of agents) {
       const isFree = a.standing < 0.25 || units[a.unitId].standing < 0.25;
       const lineAlpha = isFree ? 0.24 : 0.16 * flockLineBase;
-      if (lineAlpha < 0.03) continue;
+      if (!isErrorLayer && lineAlpha < 0.03) continue;
 
       const [ax, ay] = toScreen(a.x, a.y, vp);
       for (const j of a.neighbors) {
         if (j <= a.id) continue; // draw undirected once
         const b = agents[j];
         const [bx, by] = toScreen(b.x, b.y, vp);
-        ctx.strokeStyle = beliefColor(0.5 * (a.belief + b.belief), lineAlpha);
-        ctx.lineWidth = 1.0;
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
+
+        if (isErrorLayer) {
+          // Layer 2: Predictive Silence on calm edges, luminous Precision x Surprise on mismatched neighbors!
+          const headingErr = Math.hypot(a.vx - b.vx, a.vy - b.vy);
+          const beliefErr = Math.abs(a.belief - b.belief);
+          const xiEdge = (headingErr * 2.4 + beliefErr * 1.1) * (0.35 + params.socialAlignment);
+          const intensity = Math.min(1, xiEdge / 1.45);
+          if (intensity < 0.08 && lineAlpha < 0.04) continue;
+          ctx.save();
+          ctx.strokeStyle =
+            intensity > 0.35
+              ? `rgba(56, 189, 248, ${0.14 + 0.80 * intensity})`
+              : `rgba(148, 163, 184, ${0.05 + 0.16 * intensity})`;
+          ctx.lineWidth = 0.7 + 2.6 * intensity;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+          ctx.restore();
+          if (intensity > 0.58) {
+            errorCallouts.push({
+              x: (ax + bx) * 0.5,
+              y: (ay + by) * 0.5,
+              xi: xiEdge,
+              label: `ξ ${xiEdge.toFixed(1)}`,
+              color: "#38bdf8",
+            });
+          }
+        } else {
+          ctx.strokeStyle = beliefColor(0.5 * (a.belief + b.belief), lineAlpha);
+          ctx.lineWidth = 1.0;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+        }
       }
     }
 
     // 5. Hierarchical Tree Branches (Whole -> Inner Units -> Individuals) — driven strictly by w_i and W_u!
     const [wx, wy] = toScreen(whole.x, whole.y, vp);
+    const selAgent = selected?.kind === "agent" ? snapshot.agents[selected.id] : null;
 
     if (spiritVis > 0.08) {
       for (const unit of units) {
         const [ux, uy] = toScreen(unit.x, unit.y, vp);
         const Wu = unit.standing;
         const severed = Wu < 0.28;
+        const unitErr = Math.abs(unit.consensus - whole.consensus);
+        const unitXi = unitErr * Wu * Wu * (2.5 * spiritVis);
+        const isSpiritHighlight =
+          highlightTerm === "spirit" && selAgent !== null && selAgent.unitId === unit.id;
 
         // Whole -> Unit trunk branch
         ctx.save();
@@ -227,16 +357,43 @@ export function RealmCanvas({
         ctx.moveTo(wx, wy + 18);
         const midY = (wy + uy) * 0.5;
         ctx.bezierCurveTo(wx, midY, ux, midY, ux, uy - 16);
-        if (severed) {
+        if (isSpiritHighlight) {
+          ctx.strokeStyle = "rgba(251, 113, 133, 0.98)";
+          ctx.lineWidth = 4.6;
+          ctx.shadowColor = "#f43f5e";
+          ctx.shadowBlur = 14;
+        } else if (severed) {
           ctx.setLineDash([4, 6]);
-          ctx.strokeStyle = `rgba(148, 163, 184, ${0.14 * spiritVis})`;
+          ctx.strokeStyle = `rgba(148, 163, 184, ${(isErrorLayer ? 0.12 : 0.14) * spiritVis})`;
           ctx.lineWidth = 1.1;
+        } else if (isErrorLayer) {
+          // Layer 2: Precision = lineWidth (W_u^2), Surprise = glow brightness!
+          const intensity = Math.min(1, unitXi / 1.1);
+          ctx.strokeStyle =
+            intensity > 0.22
+              ? `rgba(251, 113, 133, ${0.22 + 0.76 * intensity})`
+              : `rgba(148, 163, 184, ${0.11 + 0.14 * Wu})`;
+          ctx.lineWidth = 1.0 + 3.6 * Wu * Wu * spiritVis;
+          if (intensity > 0.35) {
+            ctx.shadowColor = "#f43f5e";
+            ctx.shadowBlur = 10 * intensity;
+          }
         } else {
           ctx.strokeStyle = beliefColor(unit.consensus, (0.18 + 0.62 * Wu) * spiritVis);
           ctx.lineWidth = 1.2 + 3.2 * Wu * spiritVis;
         }
         ctx.stroke();
         ctx.restore();
+
+        if (isErrorLayer && !severed && unitXi > 0.32) {
+          errorCallouts.push({
+            x: (wx + ux) * 0.5,
+            y: midY,
+            xi: unitXi,
+            label: `ξ_W ${unitXi.toFixed(1)}`,
+            color: "#fb7185",
+          });
+        }
       }
     }
 
@@ -247,16 +404,48 @@ export function RealmCanvas({
         const [ax, ay] = toScreen(a.x, a.y, vp);
         const w = a.standing;
         const severed = w < 0.25;
+        const isSelA = selAgent !== null && selAgent.id === a.id;
+        const isUnitHighlight = isSelA && (highlightTerm === "unit" || highlightTerm === "membrane");
+        const isSpiritHighlight = isSelA && highlightTerm === "spirit";
+
+        const xiBranch = Math.max(a.decomp.xiUnit, a.decomp.xiMask * 0.55, a.decomp.xiWhole * 0.75);
+        const errIntensity = Math.min(1, xiBranch / 4.2);
 
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(ux, uy + 10);
         const midY = uy + (ay - uy) * 0.52;
         ctx.bezierCurveTo(ux, midY, ax, midY, ax, ay - 10);
-        if (severed) {
+        if (isUnitHighlight || isSpiritHighlight) {
+          const hColor =
+            highlightTerm === "membrane"
+              ? "#c4b5fd"
+              : highlightTerm === "spirit"
+                ? "#fb7185"
+                : "#34d399";
+          ctx.strokeStyle = hColor;
+          ctx.lineWidth = 3.6;
+          ctx.shadowColor = hColor;
+          ctx.shadowBlur = 12;
+        } else if (severed) {
           ctx.setLineDash([3, 6]);
-          ctx.strokeStyle = `rgba(148, 163, 184, ${0.14 * unitVis})`;
+          ctx.strokeStyle = `rgba(148, 163, 184, ${(isErrorLayer ? 0.11 : 0.14) * unitVis})`;
           ctx.lineWidth = 0.9;
+        } else if (isErrorLayer) {
+          // Precision pipe: width scales with w^2 precision; calm channels fade to predictive silence!
+          const precW = 0.75 + 2.8 * w * w * unitVis;
+          ctx.lineWidth = precW + errIntensity * 1.4;
+          if (errIntensity > 0.18) {
+            const pipeColor =
+              a.maskGap > 0.20
+                ? `rgba(192, 132, 252, ${0.32 + 0.66 * errIntensity})`
+                : `rgba(52, 211, 153, ${0.26 + 0.70 * errIntensity})`;
+            ctx.strokeStyle = pipeColor;
+            ctx.shadowColor = a.maskGap > 0.20 ? "#a855f7" : "#34d399";
+            ctx.shadowBlur = 10 * errIntensity;
+          } else {
+            ctx.strokeStyle = `rgba(148, 163, 184, ${0.09 + 0.10 * w})`;
+          }
         } else {
           const alpha = (0.14 + 0.48 * w) * unitVis;
           ctx.strokeStyle =
@@ -267,6 +456,49 @@ export function RealmCanvas({
         }
         ctx.stroke();
         ctx.restore();
+
+        // Layer 2: collect surprise callouts on blazing branches
+        if (isErrorLayer) {
+          if (!severed && (xiBranch > 0.85 || (isSelA && xiBranch > 0.18))) {
+            errorCallouts.push({
+              x: ux + (ax - ux) * 0.56,
+              y: uy + (ay - uy) * 0.56,
+              xi: xiBranch + (isSelA ? 10 : 0),
+              label: `ξ ${xiBranch.toFixed(1)}`,
+              color: a.maskGap > 0.2 ? "#d8b4fe" : "#6ee7b7",
+            });
+          }
+        }
+      }
+    }
+
+    // Layer 2: external Reality / Predator sensory error pipes (works in Murmuration AND Tree!)
+    if (isErrorLayer) {
+      for (const a of agents) {
+        if (a.decomp.xiExt <= 0.65) continue;
+        const [ax, ay] = toScreen(a.x, a.y, vp);
+        const isSelA = selAgent !== null && selAgent.id === a.id;
+        const [srcX, srcY] = beacon.active
+          ? toScreen(beacon.x, beacon.y, vp)
+          : [ax - 44, ay + 18];
+        const extInt = Math.min(1, a.decomp.xiExt / 9.0);
+        ctx.save();
+        ctx.strokeStyle = `rgba(34, 211, 238, ${0.28 + 0.68 * extInt})`;
+        ctx.lineWidth = 1.2 + 2.4 * extInt;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(srcX, srcY);
+        ctx.lineTo(ax, ay);
+        ctx.stroke();
+        ctx.restore();
+
+        errorCallouts.push({
+          x: (srcX + ax) * 0.5,
+          y: (srcY + ay) * 0.5,
+          xi: a.decomp.xiExt + (isSelA ? 10 : 0),
+          label: `ξ_ext ${a.decomp.xiExt.toFixed(1)}`,
+          color: "#67e8f9",
+        });
       }
     }
 
@@ -541,7 +773,201 @@ export function RealmCanvas({
         }
       }
     }
-  }, [snapshot, params, selected, hasRightPanel]);
+
+    // 10. LAYER 1 X-RAY: Spatial Kinetic Force Vectors & Epistemic Tug-of-War Arrows
+    if (layer === 1) {
+      for (const a of agents) {
+        const [ax, ay] = toScreen(a.x, a.y, vp);
+        const isSel = selected?.kind === "agent" && selected.id === a.id;
+        const d = a.decomp;
+        const scalePx = isSel ? 76 : 44;
+        const maxLen = isSel ? 68 : 34;
+        const lw = isSel ? 2.2 : 1.35;
+        const alpha = isSel ? 0.96 : 0.60;
+
+        // Spatial active-inference forces (dv/dt = -grad_v F_kin)
+        drawForceArrow(ctx, ax, ay, d.kinAlign.x, d.kinAlign.y, scalePx, maxLen, "#34d399", lw, alpha);
+        drawForceArrow(ctx, ax, ay, d.kinCoh.x, d.kinCoh.y, scalePx * 1.1, maxLen, "#818cf8", lw, alpha);
+        drawForceArrow(ctx, ax, ay, d.kinSep.x, d.kinSep.y, scalePx * 1.1, maxLen, "#fbbf24", lw, alpha);
+        drawForceArrow(ctx, ax, ay, d.kinMorph.x, d.kinMorph.y, scalePx * 0.85, maxLen, "#fb7185", lw, alpha);
+        drawForceArrow(ctx, ax, ay, d.kinBeacon.x, d.kinBeacon.y, scalePx * 0.7, maxLen + 10, "#22d3ee", lw + 0.3, Math.min(1, alpha + 0.15));
+
+        // On settled tree nodes (or selected agent), also expose horizontal epistemic pull (-dF/db: Reality left vs Spirit right)
+        const kinMag = Math.hypot(d.kinAlign.x, d.kinAlign.y) + Math.hypot(d.kinBeacon.x, d.kinBeacon.y);
+        if ((isSel || a.maskGap > 0.2 || a.sensorySignal > 0.2) && (spiritVis > 0.3 || kinMag < 0.08)) {
+          const leftPull = Math.min(0, d.fExt) + Math.min(0, d.fSelf);
+          const rightPull = Math.max(0, d.fUnit) + Math.max(0, d.fWhole) + Math.max(0, d.fSpirit);
+          const epScale = isSel ? 10 : 6.5;
+          const epMax = isSel ? 56 : 30;
+          if (Math.abs(leftPull) > 0.12) {
+            drawForceArrow(ctx, ax - 12, ay, leftPull, 0, epScale, epMax, "#22d3ee", lw, isSel ? 0.95 : 0.65);
+          }
+          if (Math.abs(rightPull) > 0.12) {
+            drawForceArrow(ctx, ax + 12, ay, rightPull, 0, epScale, epMax, "#fb7185", lw, isSel ? 0.95 : 0.65);
+          }
+        }
+      }
+    }
+
+    // 11. LAYER 2 X-RAY: Top precision-weighted surprise badges (crisp, non-overlapping)
+    if (layer === 2 && errorCallouts.length > 0) {
+      errorCallouts.sort((p1, p2) => p2.xi - p1.xi);
+      const placed: Array<{ x: number; y: number }> = [];
+      for (const c of errorCallouts) {
+        if (placed.length >= 5) break;
+        if (placed.some((p) => Math.hypot(p.x - c.x, p.y - c.y) < 52)) continue;
+        drawCanvasBadge(ctx, c.x, c.y, c.label, c.color, c.color);
+        placed.push({ x: c.x, y: c.y });
+      }
+    }
+
+    // 12. HOVER-LINKED EQUATION HIGHLIGHT (Works in Layers 1, 2, and 3!)
+    if (highlightTerm !== null && selAgent) {
+      const [ax, ay] = toScreen(selAgent.x, selAgent.y, vp);
+      ctx.save();
+      if (highlightTerm === "reality") {
+        const [rx, ry] = beacon.active ? toScreen(beacon.x, beacon.y, vp) : [ax - 66, ay];
+        ctx.strokeStyle = "#22d3ee";
+        ctx.lineWidth = 2.8;
+        ctx.shadowColor = "#22d3ee";
+        ctx.shadowBlur = 14;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(ax, ay);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(ax, ay, 20, 0, Math.PI * 2);
+        ctx.stroke();
+        drawCanvasBadge(ctx, (rx + ax) * 0.5, (ry + ay) * 0.5 - 12, "Π_ext · (b − y_ext)", "#22d3ee", "#67e8f9");
+      } else if (highlightTerm === "self") {
+        ctx.strokeStyle = "#818cf8";
+        ctx.lineWidth = 2.6;
+        ctx.shadowColor = "#818cf8";
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(ax, ay, 19, 0, Math.PI * 2);
+        ctx.stroke();
+        drawForceArrow(ctx, ax, ay, selAgent.decomp.fSelf, 0, 26, 46, "#818cf8", 2.4, 1);
+        drawCanvasBadge(ctx, ax, ay - 28, "Π_self · (b − b_self)", "#818cf8", "#c7d2fe");
+      } else if (highlightTerm === "unit") {
+        const unit = units[selAgent.unitId];
+        const [ux, uy] = toScreen(unit.x, unit.y, vp);
+        ctx.strokeStyle = "#34d399";
+        ctx.lineWidth = 2.8;
+        ctx.shadowColor = "#34d399";
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        ctx.arc(ux, uy, 23, 0, Math.PI * 2);
+        ctx.stroke();
+        drawCanvasBadge(ctx, (ux + ax) * 0.5, (uy + ay) * 0.5, "Π_unit·w² · (b − s̄_u)", "#34d399", "#6ee7b7");
+      } else if (highlightTerm === "spirit") {
+        ctx.strokeStyle = "#fb7185";
+        ctx.lineWidth = 2.8;
+        ctx.shadowColor = "#f43f5e";
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        ctx.arc(wx, wy, 29, 0, Math.PI * 2);
+        ctx.stroke();
+        drawCanvasBadge(ctx, ax, ay - 28, "Π_spirit·(w·W)² · (b − 1)", "#fb7185", "#fda4af");
+      } else if (highlightTerm === "auth") {
+        ctx.strokeStyle = "#a78bfa";
+        ctx.lineWidth = 3.0;
+        ctx.shadowColor = "#a78bfa";
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        ctx.arc(ax, ay, 14, 0, Math.PI * 2);
+        ctx.stroke();
+        drawCanvasBadge(ctx, ax, ay - 28, "Π_auth · (s − b)", "#a78bfa", "#ddd6fe");
+      } else if (highlightTerm === "membrane") {
+        ctx.strokeStyle = "#c4b5fd";
+        ctx.lineWidth = 3.0;
+        ctx.shadowColor = "#a855f7";
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        ctx.arc(ax, ay, 21, 0, Math.PI * 2);
+        ctx.stroke();
+        drawCanvasBadge(ctx, ax, ay - 30, "Π_mem·w²·p² · (s − s̄)", "#c4b5fd", "#e9d5ff");
+      } else if (highlightTerm === "policing") {
+        const peers = agents.filter((p) => p.unitId === selAgent.unitId && p.id !== selAgent.id && p.policing > 0.06);
+        for (const p of peers) {
+          const [px, py] = toScreen(p.x, p.y, vp);
+          ctx.strokeStyle = "rgba(251, 191, 36, 0.72)";
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(ax, ay);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.arc(px, py, 16, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        drawCanvasBadge(ctx, ax, ay - 28, "Active Peer Policing p̄_u", "#fbbf24", "#fde68a");
+      }
+      ctx.restore();
+    }
+
+    // 13. Compact Top-Center X-Ray Banner Pill (self-explanatory legend for Layers 1-3!)
+    if (layer >= 1) {
+      ctx.save();
+      const pillY = 76;
+      const items: Array<{ color: string; text: string }> =
+        layer === 1
+          ? [
+              { color: "#34d399", text: "Align" },
+              { color: "#818cf8", text: "Cohesion" },
+              { color: "#fbbf24", text: "Separation" },
+              { color: "#fb7185", text: "Morph / Spirit" },
+              { color: "#22d3ee", text: "Predator / Reality" },
+            ]
+          : layer === 2
+            ? [
+                { color: "#38bdf8", text: "Glow = Surprise ξ = Π|ε|" },
+                { color: "#c084fc", text: "Width = Precision Π·w²" },
+                { color: "#64748b", text: "Dim = Predictive Silence" },
+              ]
+            : [
+                { color: "#f8fafc", text: "Live Free-Energy Bowls F(b), F(s) & dw/dt" },
+                { color: "#38bdf8", text: "Hover equation terms on right to light channels" },
+              ];
+
+      ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, sans-serif";
+      const gap = 14;
+      let totalW = 16;
+      const widths = items.map((it) => {
+        const wText = ctx.measureText(it.text).width + 13;
+        totalW += wText + gap;
+        return wText;
+      });
+      totalW -= gap;
+
+      const x0 = vp.cx - totalW / 2;
+      ctx.fillStyle = "rgba(11, 17, 32, 0.84)";
+      ctx.beginPath();
+      ctx.roundRect(x0, pillY, totalW, 24, 12);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      let curX = x0 + 10;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      items.forEach((it, idx) => {
+        ctx.fillStyle = it.color;
+        ctx.beginPath();
+        ctx.arc(curX + 3, pillY + 12, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillText(it.text, curX + 10, pillY + 12.5);
+        curX += widths[idx] + gap;
+      });
+      ctx.restore();
+    }
+  }, [snapshot, params, selected, hasRightPanel, layer, highlightTerm]);
 
   // Pointer interactions: drag Beacon OR click any node (Agent / Unit / Whole)
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {

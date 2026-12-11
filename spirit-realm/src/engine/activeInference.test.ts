@@ -145,4 +145,29 @@ describe("SpiritRealmEngine (pure-math Active Inference physics)", () => {
     expect(u2.alignWhole).toBeLessThan(0.25); // Diverged sharply from the Whole
     expect(eng.units[0].standing).toBeGreaterThan(0.90); // Core unit stayed locked to the Whole
   });
+
+  it("X-Ray force decomposition matches live belief, mask, and membrane dynamics", () => {
+    const eng = new SpiritRealmEngine({
+      ...BASE,
+      normativeSpirit: 0.92,
+      socialAlignment: 0.85,
+      policing: 0.92,
+      exclusivity: 0.80,
+      focalNodeId: 23,
+      focalEvidence: 0.66,
+      focalStartStanding: 1.0,
+    });
+    runSeconds(eng, 4.5);
+    const a = eng.agents[23];
+    const d = a.decomp;
+
+    // Under PIMO: Reality pulls left (<0), Spirit/Unit pull right (>0), Authenticity pulls mask left while Membrane pulls right
+    expect(d.fExt).toBeLessThan(-1.0);
+    expect(d.fUnit + d.fSpirit).toBeGreaterThan(1.0);
+    expect(d.fAuth).toBeLessThan(-0.5);
+    expect(d.fMem).toBeGreaterThan(0.5);
+    // Irreducible residual free energy floor F_min > 0 when competing forces disagree
+    expect(d.beliefFloorF).toBeGreaterThan(2.0);
+    expect(a.freeEnergy).toBeGreaterThanOrEqual(d.beliefFloorF - 0.05);
+  });
 });

@@ -12,6 +12,7 @@
  */
 
 import type {
+  AgentDecomposition,
   AgentState,
   RealmEvent,
   RealmParams,
@@ -41,6 +42,57 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /** Deterministic PRNG (Mulberry32) so chapters start reproducibly while staying organic. */
+function emptyDecomp(): AgentDecomposition {
+  return {
+    kinAlign: { x: 0, y: 0 },
+    kinCoh: { x: 0, y: 0 },
+    kinSep: { x: 0, y: 0 },
+    kinMorph: { x: 0, y: 0 },
+    kinBeacon: { x: 0, y: 0 },
+    kinNet: { x: 0, y: 0 },
+    piExt: 0,
+    targetExt: -1,
+    fExt: 0,
+    piSelf: 0,
+    targetSelf: -0.6,
+    fSelf: 0,
+    piSpec: 0,
+    targetSpec: 0,
+    fSpec: 0,
+    piUnitEff: 0,
+    targetUnit: 0,
+    fUnit: 0,
+    piWholeEff: 0,
+    targetWhole: 0,
+    fWhole: 0,
+    piSpiritEff: 0,
+    targetSpirit: 1,
+    fSpirit: 0,
+    dbDt: 0,
+    piAuth: 2.2,
+    fAuth: 0,
+    piMemEff: 0,
+    targetConform: 0,
+    fMem: 0,
+    dsDt: 0,
+    reincCoeff: 0,
+    ostracCoeff: 0,
+    dwDt: 0,
+    devInd: 0,
+    perceivedDissent: 0,
+    errExt: 0,
+    errUnit: 0,
+    errWhole: 0,
+    errMask: 0,
+    errHeading: 0,
+    xiExt: 0,
+    xiUnit: 0,
+    xiWhole: 0,
+    xiMask: 0,
+    beliefFloorF: 0,
+  };
+}
+
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -245,6 +297,7 @@ export class SpiritRealmEngine {
           treeSlotX: slot.x,
           treeSlotY: slot.y,
           neighbors: [],
+          decomp: emptyDecomp(),
         });
       }
 
@@ -533,14 +586,18 @@ export class SpiritRealmEngine {
       const flatFrac = 1 - clamp(P.normativeSpirit * 1.4, 0, 1);
       const socialTarget = flatFrac * avgNbS + (1 - flatFrac) * sUnitLoo;
 
-      const dFdb =
-        piExt * (a.belief - realityVal) +
-        piSelf * (a.belief - this.selfTargets[i]) +
-        piSpec * (a.belief - specTarget) +
-        piUnitSoc * (w * w) * (a.belief - socialTarget) +
-        piWholeSoc * (wWhole * wWhole) * (a.belief - sWhole) +
-        piSpirit * (wWhole * wWhole) * (a.belief - spiritVal) +
-        0.04 * a.belief;
+      const piUnitEff = piUnitSoc * (w * w);
+      const piWholeEff = piWholeSoc * (wWhole * wWhole);
+      const piSpiritEff = piSpirit * (wWhole * wWhole);
+
+      const fExt = -piExt * (a.belief - realityVal);
+      const fSelf = -piSelf * (a.belief - this.selfTargets[i]);
+      const fSpec = -piSpec * (a.belief - specTarget);
+      const fUnit = -piUnitEff * (a.belief - socialTarget);
+      const fWhole = -piWholeEff * (a.belief - sWhole);
+      const fSpirit = -piSpiritEff * (a.belief - spiritVal);
+
+      const dFdb = -(fExt + fSelf + fSpec + fUnit + fWhole + fSpirit) + 0.04 * a.belief;
 
       // Smooth damped gradient descent on private belief
       const bNext = clamp(a.belief - dt * 1.35 * dFdb, -1.15, 1.15);
@@ -555,7 +612,9 @@ export class SpiritRealmEngine {
           ? 0.72 * sUnitLoo + 0.28 * sWhole
           : sUnitLoo;
 
-      const dFds = piAuth * (a.expression - bNext) + memWeight * (a.expression - conformTarget);
+      const fAuth = -piAuth * (a.expression - bNext);
+      const fMem = -memWeight * (a.expression - conformTarget);
+      const dFds = -(fAuth + fMem);
       const sNext = clamp(a.expression - dt * 1.65 * dFds, -1.15, 1.15);
 
       // --- 2C. Active Peer Policing Gradient Descent: dp/dt = -k_p * dF/dp ---
@@ -571,27 +630,37 @@ export class SpiritRealmEngine {
       const dev2 = devInd * devInd;
       const dev4 = dev2 * dev2;
       const th4 = 0.56 ** 4;
-      const reinc = 0.22 * (1 - w) * Math.exp(-dev2 / (2 * 0.28 * 0.28));
+      const reincCoeff = 0.22 * Math.exp(-dev2 / (2 * 0.28 * 0.28));
+      const reinc = reincCoeff * (1 - w);
       const polPressure = (pUnitLoo + 0.45 * Wu * pWhole) * (0.45 + 0.55 * P.exclusivity);
-      const ostrac = 5.2 * P.policing * polPressure * (dev4 / (dev4 + th4)) * w;
-      const wNext = clamp(w + dt * (reinc - ostrac), 0, 1);
+      const ostracCoeff = 5.2 * P.policing * polPressure * (dev4 / (dev4 + th4));
+      const ostrac = ostracCoeff * w;
+      const dwDt = reinc - ostrac;
+      const wNext = clamp(w + dt * dwDt, 0, 1);
 
       // --- 2E. Spatial / Kinetic Active Inference Force: dv/dt = -dF_kin/dv ---
       const flockFactor = 1 - 0.88 * tauEff;
-      let ax = 0;
-      let ay = 0;
+      const alignX = flockFactor * piAlignKin * (avgVx - a.vx);
+      const alignY = flockFactor * piAlignKin * (avgVy - a.vy);
+      const cohX = flockFactor * piCohKin * (avgX - a.x);
+      const cohY = flockFactor * piCohKin * (avgY - a.y);
+      const sepFx = sepX * 6.0;
+      const sepFy = sepY * 6.0;
+      let morphX = 0;
+      let morphY = 0;
 
-      // 1) Local neighbor alignment, cohesion & separation (active in murmurations, millipus, AND schismed units!)
-      ax += flockFactor * (piAlignKin * (avgVx - a.vx) + piCohKin * (avgX - a.x)) + sepX * 6.0;
-      ay += flockFactor * (piAlignKin * (avgVy - a.vy) + piCohKin * (avgY - a.y)) + sepY * 6.0;
+      let ax = alignX + cohX + sepFx;
+      let ay = alignY + cohY + sepFy;
 
       // 2) Friston Morphogenesis: internalized tree slot attraction weighted by tauEff = spirit * w * Wu
       if (tauEff > 0.01) {
         const kMorph = 7.5 * tauEff;
         // Slight outward strain pull if experiencing PIMO mask gap (the physical feel of tethering!)
         const pimoPull = Math.abs(sNext - bNext) * 0.045 * (a.treeSlotX >= 0 ? 1 : -1);
-        ax += kMorph * (a.treeSlotX + pimoPull - a.x) - 3.6 * tauEff * a.vx;
-        ay += kMorph * (a.treeSlotY + Math.abs(sNext - bNext) * 0.03 - a.y) - 3.6 * tauEff * a.vy;
+        morphX = kMorph * (a.treeSlotX + pimoPull - a.x) - 3.6 * tauEff * a.vx;
+        morphY = kMorph * (a.treeSlotY + Math.abs(sNext - bNext) * 0.03 - a.y) - 3.6 * tauEff * a.vy;
+        ax += morphX;
+        ay += morphY;
       }
 
       // 3) Millipus specialized arm coherence (gentle spatial differentiation without tree rigidity)
@@ -656,10 +725,85 @@ export class SpiritRealmEngine {
       a.freeEnergy =
         0.5 * piExt * (bNext - realityVal) ** 2 +
         0.5 * piSelf * (bNext - this.selfTargets[i]) ** 2 +
-        0.5 * piUnitSoc * (w * w) * (bNext - socialTarget) ** 2 +
-        0.5 * piSpirit * (wWhole * wWhole) * (bNext - spiritVal) ** 2 +
+        0.5 * piSpec * (bNext - specTarget) ** 2 +
+        0.5 * piUnitEff * (bNext - socialTarget) ** 2 +
+        0.5 * piWholeEff * (bNext - sWhole) ** 2 +
+        0.5 * piSpiritEff * (bNext - spiritVal) ** 2 +
         0.5 * piAuth * (sNext - bNext) ** 2 +
         0.5 * memWeight * (sNext - conformTarget) ** 2;
+
+      // Exact minimum achievable belief free energy F_min >= 0 (analytic parabola floor!)
+      const sumPiB = piExt + piSelf + piSpec + piUnitEff + piWholeEff + piSpiritEff + 0.04;
+      const bStar =
+        (piExt * realityVal +
+          piSelf * this.selfTargets[i] +
+          piSpec * specTarget +
+          piUnitEff * socialTarget +
+          piWholeEff * sWhole +
+          piSpiritEff * spiritVal) /
+        sumPiB;
+      const beliefFloorF =
+        0.5 * piExt * (bStar - realityVal) ** 2 +
+        0.5 * piSelf * (bStar - this.selfTargets[i]) ** 2 +
+        0.5 * piSpec * (bStar - specTarget) ** 2 +
+        0.5 * piUnitEff * (bStar - socialTarget) ** 2 +
+        0.5 * piWholeEff * (bStar - sWhole) ** 2 +
+        0.5 * piSpiritEff * (bStar - spiritVal) ** 2;
+
+      const errExt = Math.abs(bNext - realityVal);
+      const errUnit = Math.abs(bNext - socialTarget);
+      const errWhole = Math.abs(bNext - sWhole);
+      const errMask = Math.abs(sNext - bNext);
+      const errHeading = Math.hypot(avgVx - a.vx, avgVy - a.vy);
+
+      a.decomp = {
+        kinAlign: { x: alignX, y: alignY },
+        kinCoh: { x: cohX, y: cohY },
+        kinSep: { x: sepFx, y: sepFy },
+        kinMorph: { x: morphX, y: morphY },
+        kinBeacon: { x: beaconAvoidX, y: beaconAvoidY },
+        kinNet: { x: ax, y: ay },
+        piExt,
+        targetExt: realityVal,
+        fExt,
+        piSelf,
+        targetSelf: this.selfTargets[i],
+        fSelf,
+        piSpec,
+        targetSpec: specTarget,
+        fSpec,
+        piUnitEff,
+        targetUnit: socialTarget,
+        fUnit,
+        piWholeEff,
+        targetWhole: sWhole,
+        fWhole,
+        piSpiritEff,
+        targetSpirit: spiritVal,
+        fSpirit,
+        dbDt: -1.35 * dFdb,
+        piAuth,
+        fAuth,
+        piMemEff: memWeight,
+        targetConform: conformTarget,
+        fMem,
+        dsDt: -1.65 * dFds,
+        reincCoeff,
+        ostracCoeff,
+        dwDt,
+        devInd,
+        perceivedDissent,
+        errExt,
+        errUnit,
+        errWhole,
+        errMask,
+        errHeading,
+        xiExt: piExt * errExt,
+        xiUnit: piUnitEff * errUnit,
+        xiWhole: piWholeEff * errWhole,
+        xiMask: memWeight * Math.abs(sNext - conformTarget),
+        beliefFloorF,
+      };
 
       const vxNew = clamp(a.vx + dt * ax, -0.75, 0.75);
       const vyNew = clamp(a.vy + dt * ay, -0.75, 0.75);
@@ -911,6 +1055,15 @@ export class SpiritRealmEngine {
         ...a,
         trail: a.trail.map((pt) => ({ ...pt })),
         neighbors: [...a.neighbors],
+        decomp: {
+          ...a.decomp,
+          kinAlign: { ...a.decomp.kinAlign },
+          kinCoh: { ...a.decomp.kinCoh },
+          kinSep: { ...a.decomp.kinSep },
+          kinMorph: { ...a.decomp.kinMorph },
+          kinBeacon: { ...a.decomp.kinBeacon },
+          kinNet: { ...a.decomp.kinNet },
+        },
       })),
       beacon: {
         active: this.params.beaconActive,

@@ -112,23 +112,57 @@ body,
   color: #f8fafc;
 }
 
+/* 4-Layer X-Ray Transparency Switch */
+.sr-xray-switch {
+  display: inline-flex;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.sr-xray-switch button {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 4px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.sr-xray-switch button:hover {
+  color: #e2e8f0;
+}
+
+.sr-xray-switch button.active {
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.26), rgba(168, 85, 247, 0.28));
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(103, 232, 249, 0.35);
+}
+
 .sr-hud-metrics {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .sr-hud-pill {
   display: flex;
   align-items: baseline;
-  gap: 6px;
-  padding: 4px 10px;
+  gap: 5px;
+  padding: 4px 9px;
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(148, 163, 184, 0.14);
-  font-size: 11.5px;
+  font-size: 11px;
   color: #94a3b8;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .sr-hud-pill strong {
@@ -424,18 +458,379 @@ body,
   color: #fff;
 }
 
-/* Right Node Inspector */
+/* Right Node & X-Ray Inspector */
 .sr-inspector {
   position: absolute;
   top: 76px;
   right: 14px;
   width: 268px;
+  max-height: calc(100vh - 156px);
+  overflow-y: auto;
   border-radius: 14px;
   padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   z-index: 16;
+}
+
+.sr-inspector.xray {
+  width: 340px;
+  padding: 12px;
+  gap: 8px;
+}
+
+.sr-xray-cta {
+  border-color: rgba(56, 189, 248, 0.36);
+  background: rgba(14, 116, 144, 0.22);
+  color: #e0f2fe;
+}
+
+.sr-compact-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.sr-compact-strip div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+
+.sr-compact-strip span {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #94a3b8;
+}
+
+.sr-compact-strip strong {
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.sr-xray-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sr-xray-card {
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.74);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.sr-xray-card.sr-plot-card {
+  padding: 8px 9px 6px;
+  gap: 4px;
+}
+
+.sr-xray-card.sr-hoverable {
+  cursor: pointer;
+}
+
+.sr-xray-card.lit {
+  border-color: rgba(103, 232, 249, 0.55);
+  background: rgba(30, 41, 59, 0.86);
+}
+
+.sr-xray-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.sr-mono {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
+.sr-axis-hint {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.5px;
+  color: #64748b;
+  margin-top: -2px;
+}
+
+.sr-swatch {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sr-tug-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px 4px;
+  margin: 0 -4px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.sr-tug-row:hover,
+.sr-tug-row.lit {
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.sr-tug-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-tug-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sr-tug-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+}
+
+.sr-tug-zero {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(248, 250, 252, 0.34);
+}
+
+.sr-tug-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  transition: left 0.06s linear, width 0.06s linear;
+}
+
+.sr-kin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.sr-kin-cell {
+  background: rgba(7, 11, 20, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 6px;
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sr-kin-cell span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  color: #94a3b8;
+}
+
+.sr-kin-cell strong {
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  color: #f8fafc;
+}
+
+/* Layer 2 Error Table */
+.sr-err-header {
+  display: grid;
+  grid-template-columns: 1.45fr 0.65fr 0.65fr 0.7fr;
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+  padding: 0 4px;
+}
+
+.sr-err-header span:not(:first-child) {
+  text-align: right;
+}
+
+.sr-err-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sr-err-row {
+  padding: 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: background 0.1s ease, opacity 0.15s ease;
+}
+
+.sr-err-row.silent {
+  opacity: 0.62;
+}
+
+.sr-err-row:hover,
+.sr-err-row.lit {
+  opacity: 1;
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.sr-err-cols {
+  display: grid;
+  grid-template-columns: 1.45fr 0.65fr 0.65fr 0.7fr;
+  align-items: center;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.sr-err-cols > *:not(:first-child) {
+  text-align: right;
+}
+
+.sr-err-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+}
+
+.sr-err-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.08s linear;
+}
+
+.sr-gate-note {
+  font-size: 11px;
+  line-height: 1.42;
+  color: #cbd5e1;
+}
+
+.sr-mini-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.sr-mini-pair div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sr-mini-pair span {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.sr-mini-pair strong {
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  color: #f8fafc;
+}
+
+/* Layer 3 Live SVG Plots & Hover Equations */
+.sr-svg-plot {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 6px;
+  background: rgba(6, 10, 20, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.10);
+}
+
+.sr-eq-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.sr-eq-chip {
+  text-align: left;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(7, 11, 20, 0.72);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 0.1s ease, background 0.1s ease;
+}
+
+.sr-eq-chip:hover,
+.sr-eq-chip.lit {
+  background: rgba(30, 41, 59, 0.92);
+}
+
+.sr-eq-chip span {
+  font-size: 9.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.sr-eq-chip code {
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sr-inline-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.sr-mini-btn {
+  flex: 1;
+  padding: 6px 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.72);
+  color: #f1f5f9;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sr-mini-btn:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.45);
 }
 
 .sr-insp-head {

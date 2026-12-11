@@ -5,12 +5,11 @@ import {
   type FieldEventKind,
   type FieldParams,
   type FieldSnapshot,
-  type TransparencyLayer,
 } from "./engine/fieldEngine";
-import { FieldCanvas } from "./components/FieldCanvas";
+import { FieldCanvas, type ViewProjection } from "./components/FieldCanvas";
 import { LearnPanel, type FieldTransitionRequest } from "./components/LearnPanel";
 import { LabSidebar } from "./components/LabSidebar";
-import { MindInspector } from "./components/MindInspector";
+import { RightLensDock, type RightDockState } from "./components/RightLensDock";
 import { TimelineDock } from "./components/TimelineDock";
 import { VisualKey } from "./components/VisualKey";
 
@@ -42,20 +41,21 @@ function smoothstep(x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-const XRAY_LAYERS: Array<{ id: TransparencyLayer; label: string; tip: string }> = [
-  { id: 0, label: "0 Surface", tip: "Clean living emergent dynamics" },
-  { id: 1, label: "1 Forces", tip: "Live kinetic & belief gradient arrows (−∂F/∂x)" },
-  { id: 2, label: "2 Errors", tip: "Precision-weighted error pipes (ξ = Π‖ε‖) & Predictive Silence" },
-  { id: 3, label: "3 Landscape", tip: "Live 2D Belief Compass, Free-Energy Bowls & G(π) Policies" },
-];
-
 export default function App() {
   const [mode, setMode] = useState<"learn" | "lab">("learn");
   const [params, setParams] = useState<FieldParams>(() => ({ ...DEFAULT_FIELD_PARAMS }));
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [activePreset, setActivePreset] = useState<string | null>("flock");
   const [activeMorphLabel, setActiveMorphLabel] = useState<string | null>(null);
-  const [layer, setLayer] = useState<TransparencyLayer>(0);
+  const [projection, setProjection] = useState<ViewProjection>("space");
+  const [rightDock, setRightDock] = useState<RightDockState>({
+    belief: true,
+    tree: true,
+    mind: false,
+    forces: false,
+    errors: false,
+    bowls: false,
+  });
   const [keyOpen, setKeyOpen] = useState(false);
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
@@ -73,10 +73,18 @@ export default function App() {
   const paramsRef = useRef(params);
   const glideRef = useRef<ActiveGlide | null>(null);
   const canvasDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
+  const pipDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
 
   const registerCanvasDraw = useCallback(
     (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => {
       canvasDrawRef.current = fn;
+    },
+    [],
+  );
+
+  const registerPipDraw = useCallback(
+    (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => {
+      pipDrawRef.current = fn;
     },
     [],
   );
@@ -176,7 +184,9 @@ export default function App() {
         }
 
         eng.step(dtSim);
-        canvasDrawRef.current?.(eng.liveView(), paramsRef.current);
+        const live = eng.liveView();
+        canvasDrawRef.current?.(live, paramsRef.current);
+        pipDrawRef.current?.(live, paramsRef.current);
 
         if (now - lastUiTs >= 84) {
           lastUiTs = now;
@@ -206,7 +216,9 @@ export default function App() {
           eng.setParams(patch);
         }
         setSnapshot(eng.snapshot());
-        canvasDrawRef.current?.(eng.liveView(), next);
+        const live = eng.liveView();
+        canvasDrawRef.current?.(live, next);
+        pipDrawRef.current?.(live, next);
       }
       return next;
     });
@@ -259,7 +271,9 @@ export default function App() {
     }
     if (focalId !== null) setSelectedId(focalId);
     setSnapshot(eng.snapshot());
-    canvasDrawRef.current?.(eng.liveView(), paramsRef.current);
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
     setPlaying(true);
   }, []);
 
@@ -270,31 +284,26 @@ export default function App() {
     setActiveMorphLabel(null);
     paramsRef.current = { ...paramsRef.current, beaconX: x, beaconY: y };
     eng.setBeaconDragged(true, x, y);
-    canvasDrawRef.current?.(eng.liveView(), paramsRef.current);
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
   }, []);
 
   const handleDragBeaconState = useCallback((dragging: boolean) => {
     engineRef.current?.setBeaconDragged(dragging);
   }, []);
 
-  const handleChangeLayer = useCallback((nextLayer: TransparencyLayer) => {
-    setLayer(nextLayer);
-    if (nextLayer >= 1) {
+  const handleSelectAgent = useCallback((id: number | null) => {
+    setSelectedId(id);
+    if (id !== null) {
       setKeyOpen(false);
-      setSelectedId((prev) => {
-        if (prev !== null) return prev;
-        const eng = engineRef.current;
-        if (!eng) return 0;
-        const best = [...eng.agents]
-          .filter((a) => a.alive)
-          .sort(
-            (a, b) =>
-              b.maskGap * 4 + b.decomp.xiWorld + b.authority * 3 -
-              (a.maskGap * 4 + a.decomp.xiWorld + a.authority * 3),
-          )[0];
-        return best ? best.id : 0;
-      });
+      setRightDock((prev) => ({ ...prev, mind: true }));
     }
+  }, []);
+
+  const handleToggleDockSection = useCallback((key: keyof RightDockState) => {
+    setKeyOpen(false);
+    setRightDock((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
   const handleTogglePlanning = useCallback(() => {
@@ -318,7 +327,9 @@ export default function App() {
     setPlaying(false);
     eng.step((1 / 60) * 3 * BASE_TIME_SCALE);
     setSnapshot(eng.snapshot());
-    canvasDrawRef.current?.(eng.liveView(), paramsRef.current);
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
   }, []);
 
   const handleReset = useCallback(() => {
@@ -329,7 +340,9 @@ export default function App() {
     eng.reset(paramsRef.current, seedRef.current);
     setSelectedId(null);
     setSnapshot(eng.snapshot());
-    canvasDrawRef.current?.(eng.liveView(), paramsRef.current);
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
     setPlaying(true);
   }, []);
 
@@ -340,24 +353,46 @@ export default function App() {
 
   const eng = engineRef.current!;
   const m = snapshot.metrics;
+  const canvasCenterOffsetPx = Math.round(((mode === "learn" ? 372 : 344) - 314) / 2);
 
   return (
     <div className="sr-app">
-      {/* ONE Unified 60fps 2D-Vector Active Inference Canvas */}
+      {/* ONE Unified 60fps Pure Free-Space Canvas */}
       <FieldCanvas
         snapshot={snapshot}
         params={params}
         selectedId={selectedId}
-        layer={layer}
-        hasRightPanel={selectedId !== null || keyOpen}
+        showForces={rightDock.forces}
+        showErrors={rightDock.errors}
+        projection={projection}
+        hasRightPanel={true}
         hasWideLeftPanel={mode === "learn"}
-        onSelect={setSelectedId}
+        onSelect={handleSelectAgent}
         onMoveBeacon={handleMoveBeacon}
         onDragBeaconState={handleDragBeaconState}
         registerDraw={registerCanvasDraw}
       />
 
-      {/* Clean Unified Top HUD */}
+      {/* Only show a compact return pill when a PiP has been expanded onto the main canvas */}
+      {projection !== "space" && (
+        <div
+          className="sr-proj-bar"
+          style={{ left: `calc(50% + ${canvasCenterOffsetPx}px)` }}
+        >
+          <span className="sr-proj-label">
+            {projection === "belief" ? "Belief Space (Main)" : "Tree View (Main)"}
+          </span>
+          <button
+            type="button"
+            className="active"
+            onClick={() => setProjection("space")}
+          >
+            ← Interaction Space
+          </button>
+        </div>
+      )}
+
+      {/* Clean Unified Top HUD (Zero X-Ray clutter — all lenses live in the collapsible right sidebar!) */}
       <header className="sr-topbar">
         <div className="sr-brand">
           <span className="sr-logo-orb" />
@@ -375,27 +410,10 @@ export default function App() {
               type="button"
               className={mode === "lab" ? "active" : ""}
               onClick={() => setMode("lab")}
-              title="Full interactive lab: all 5 continuous laws, 5 catalyst events, X-Ray & G(π)"
+              title="Full interactive lab: all continuous laws, catalyst events & live PiP lenses"
             >
               Full Lab
             </button>
-          </nav>
-        </div>
-
-        {/* Center X-Ray Transparency Ladder + Multi-Step G(pi) Toggle */}
-        <div className="sr-center-controls">
-          <nav className="sr-xray-switch" aria-label="X-Ray transparency depth">
-            {XRAY_LAYERS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                title={item.tip}
-                className={layer === item.id ? "active" : ""}
-                onClick={() => handleChangeLayer(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
           </nav>
 
           <button
@@ -478,8 +496,10 @@ export default function App() {
           snapshot={snapshot}
           W={eng.W}
           selectedId={selectedId}
+          projection={projection}
           activeMorphLabel={activeMorphLabel}
-          onSelectAgent={setSelectedId}
+          onSelectAgent={handleSelectAgent}
+          onChangeProjection={setProjection}
           onTransitionTo={handleTransitionTo}
           onChangeParams={handleChangeParams}
           onTriggerEvent={handleTriggerEvent}
@@ -499,16 +519,18 @@ export default function App() {
         />
       )}
 
-      {/* Right Mind & X-Ray Inspector */}
-      <MindInspector
-        selectedId={selectedId}
+      {/* Unified Collapsible Right Lens Sidebar (Belief Space PiP, Emergent Tree PiP, Mind, Forces, Errors, Bowls) */}
+      <RightLensDock
         snapshot={snapshot}
         params={params}
         W={eng.W}
-        layer={layer}
-        onChangeLayer={handleChangeLayer}
-        onClose={() => setSelectedId(null)}
-        onSelect={setSelectedId}
+        selectedId={selectedId}
+        projection={projection}
+        openSections={rightDock}
+        onToggleSection={handleToggleDockSection}
+        onSelectAgent={handleSelectAgent}
+        onExpandToMain={setProjection}
+        registerPipDraw={registerPipDraw}
       />
 
       {/* Unified Color & State Key */}

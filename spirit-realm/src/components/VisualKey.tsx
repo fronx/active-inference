@@ -15,7 +15,35 @@ export function VisualKey({ open, onClose }: Props) {
         </button>
       </div>
 
-      <div className="sr-key-section-title">Local Dynamical State</div>
+      <div className="sr-key-section-title">What Do x and y Mean? (Read-Only Views)</div>
+      <ul className="sr-key-list">
+        <li>
+          <span className="dot cyan" />
+          <span>
+            <strong>Interaction Space</strong> = isotropic 2D physical/social proximity (who is near
+            whom, exposed rim vs. sheltered interior, flight &amp; predators). Physics always runs
+            here.
+          </span>
+        </li>
+        <li>
+          <span className="dot hue-wheel" />
+          <span>
+            <strong>Belief Space</strong> = read-only plot of private stance <strong>b</strong> ∈
+            ℝ²; dashed violet cords link private core <em>b</em> to public mask <em>s</em>.
+          </span>
+        </li>
+        <li>
+          <span className="dot amber" />
+          <span>
+            <strong>Tree (Read-Only)</strong> = projects emergent deference tiers vertically (zero
+            effect on physics).
+          </span>
+        </li>
+      </ul>
+
+      <div className="sr-key-section-title" style={{ marginTop: 10 }}>
+        Local Dynamical State
+      </div>
       <ul className="sr-key-list">
         <li>
           <span className="dot hue-wheel" />

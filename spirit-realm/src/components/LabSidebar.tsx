@@ -254,7 +254,7 @@ export function LabSidebar({
 
         <div className="sr-beacon-box">
           <div className="sr-slider-head">
-            <span className="sr-slider-label">Beacon &amp; Lens</span>
+            <span className="sr-slider-label">Beacon &amp; Reciprocal Field</span>
             {m.aliveCount < 24 && (
               <button type="button" className="sr-heal-btn" onClick={onHealAll}>
                 Heal ({m.aliveCount}/24)
@@ -294,22 +294,6 @@ export function LabSidebar({
               }
             >
               Reality
-            </button>
-          </div>
-          <div className="sr-segmented" style={{ marginTop: 5 }}>
-            <button
-              type="button"
-              className={params.treeLayoutLens ? "active" : ""}
-              onClick={() => onChangeParams({ treeLayoutLens: true })}
-            >
-              Tree Lens
-            </button>
-            <button
-              type="button"
-              className={!params.treeLayoutLens ? "active" : ""}
-              onClick={() => onChangeParams({ treeLayoutLens: false })}
-            >
-              Free Space
             </button>
           </div>
           <div className="sr-micro-slider-pair">

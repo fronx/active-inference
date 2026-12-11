@@ -3,16 +3,20 @@ import {
   beliefVecColor,
   beliefVecRGB,
   clamp,
+  FIELD_N,
   type FieldParams,
   type FieldSnapshot,
-  type TransparencyLayer,
 } from "../engine/fieldEngine";
+
+export type ViewProjection = "space" | "belief" | "tree";
 
 interface Props {
   snapshot: FieldSnapshot;
   params: FieldParams;
   selectedId: number | null;
-  layer: TransparencyLayer;
+  showForces: boolean;
+  showErrors: boolean;
+  projection: ViewProjection;
   hasRightPanel: boolean;
   hasWideLeftPanel?: boolean;
   onSelect: (id: number | null) => void;
@@ -169,11 +173,123 @@ function drawMorphingMind(
   ctx.restore();
 }
 
+const BELIEF_PLANE_R = 0.34;
+
+/**
+ * Pure read-only camera projection: maps the exact same live simulation state onto
+ * Interaction Space (x, y), Semantic Belief Space (b_x, b_y), or Read-Only Hierarchy Tree.
+ * NEVER writes back to the physics engine.
+ */
+function computeProjectionTargets(
+  snap: FieldSnapshot,
+  projection: ViewProjection,
+  outX: Float64Array,
+  outY: Float64Array,
+): { maxTier: number } {
+  const { agents } = snap;
+  const N = agents.length;
+
+  if (projection === "space") {
+    for (let i = 0; i < N; i++) {
+      outX[i] = agents[i].x;
+      outY[i] = agents[i].y;
+    }
+    return { maxTier: snap.metrics.treeDepth };
+  }
+
+  if (projection === "belief") {
+    for (let i = 0; i < N; i++) {
+      const a = agents[i];
+      // Tiny deterministic halo jitter so consensus clusters shimmer as distinct readable minds
+      const jAng = i * 2.3999632;
+      const jRad = 0.011 * (0.4 + 0.6 * ((i % 5) / 4));
+      outX[i] = clamp(a.bx * BELIEF_PLANE_R + Math.cos(jAng) * jRad, -0.58, 0.58);
+      outY[i] = clamp(-a.by * BELIEF_PLANE_R + Math.sin(jAng) * jRad, -0.37, 0.37);
+    }
+    return { maxTier: snap.metrics.treeDepth };
+  }
+
+  // projection === "tree" (100% read-only top-down canopy projection from emergent parentId & tierDepth)
+  let maxDepth = 0;
+  const byDepth: number[][] = [];
+  const outcasts: number[] = [];
+
+  for (let i = 0; i < N; i++) {
+    const a = agents[i];
+    if (!a.alive) {
+      outX[i] = a.x;
+      outY[i] = a.y;
+      continue;
+    }
+    const isOutcast =
+      a.stage === "apostate" ||
+      a.stage === "pomo" ||
+      (a.parentId < 0 && a.inTrust < 0.20 && a.outTrust < 0.24);
+    if (isOutcast) {
+      outcasts.push(i);
+      continue;
+    }
+    const d = a.tierDepth;
+    if (d > maxDepth) maxDepth = d;
+    while (byDepth.length <= d) byDepth.push([]);
+    byDepth[d].push(i);
+  }
+
+  // If the collective is completely flat (e.g. Living Flock / Millipus), keep spatial positions cleanly
+  if (maxDepth === 0) {
+    for (let i = 0; i < N; i++) {
+      outX[i] = agents[i].x;
+      outY[i] = agents[i].y;
+    }
+    return { maxTier: 0 };
+  }
+
+  const totalLevels = Math.max(1, maxDepth);
+  for (let d = 0; d <= maxDepth; d++) {
+    const row = byDepth[d] ?? [];
+    row.sort((ia, ib) => {
+      const pa = agents[ia].parentId;
+      const pb = agents[ib].parentId;
+      const xa = pa >= 0 ? outX[pa] : agents[ia].x;
+      const xb = pb >= 0 ? outX[pb] : agents[ib].x;
+      return Math.abs(xa - xb) > 0.02 ? xa - xb : ia - ib;
+    });
+    const count = row.length;
+    const width = d === 0 ? Math.min(0.42, (count - 1) * 0.22) : Math.min(1.20, (count - 1) * 0.17);
+    const yLevel = -0.30 + (d / totalLevels) * 0.56;
+    for (let idx = 0; idx < count; idx++) {
+      const id = row[idx];
+      const pa = agents[id].parentId;
+      const frac = count === 1 ? 0 : idx / (count - 1) - 0.5;
+      const arch = d > 0 ? (0.25 - frac * frac) * 0.045 : 0;
+      if (d >= 2 && count <= 2 && pa >= 0) {
+        const offset = count === 1 ? 0 : idx === 0 ? -0.09 : 0.09;
+        outX[id] = clamp(outX[pa] + offset, -0.64, 0.64);
+      } else {
+        outX[id] = frac * width;
+      }
+      outY[id] = clamp(yLevel - arch, -0.33, 0.30);
+    }
+  }
+
+  // Park shunned POMOs / Apostates cleanly below the outer rim so they never crowd the Apex row
+  for (let k = 0; k < outcasts.length; k++) {
+    const id = outcasts[k];
+    const frac = outcasts.length === 1 ? 0 : k / (outcasts.length - 1) - 0.5;
+    outX[id] = frac * Math.min(0.85, (outcasts.length - 1) * 0.18);
+    outY[id] = 0.34;
+  }
+
+  return { maxTier: maxDepth };
+}
+
 export function FieldCanvas({
   snapshot,
   params,
   selectedId,
-  layer,
+  showForces,
+  showErrors,
+  projection,
   hasRightPanel,
   hasWideLeftPanel = false,
   onSelect,
@@ -196,10 +312,45 @@ export function FieldCanvas({
   });
   const sizeRef = useRef<{ w: number; h: number }>({ w: 1200, h: 760 });
   const latestSnapRef = useRef<FieldSnapshot>(snapshot);
-  const uiRef = useRef({ selectedId, layer, hasRightPanel, hasWideLeftPanel });
+  const uiRef = useRef({
+    selectedId,
+    showForces,
+    showErrors,
+    projection,
+    hasRightPanel,
+    hasWideLeftPanel,
+  });
   const bgCacheRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
+  const dispRef = useRef<{
+    x: Float64Array;
+    y: Float64Array;
+    tx: Float64Array;
+    ty: Float64Array;
+    init: boolean;
+    lastProj: ViewProjection;
+    morphFrames: number;
+  }>({
+    x: new Float64Array(FIELD_N),
+    y: new Float64Array(FIELD_N),
+    tx: new Float64Array(FIELD_N),
+    ty: new Float64Array(FIELD_N),
+    init: false,
+    lastProj: projection,
+    morphFrames: 0,
+  });
 
-  uiRef.current = { selectedId, layer, hasRightPanel, hasWideLeftPanel };
+  if (uiRef.current.projection !== projection) {
+    dispRef.current.lastProj = projection;
+    dispRef.current.morphFrames = 32;
+  }
+  uiRef.current = {
+    selectedId,
+    showForces,
+    showErrors,
+    projection,
+    hasRightPanel,
+    hasWideLeftPanel,
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -225,7 +376,9 @@ export function FieldCanvas({
     latestSnapRef.current = snap;
     const {
       selectedId: selId,
-      layer: curLayer,
+      showForces: forcesOn,
+      showErrors: errorsOn,
+      projection: curProj,
       hasRightPanel: hasRight,
       hasWideLeftPanel: wideLeft,
     } = uiRef.current;
@@ -281,14 +434,122 @@ export function FieldCanvas({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const { agents, edges, clusters, metrics, beacon } = snap;
-    const treePresence = curParams.treeLayoutLens
-      ? clamp((metrics.hierarchyAsymmetry - 0.12) / 0.34, 0, 1)
-      : 0;
+    const hierPresence = clamp((metrics.hierarchyAsymmetry - 0.12) / 0.34, 0, 1);
     const hullPresence = clamp(1 - (metrics.hierarchyAsymmetry - 0.16) / 0.22, 0, 1);
     const apexPresence = clamp((metrics.hierarchyAsymmetry - 0.18) / 0.22, 0, 1);
 
-    // 1B. Soft Multi-Hue Emergent Cluster Hulls (Millipus bundles OR Binary camps — fade smoothly!)
-    if (hullPresence > 0.02 && clusters.length >= 2) {
+    // Compute 100% read-only display positions for the active projection (smooth glide on switch!)
+    const disp = dispRef.current;
+    const { maxTier } = computeProjectionTargets(snap, curProj, disp.tx, disp.ty);
+    if (!disp.init) {
+      for (let i = 0; i < agents.length; i++) {
+        disp.x[i] = disp.tx[i];
+        disp.y[i] = disp.ty[i];
+      }
+      disp.init = true;
+    } else {
+      const lerpAlpha =
+        disp.morphFrames > 0 ? 0.18 : curProj === "space" ? 1.0 : curProj === "tree" ? 0.22 : 0.32;
+      if (disp.morphFrames > 0) disp.morphFrames -= 1;
+      for (let i = 0; i < agents.length; i++) {
+        disp.x[i] += (disp.tx[i] - disp.x[i]) * lerpAlpha;
+        disp.y[i] += (disp.ty[i] - disp.y[i]) * lerpAlpha;
+      }
+    }
+
+    // 1A. Projection-Specific Coordinate Guides (explicitly answers "What do x and y mean?")
+    if (curProj === "belief") {
+      const [ox, oy] = toScreen(0, 0, vp);
+      const unitR = BELIEF_PLANE_R * vp.scale;
+      ctx.save();
+      // Subtle unit conviction circle ||b|| = 1 + inner 0.5 ring
+      ctx.setLineDash([4, 5]);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(ox, oy, unitR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.10)";
+      ctx.beginPath();
+      ctx.arc(ox, oy, unitR * 0.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Orthogonal semantic axes b1 (x) and b2 (y)
+      ctx.strokeStyle =
+        curParams.binaryPrior > 0.35
+          ? "rgba(251, 113, 133, 0.42)"
+          : "rgba(148, 163, 184, 0.16)";
+      ctx.lineWidth = curParams.binaryPrior > 0.35 ? 1.6 : 1.0;
+      ctx.beginPath();
+      ctx.moveTo(ox - unitR * 1.24, oy);
+      ctx.lineTo(ox + unitR * 1.24, oy);
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(ox, oy - unitR * 1.16);
+      ctx.lineTo(ox, oy + unitR * 1.16);
+      ctx.stroke();
+
+      // Subtle 360° hue ticks around unit circle
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2;
+        const hx = ox + Math.cos(ang) * (unitR + 6);
+        const hy = oy - Math.sin(ang) * (unitR + 6);
+        ctx.fillStyle = beliefVecColor(Math.cos(ang), Math.sin(ang), 0.72);
+        ctx.beginPath();
+        ctx.arc(hx, hy, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "rgba(148, 163, 184, 0.65)";
+      ctx.textAlign = "left";
+      ctx.fillText(curParams.binaryPrior > 0.35 ? "+e₁ (Pole A)" : "+b₁", ox + unitR * 1.26, oy + 3);
+      ctx.textAlign = "right";
+      ctx.fillText(curParams.binaryPrior > 0.35 ? "−e₁ (Pole B)" : "−b₁", ox - unitR * 1.26, oy + 3);
+      ctx.textAlign = "center";
+      ctx.fillText("+b₂", ox, oy - unitR * 1.19);
+      ctx.fillText("−b₂", ox, oy + unitR * 1.24);
+      ctx.fillStyle = "rgba(148, 163, 184, 0.42)";
+      ctx.fillText("‖b‖ = 1", ox + unitR * 0.74, oy - unitR * 0.74);
+      ctx.restore();
+    } else if (curProj === "tree") {
+      ctx.save();
+      if (maxTier > 0) {
+        const totalLevels = Math.max(1, maxTier);
+        ctx.font = "600 9px ui-monospace, SFMono-Regular, monospace";
+        ctx.textAlign = "left";
+        for (let d = 0; d <= maxTier; d++) {
+          const yWorld = -0.30 + (d / totalLevels) * 0.56;
+          const [, sy] = toScreen(0, yWorld, vp);
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
+          ctx.setLineDash([3, 6]);
+          ctx.beginPath();
+          ctx.moveTo(vp.padLeft + 18, sy);
+          ctx.lineTo(vp.w - vp.padRight - 18, sy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = d === 0 ? "rgba(251, 191, 36, 0.62)" : "rgba(148, 163, 184, 0.45)";
+          ctx.fillText(d === 0 ? "TIER 0 · APEX" : `TIER ${d}`, vp.padLeft + 18, sy - 6);
+        }
+      } else {
+        ctx.font = "500 10.5px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = "rgba(148, 163, 184, 0.52)";
+        ctx.textAlign = "center";
+        ctx.fillText(
+          "Flat egalitarian graph — raise Trust in Certainty (α) to watch tiers self-assemble",
+          vp.cx,
+          vp.padTop + 26,
+        );
+      }
+      ctx.restore();
+    }
+
+    // 1B. Soft Multi-Hue Emergent Cluster Hulls (Interaction Space only — physical hulls!)
+    if (curProj === "space" && hullPresence > 0.02 && clusters.length >= 2) {
       for (const cl of clusters) {
         if (cl.size < 3) continue;
         const mag = Math.hypot(cl.meanBx, cl.meanBy);
@@ -332,8 +593,68 @@ export function FieldCanvas({
       }
     }
 
-    // 2. Interactive Counter-Reality Beacon (Silver-White Ring + Broadcast Hue Core) OR Hunting Predator Falcon
-    if (beacon.active && beacon.strength > 0.02) {
+    // 2. Interactive Counter-Reality Beacon OR Hunting Predator Falcon
+    //    - In Interaction Space: physical draggable beacon/predator at (beacon.x, beacon.y)
+    //    - In Belief Space: Counter-Reality broadcast stance y OR susceptible Predator stance b_p!
+    if (curProj === "belief" && beacon.active && beacon.strength > 0.02) {
+      const bs = beacon.strength;
+      if (beacon.mode === "reality") {
+        const [bx, by] = toScreen(
+          beacon.targetBx * BELIEF_PLANE_R,
+          -beacon.targetBy * BELIEF_PLANE_R,
+          vp,
+        );
+        const [tr, tg, tb] = beliefVecRGB(beacon.targetBx, beacon.targetBy);
+        ctx.save();
+        ctx.globalAlpha = bs;
+        ctx.strokeStyle = "rgba(226, 232, 240, 0.72)";
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(bx, by, 22, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = `rgb(${tr}, ${tg}, ${tb})`;
+        ctx.beginPath();
+        ctx.arc(bx, by, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#f8fafc";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = "#e2e8f0";
+        ctx.textAlign = "center";
+        ctx.fillText("COUNTER-REALITY y", bx, by + 34);
+        ctx.restore();
+      } else if (curParams.predatorSusceptibility > 0.02) {
+        const [bx, by] = toScreen(
+          beacon.predBx * BELIEF_PLANE_R,
+          -beacon.predBy * BELIEF_PLANE_R,
+          vp,
+        );
+        const [pr, pg, pb] = beliefVecRGB(beacon.predBx, beacon.predBy);
+        const isTamed = beacon.predConverted;
+        ctx.save();
+        ctx.globalAlpha = bs;
+        ctx.translate(bx, by);
+        ctx.beginPath();
+        ctx.moveTo(12, 0);
+        ctx.lineTo(-8, -7.5);
+        ctx.lineTo(-3, 0);
+        ctx.lineTo(-8, 7.5);
+        ctx.closePath();
+        ctx.fillStyle = `rgb(${pr}, ${pg}, ${pb})`;
+        ctx.fill();
+        ctx.strokeStyle = isTamed ? "#6ee7b7" : "#fb923c";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.fillStyle = isTamed ? "#6ee7b7" : "#fdba74";
+        ctx.textAlign = "center";
+        ctx.fillText(isTamed ? "PREDATOR · CONVERTED" : "PREDATOR bₚ", 0, -15);
+        ctx.restore();
+      }
+    } else if (curProj === "space" && beacon.active && beacon.strength > 0.02) {
       const [bx, by] = toScreen(beacon.x, beacon.y, vp);
       const bs = beacon.strength;
       const br = beacon.radius * vp.scale * (0.7 + 0.3 * bs);
@@ -474,23 +795,29 @@ export function FieldCanvas({
         ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
         ctx.fillStyle = "#e2e8f0";
         ctx.textAlign = "center";
-        const labelY = by + br + 14 < vp.h - vp.padBottom - 4 ? by + br + 14 : by - br - 8;
+        const preferAbove = by < vp.cy && by - br - 10 > vp.padTop + 12;
+        const labelY = preferAbove
+          ? by - br - 8
+          : by + br + 14 < vp.h - vp.padBottom - 4
+            ? by + br + 14
+            : by - br - 8;
         ctx.fillText("COUNTER-REALITY · DRAG", bx, labelY);
         ctx.restore();
       }
     }
 
-    // 3. Horizontal Peer Filaments (or Layer 2 Precision-Weighted Error Flux!)
-    const peerAlphaScale = curLayer === 2 ? 0.08 : 0.22 - 0.14 * treePresence;
+    // 3. Horizontal Peer Filaments (or Predictive Silence Error Flux when Error Pipes is open!)
+    const peerAlphaScale =
+      errorsOn ? 0.08 : curProj === "belief" ? 0.14 : 0.22 - 0.12 * hierPresence;
     for (const e of edges) {
       if (e.isPrimaryBranch) continue;
       const a = agents[e.from];
       const b = agents[e.to];
-      const [x1, y1] = toScreen(a.x, a.y, vp);
-      const [x2, y2] = toScreen(b.x, b.y, vp);
+      const [x1, y1] = toScreen(disp.x[e.from], disp.y[e.from], vp);
+      const [x2, y2] = toScreen(disp.x[e.to], disp.y[e.to], vp);
       const isTouchingSel = selId !== null && (e.from === selId || e.to === selId);
 
-      if (curLayer === 2) {
+      if (errorsOn) {
         // Predictive Silence: silent when errorFlux ~ 0, bright amber-coral when surprise spikes!
         const flux = clamp(e.errorFlux / 1.1, 0, 1);
         ctx.strokeStyle =
@@ -499,11 +826,11 @@ export function FieldCanvas({
             : "rgba(148, 163, 184, 0.07)";
         ctx.lineWidth = 0.8 + flux * 2.6;
       } else {
-        const isCouncilPeer = treePresence > 0.25 && a.tierDepth === 0 && b.tierDepth === 0;
+        const isCouncilPeer = hierPresence > 0.25 && a.tierDepth === 0 && b.tierDepth === 0;
         ctx.strokeStyle = isTouchingSel
           ? "rgba(226, 232, 240, 0.55)"
           : isCouncilPeer
-            ? `rgba(251, 191, 36, ${0.32 * treePresence * e.weight})`
+            ? `rgba(251, 191, 36, ${0.32 * hierPresence * e.weight})`
             : beliefVecColor(0.5 * (a.sx + b.sx), 0.5 * (a.sy + b.sy), peerAlphaScale * e.weight);
         ctx.lineWidth = isTouchingSel ? 1.5 : isCouncilPeer ? 1.4 : 0.9;
       }
@@ -520,12 +847,10 @@ export function FieldCanvas({
       const parent = agents[e.to];
       const asymFade = clamp((e.asymmetry - 0.05) / 0.22, 0, 1);
       if (asymFade < 0.02) continue;
-      const [px, py] = toScreen(parent.x, parent.y, vp);
-      const [cx, cy] = toScreen(child.x, child.y, vp);
+      const [px, py] = toScreen(disp.x[e.to], disp.y[e.to], vp);
+      const [cx, cy] = toScreen(disp.x[e.from], disp.y[e.from], vp);
       const isTouchingSel = selId !== null && (e.from === selId || e.to === selId);
 
-      const curveMix = 0.52 * (0.25 + 0.75 * child.treeAnchor);
-      const midY = py + (cy - py) * curveMix;
       const tierThickness = parent.tierDepth === 0 ? 3.2 : parent.tierDepth === 1 ? 2.1 : 1.35;
       const lw =
         (isTouchingSel ? tierThickness + 1.2 : tierThickness) *
@@ -535,9 +860,17 @@ export function FieldCanvas({
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(px, py);
-      ctx.bezierCurveTo(px, midY, cx, midY, cx, cy);
+      if (curProj === "tree") {
+        const midY = py + (cy - py) * 0.55;
+        ctx.bezierCurveTo(px, midY, cx, midY, cx, cy);
+      } else {
+        // Gentle organic arc in Free Space / Belief Space
+        const mx = 0.5 * (px + cx) - (cy - py) * 0.14;
+        const my = 0.5 * (py + cy) + (cx - px) * 0.14;
+        ctx.quadraticCurveTo(mx, my, cx, cy);
+      }
 
-      if (curLayer === 2) {
+      if (errorsOn) {
         const flux = clamp(e.errorFlux / 1.0, 0, 1);
         ctx.strokeStyle =
           flux > 0.14
@@ -561,8 +894,32 @@ export function FieldCanvas({
       ctx.restore();
     }
 
-    // 5. Multi-Step G(pi) Imagined-Future Ghost Arcs (for selected mind, or closest threatened minds!)
-    if (curParams.enablePlanning) {
+    // 4B. Belief Space Live PIMO Mask Tethers (dashed violet cord from private b_i to public mask s_i!)
+    if (curProj === "belief") {
+      for (const a of agents) {
+        if (!a.alive || a.maskGap < 0.14) continue;
+        const [bxS, byS] = toScreen(disp.x[a.id], disp.y[a.id], vp);
+        const [sxS, syS] = toScreen(a.sx * BELIEF_PLANE_R, -a.sy * BELIEF_PLANE_R, vp);
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = "rgba(192, 132, 252, 0.82)";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(bxS, byS);
+        ctx.lineTo(sxS, syS);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = beliefVecColor(a.sx, a.sy, 0.95);
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(sxS, syS, 5.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 5. Multi-Step G(pi) Imagined-Future Ghost Arcs (Interaction Space spatial rollouts!)
+    if (curProj === "space" && curParams.enablePlanning) {
       for (const a of agents) {
         if (!a.alive || !a.plan || a.plan.spatialRollouts.length === 0) continue;
         const showThis = selId === a.id || (selId === null && a.id % 3 === 0);
@@ -588,32 +945,34 @@ export function FieldCanvas({
       }
     }
 
-    // 6. Living Motion Trails (scaled smoothly by wingMorph!)
-    for (const a of agents) {
-      if (!a.alive || a.wingMorph < 0.06 || a.trail.length < 2) continue;
-      const tLen = a.trail.length;
-      const spScale = a.wingMorph;
-      for (let b = 0; b < 3; b++) {
-        const sIdx = Math.floor((b * (tLen - 1)) / 3);
-        const eIdx = Math.floor(((b + 1) * (tLen - 1)) / 3);
-        if (eIdx <= sIdx) continue;
-        const frac = (b + 1) / 3;
-        ctx.strokeStyle = beliefVecColor(a.bx, a.by, frac * 0.34 * spScale);
-        ctx.lineWidth = 0.8 + frac * 1.5;
-        ctx.beginPath();
-        const [x0, y0] = toScreen(a.trail[sIdx].x, a.trail[sIdx].y, vp);
-        ctx.moveTo(x0, y0);
-        for (let k = sIdx + 1; k <= eIdx; k++) {
-          const [xk, yk] = toScreen(a.trail[k].x, a.trail[k].y, vp);
-          ctx.lineTo(xk, yk);
+    // 6. Living Motion Trails (Interaction Space only — scaled smoothly by wingMorph!)
+    if (curProj === "space") {
+      for (const a of agents) {
+        if (!a.alive || a.wingMorph < 0.06 || a.trail.length < 2) continue;
+        const tLen = a.trail.length;
+        const spScale = a.wingMorph;
+        for (let b = 0; b < 3; b++) {
+          const sIdx = Math.floor((b * (tLen - 1)) / 3);
+          const eIdx = Math.floor(((b + 1) * (tLen - 1)) / 3);
+          if (eIdx <= sIdx) continue;
+          const frac = (b + 1) / 3;
+          ctx.strokeStyle = beliefVecColor(a.bx, a.by, frac * 0.34 * spScale);
+          ctx.lineWidth = 0.8 + frac * 1.5;
+          ctx.beginPath();
+          const [x0, y0] = toScreen(a.trail[sIdx].x, a.trail[sIdx].y, vp);
+          ctx.moveTo(x0, y0);
+          for (let k = sIdx + 1; k <= eIdx; k++) {
+            const [xk, yk] = toScreen(a.trail[k].x, a.trail[k].y, vp);
+            ctx.lineTo(xk, yk);
+          }
+          ctx.stroke();
         }
-        ctx.stroke();
       }
     }
 
     // 7. 24 100%-Exchangeable Minds (Morphing Orbs <-> Swept Wings + X-Ray Overlays!)
     for (const a of agents) {
-      const [ax, ay] = toScreen(a.x, a.y, vp);
+      const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
       if (!a.alive) {
         // Ghosted knocked-out casualty marker
         ctx.save();
@@ -640,9 +999,9 @@ export function FieldCanvas({
         : isApostate
           ? 2.2
           : a.tierDepth === 0
-            ? 3.2 * treePresence
+            ? 3.0 * hierPresence
             : a.tierDepth === 1
-              ? 1.6 * treePresence
+              ? 1.5 * hierPresence
               : 0;
       const r = (isSel ? 9.8 : 8.2) + authBoost;
 
@@ -650,7 +1009,10 @@ export function FieldCanvas({
 
       // Endogenous Apostate counter-belief radiation field + fiery warning halo!
       if (isApostate) {
-        const radR = Math.max(r + 18, 0.145 * vp.scale * (0.55 + 0.45 * a.hostility));
+        const radR =
+          curProj === "space"
+            ? Math.max(r + 18, 0.145 * vp.scale * (0.55 + 0.45 * a.hostility))
+            : r + 15;
         const aGrad = ctx.createRadialGradient(ax, ay, r * 0.5, ax, ay, radR);
         aGrad.addColorStop(0, `rgba(249, 115, 22, ${0.24 * a.hostility})`);
         aGrad.addColorStop(0.65, `rgba(244, 63, 94, ${0.09 * a.hostility})`);
@@ -675,42 +1037,75 @@ export function FieldCanvas({
         ctx.stroke();
       }
 
-      // Layer 1 (Forces): Live kinetic gradient arrows on selected mind (or representative active minds)
-      if (curLayer === 1 && (isSel || (selId === null && a.id % 4 === 0))) {
-        const sK = 26;
-        drawArrow(
-          ctx,
-          ax,
-          ay,
-          ax + clamp(a.decomp.kinFlock.x * sK, -52, 52),
-          ay + clamp(a.decomp.kinFlock.y * sK, -52, 52),
-          "#38bdf8",
-          1.8,
-        );
-        drawArrow(
-          ctx,
-          ax,
-          ay,
-          ax + clamp(a.decomp.kinBeacon.x * sK, -64, 64),
-          ay + clamp(a.decomp.kinBeacon.y * sK, -64, 64),
-          "#fb923c",
-          2.2,
-        );
-        if (Math.hypot(a.decomp.kinTree.x, a.decomp.kinTree.y) > 0.15) {
+      // Forces (−∇F): Live gradient arrows when the Forces collapsible card is expanded!
+      if (forcesOn && (isSel || (selId === null && a.id % 4 === 0))) {
+        if (curProj === "belief") {
+          const sB = 22;
           drawArrow(
             ctx,
             ax,
             ay,
-            ax + clamp(a.decomp.kinTree.x * sK, -48, 48),
-            ay + clamp(a.decomp.kinTree.y * sK, -48, 48),
-            "#fbbf24",
-            1.6,
+            ax + clamp(a.decomp.fWorld.x * sB, -58, 58),
+            ay - clamp(a.decomp.fWorld.y * sB, -58, 58),
+            "#f8fafc",
+            2.0,
           );
+          drawArrow(
+            ctx,
+            ax,
+            ay,
+            ax + clamp(a.decomp.fPeers.x * sB, -58, 58),
+            ay - clamp(a.decomp.fPeers.y * sB, -58, 58),
+            "#38bdf8",
+            1.8,
+          );
+          if (Math.hypot(a.decomp.fBinary.x, a.decomp.fBinary.y) > 0.12) {
+            drawArrow(
+              ctx,
+              ax,
+              ay,
+              ax + clamp(a.decomp.fBinary.x * sB, -52, 52),
+              ay - clamp(a.decomp.fBinary.y * sB, -52, 52),
+              "#fb7185",
+              1.6,
+            );
+          }
+        } else {
+          const sK = 26;
+          drawArrow(
+            ctx,
+            ax,
+            ay,
+            ax + clamp(a.decomp.kinFlock.x * sK, -52, 52),
+            ay + clamp(a.decomp.kinFlock.y * sK, -52, 52),
+            "#38bdf8",
+            1.8,
+          );
+          drawArrow(
+            ctx,
+            ax,
+            ay,
+            ax + clamp(a.decomp.kinBeacon.x * sK, -64, 64),
+            ay + clamp(a.decomp.kinBeacon.y * sK, -64, 64),
+            "#fb923c",
+            2.2,
+          );
+          if (Math.hypot(a.decomp.kinMentor.x, a.decomp.kinMentor.y) > 0.15) {
+            drawArrow(
+              ctx,
+              ax,
+              ay,
+              ax + clamp(a.decomp.kinMentor.x * sK, -48, 48),
+              ay + clamp(a.decomp.kinMentor.y * sK, -48, 48),
+              "#fbbf24",
+              1.6,
+            );
+          }
         }
       }
 
-      // Layer 2 (Errors): Surprise pulse halo
-      if (curLayer === 2 && a.decomp.xiWorld + a.decomp.xiMask > 0.45) {
+      // Error Pipes (ξ): Surprise pulse halo when the Error Pipes collapsible card is expanded!
+      if (errorsOn && a.decomp.xiWorld + a.decomp.xiMask > 0.45) {
         const er = r + 5 + Math.min(12, (a.decomp.xiWorld + a.decomp.xiMask) * 1.4);
         ctx.strokeStyle = "rgba(251, 146, 60, 0.55)";
         ctx.lineWidth = 1.6;
@@ -759,7 +1154,8 @@ export function FieldCanvas({
         ctx.stroke();
       }
 
-      drawMorphingMind(ctx, ax, ay, r, a.heading, a.wingMorph, a.bx, a.by, a.sx, a.sy, a.maskGap);
+      const renderWing = curProj === "space" ? a.wingMorph : 0;
+      drawMorphingMind(ctx, ax, ay, r, a.heading, renderWing, a.bx, a.by, a.sx, a.sy, a.maskGap);
 
       if (isSel) {
         ctx.strokeStyle = "#ffffff";
@@ -849,36 +1245,52 @@ export function FieldCanvas({
       ctx.restore();
     }
 
-    // 8. Expanding Catalyst Event Shockwave Ripples
-    for (const rip of snap.ripples) {
-      const u = clamp(rip.age / rip.duration, 0, 1);
-      const fade = (1 - u) * (1 - u);
-      if (fade < 0.02) continue;
-      const [rx, ry] = toScreen(rip.x, rip.y, vp);
-      const radius = (0.04 + 0.34 * Math.pow(u, 0.72)) * vp.scale;
+    // 8. Expanding Catalyst Event Shockwave Ripples (Interaction Space)
+    if (curProj === "space") {
+      for (const rip of snap.ripples) {
+        const u = clamp(rip.age / rip.duration, 0, 1);
+        const fade = (1 - u) * (1 - u);
+        if (fade < 0.02) continue;
+        const [rx, ry] = toScreen(rip.x, rip.y, vp);
+        const radius = (0.04 + 0.34 * Math.pow(u, 0.72)) * vp.scale;
 
-      ctx.save();
-      ctx.strokeStyle = `rgba(${rip.color}, ${0.85 * fade})`;
-      ctx.lineWidth = 2.4 * (1 - 0.5 * u);
-      ctx.beginPath();
-      ctx.arc(rx, ry, radius, 0, Math.PI * 2);
-      ctx.stroke();
+        ctx.save();
+        ctx.strokeStyle = `rgba(${rip.color}, ${0.85 * fade})`;
+        ctx.lineWidth = 2.4 * (1 - 0.5 * u);
+        ctx.beginPath();
+        ctx.arc(rx, ry, radius, 0, Math.PI * 2);
+        ctx.stroke();
 
-      ctx.strokeStyle = `rgba(${rip.color}, ${0.38 * fade})`;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.arc(rx, ry, radius * 0.62, 0, Math.PI * 2);
-      ctx.stroke();
+        ctx.strokeStyle = `rgba(${rip.color}, ${0.38 * fade})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(rx, ry, radius * 0.62, 0, Math.PI * 2);
+        ctx.stroke();
 
-      if (u < 0.78) {
-        ctx.font = "650 10px -apple-system, BlinkMacSystemFont, sans-serif";
-        ctx.fillStyle = `rgba(${rip.color}, ${Math.min(1, fade * 1.4)})`;
-        ctx.textAlign = "center";
-        const ty = Math.max(vp.padTop + 14, ry - radius * 0.45 - 12);
-        ctx.fillText(`⚡ ${rip.label}`, rx, ty);
+        if (u < 0.78) {
+          ctx.font = "650 10px -apple-system, BlinkMacSystemFont, sans-serif";
+          ctx.fillStyle = `rgba(${rip.color}, ${Math.min(1, fade * 1.4)})`;
+          ctx.textAlign = "center";
+          const ty = Math.max(vp.padTop + 14, ry - radius * 0.45 - 12);
+          ctx.fillText(`⚡ ${rip.label}`, rx, ty);
+        }
+        ctx.restore();
       }
-      ctx.restore();
     }
+
+    // 9. Explicit Coordinate Caption (directly answers "What do x and y mean?")
+    ctx.save();
+    const axisCaption =
+      curProj === "space"
+        ? "x, y = physical & social proximity (isotropic)  ·  360° hue = private belief b"
+        : curProj === "belief"
+          ? "x, y = private stance b ∈ ℝ² (read-only)  ·  dashed violet = public mask s"
+          : "y = emergent deference tier · x = branch order (read-only · physics unchanged)";
+    ctx.font = "500 10px ui-monospace, SFMono-Regular, monospace";
+    ctx.fillStyle = "rgba(148, 163, 184, 0.68)";
+    ctx.textAlign = "center";
+    ctx.fillText(axisCaption, vp.cx, vp.h - 78);
+    ctx.restore();
   }, []);
 
   useEffect(() => {
@@ -888,7 +1300,17 @@ export function FieldCanvas({
 
   useEffect(() => {
     drawFrame(snapshot, params);
-  }, [drawFrame, snapshot, params, selectedId, layer, hasRightPanel, hasWideLeftPanel]);
+  }, [
+    drawFrame,
+    snapshot,
+    params,
+    selectedId,
+    showForces,
+    showErrors,
+    projection,
+    hasRightPanel,
+    hasWideLeftPanel,
+  ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -898,8 +1320,10 @@ export function FieldCanvas({
     const py = e.clientY - rect.top;
     const vp = vpRef.current;
     const live = latestSnapRef.current;
+    const curProj = uiRef.current.projection;
+    const disp = dispRef.current;
 
-    if (live.beacon.active) {
+    if (curProj === "space" && live.beacon.active) {
       const [bx, by] = toScreen(live.beacon.x, live.beacon.y, vp);
       if (Math.hypot(px - bx, py - by) <= 26) {
         draggingBeaconRef.current = true;
@@ -911,14 +1335,14 @@ export function FieldCanvas({
 
     for (const a of live.agents) {
       if (!a.alive) continue;
-      const [ax, ay] = toScreen(a.x, a.y, vp);
+      const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
       if (Math.hypot(px - ax, py - ay) <= 20) {
         onSelect(a.id);
         return;
       }
     }
 
-    if (live.beacon.active) {
+    if (curProj === "space" && live.beacon.active) {
       const [wx, wy] = toWorld(px, py, vp);
       draggingBeaconRef.current = true;
       onDragBeaconState?.(true);

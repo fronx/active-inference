@@ -26,7 +26,6 @@ export const FIELD_N = 24;
 const LOCAL_K = 8;
 const TRAIL_LEN = 12;
 
-export type TransparencyLayer = 0 | 1 | 2 | 3;
 export type FieldBeaconMode = "reality" | "predator";
 export type FieldEventKind = "prophet" | "wedge" | "edge_leak" | "expose_apex" | "predator_raid";
 
@@ -47,8 +46,6 @@ export interface FieldParams {
   predatorSusceptibility: number;
   /** 0 = shunned POMO minds drift peacefully · 1 = shunned dissenters radicalize into hunting Apostate Predators! */
   apostateDrive: number;
-  /** Visualization lens ONLY: fan nodes vertically by emergent parentId/tierDepth (OFF = Free Space) */
-  treeLayoutLens: boolean;
   /** Interactive canvas beacon: Counter-Reality or autonomous Hunting Predator */
   beaconActive: boolean;
   beaconMode: FieldBeaconMode;
@@ -72,10 +69,10 @@ export interface AgentDecomposition {
   xiWorld: number;
   xiPeers: number;
   xiMask: number;
-  /** Kinetic acceleration vectors in 2D canvas space (for Layer 1 Force Arrows) */
+  /** Kinetic acceleration vectors in 2D interaction space (for Layer 1 Force Arrows) */
   kinFlock: Vec2;
   kinBeacon: Vec2;
-  kinTree: Vec2;
+  kinMentor: Vec2;
 }
 
 export interface FieldAgent {
@@ -124,8 +121,7 @@ export interface FieldAgent {
   hostility: number;
   /** Emergent social lifecycle stage */
   stage: "member" | "pimo" | "pomo" | "apostate";
-  /** Continuous visual state (zero binary mode snaps!) */
-  treeAnchor: number;
+  /** Continuous visual state derived strictly from live kinematics (zero binary mode snaps!) */
   wingMorph: number;
   heading: number;
   /** Live X-Ray force/error decomposition */
@@ -304,7 +300,6 @@ export const DEFAULT_FIELD_PARAMS: FieldParams = {
   enablePlanning: false,
   predatorSusceptibility: 0,
   apostateDrive: 0,
-  treeLayoutLens: true,
   beaconActive: true,
   beaconMode: "predator",
   beaconX: 0.28,
@@ -323,7 +318,7 @@ function emptyDecomp(): AgentDecomposition {
     xiMask: 0,
     kinFlock: { x: 0, y: 0 },
     kinBeacon: { x: 0, y: 0 },
-    kinTree: { x: 0, y: 0 },
+    kinMentor: { x: 0, y: 0 },
   };
 }
 
@@ -380,8 +375,6 @@ export class UnifiedFieldEngine {
   private nextY = new Float64Array(FIELD_N);
   private pageRank = new Float64Array(FIELD_N);
   private pageRankTmp = new Float64Array(FIELD_N);
-  private layoutTargetX = new Float64Array(FIELD_N);
-  private layoutTargetY = new Float64Array(FIELD_N);
   private cachedEdges: FieldEdge[] = [];
   private cachedClusters: FieldClusterHull[] = [];
 
@@ -535,7 +528,6 @@ export class UnifiedFieldEngine {
         hitFlash: 0,
         hostility: 0,
         stage: "member",
-        treeAnchor: 0,
         wingMorph: 0.35,
         heading,
         decomp: emptyDecomp(),
@@ -795,7 +787,6 @@ export class UnifiedFieldEngine {
 
   private rebuildLocalMask(): void {
     const N = FIELD_N;
-    const isElevated = this.params.treeLayoutLens && this.metrics.hierarchyAsymmetry > 0.22;
     const sel = clamp(this.params.bmsSelectivity, 0, 1);
     const dbWeight = 0.14 + 0.72 * sel * sel;
     this.localMask.fill(0);
@@ -808,7 +799,7 @@ export class UnifiedFieldEngine {
         if (j === i || !this.agents[j].alive) continue;
         const b = this.agents[j];
         const dx = b.x - a.x;
-        const dy = (b.y - a.y) * (isElevated ? 0.62 : 1.0);
+        const dy = b.y - a.y;
         const dsx = (b.sx - a.sx) * dbWeight;
         const dsy = (b.sy - a.sy) * dbWeight;
         dists.push({ j, d2: dx * dx + dy * dy + dsx * dsx + dsy * dsy });
@@ -1157,14 +1148,17 @@ export class UnifiedFieldEngine {
       const boundaryVec = uWeight > 0.05 ? Math.hypot(uxSum, uySum) / uWeight : 0.9;
       const radialDist = Math.hypot((a.x - flockCx) / 1.35, (a.y - flockCy) / 0.85);
       const geoExposure = clamp(0.62 * boundaryVec + 0.55 * clamp(radialDist / 0.38, 0, 1), 0.02, 1.0);
-      const filteredSubExp = subExpDen > 0.05 ? (subExpNum / subExpDen) * 0.40 : 0.88;
-      const filterWeight = clamp(subExpDen / 0.45, 0, 1);
+      const filteredSubExp = subExpDen > 0.05 ? (subExpNum / subExpDen) * 0.40 : geoExposure;
+      const filterWeight = clamp(subExpDen / 0.48, 0, 1);
       const bubbleExposure = clamp(
-        (1 - filterWeight) * 0.88 + filterWeight * filteredSubExp - 0.55 * Math.max(0, a.authority - 1 / N),
+        (1 - filterWeight) * geoExposure +
+          filterWeight * filteredSubExp -
+          0.52 * Math.max(0, a.authority - 1 / N),
         0.02,
         1.0,
       );
-      const targetExposure = (1 - a.treeAnchor) * geoExposure + a.treeAnchor * bubbleExposure;
+      const targetExposure =
+        filterWeight > 0.02 ? Math.min(geoExposure, bubbleExposure) : geoExposure;
       a.exposure = clamp(a.exposure + dt * 1.9 * (targetExposure - a.exposure), 0.02, 1.0);
 
       // Unbiased isotropic noisy world contact (centered at origin (0,0) -> 100% 360° belief-symmetric!)
@@ -1419,10 +1413,9 @@ export class UnifiedFieldEngine {
       }
     }
 
-    // 3. Unified Living Flight + Multi-Step G(pi) Steering + Optional Tree Layout Lens
-    const hierAnchor = P.treeLayoutLens
-      ? clamp((this.metrics.hierarchyAsymmetry - 0.16) / 0.42, 0, 1)
-      : 0;
+    // 3. 100% Pure Isotropic 2D Free-Space Kinematics + Multi-Step G(pi) Steering (ZERO layout spring!)
+    const hierFreeze =
+      clamp((this.metrics.hierarchyAsymmetry - 0.14) / 0.52, 0, 1) * (0.28 + 0.72 * confAmt);
 
     for (let i = 0; i < N; i++) {
       const a = this.agents[i];
@@ -1431,11 +1424,9 @@ export class UnifiedFieldEngine {
       const predAy = this.nextVy[i];
       const rowOff = i * N;
 
-      const connectedFrac =
-        a.hostility > 0.42 ? 0 : clamp((a.inTrust + a.outTrust) * 2.4, 0, 1);
-      const anchor = hierAnchor * connectedFrac;
-      const flyFrac = (1 - anchor) * (1 - anchor);
-      a.treeAnchor = clamp(a.treeAnchor + dt * 3.8 * (anchor - a.treeAnchor), 0, 1);
+      const isFreeOutcast = (a.inTrust < 0.20 && a.outTrust < 0.24) || a.hostility > 0.42;
+      const localFreeze = isFreeOutcast ? 0 : hierFreeze;
+      const flyFrac = 1 - localFreeze;
 
       let nbW = 0;
       let nbVx = 0;
@@ -1444,6 +1435,8 @@ export class UnifiedFieldEngine {
       let nbY = 0;
       let sepX = 0;
       let sepY = 0;
+      let mentorAx = 0;
+      let mentorAy = 0;
 
       for (let j = 0; j < N; j++) {
         if (i === j || !this.agents[j].alive) continue;
@@ -1455,7 +1448,9 @@ export class UnifiedFieldEngine {
         const ux = dx / d;
         const uy = dy / d;
 
-        const bond = 0.5 * (this.W[rowOff + j] + this.W[j * N + i]);
+        const wij = this.W[rowOff + j];
+        const wji = this.W[j * N + i];
+        const bond = 0.5 * (wij + wji);
         if (this.localMask[rowOff + j] === 1 && bond > 0.24) {
           nbW += bond;
           nbVx += bond * b.vx;
@@ -1468,7 +1463,16 @@ export class UnifiedFieldEngine {
           sepY -= rep * uy;
         }
 
-        const rMin = 0.10 + 0.055 * anchor;
+        // Organic 2D mentor gravity: deferring subordinates naturally form concentric shells around trusted mentors!
+        const deferAsym = Math.max(0, wij - wji);
+        if (this.localMask[rowOff + j] === 1 && deferAsym > 0.08 && !isFreeOutcast) {
+          const rOrbit = 0.135;
+          const radPull = (d - rOrbit) * 3.4 * deferAsym;
+          mentorAx += radPull * ux;
+          mentorAy += radPull * uy;
+        }
+
+        const rMin = 0.105 + 0.03 * localFreeze;
         if (d < rMin) {
           const push = (rMin - d) * 6.0;
           sepX -= push * ux;
@@ -1478,27 +1482,30 @@ export class UnifiedFieldEngine {
 
       let flockAx = sepX;
       let flockAy = sepY;
-      if (nbW > 0.05 && flyFrac > 0.05) {
+      if (nbW > 0.05) {
         const avgVx = nbVx / nbW;
         const avgVy = nbVy / nbW;
         const avgX = nbX / nbW;
         const avgY = nbY / nbW;
-        flockAx += flyFrac * (3.6 * (avgVx - a.vx) + 1.45 * (avgX - a.x));
-        flockAy += flyFrac * (3.6 * (avgVy - a.vy) + 1.45 * (avgY - a.y));
+        const alignGain = 3.6 * (0.25 + 0.75 * flyFrac);
+        const cohGain = 1.45 * (0.65 + 0.35 * flyFrac);
+        flockAx += alignGain * (avgVx - a.vx) + cohGain * (avgX - a.x);
+        flockAy += alignGain * (avgVy - a.vy) + cohGain * (avgY - a.y);
       }
 
-      const reunitePull = flyFrac * clamp((0.55 - selAmt) / 0.55, 0, 1) * 0.42;
+      // Gentle arena recentering when open/trusting or calm concentric core settling under high hierarchy
+      const reunitePull =
+        (flyFrac * clamp((0.55 - selAmt) / 0.55, 0, 1) * 0.42) +
+        (localFreeze > 0.12 ? 0.55 * localFreeze * (a.tierDepth === 0 ? 1.8 : 0.45) : 0);
       if (reunitePull > 0.01) {
         flockAx += -reunitePull * a.x;
         flockAy += -reunitePull * a.y;
       }
 
-      let treeAx = 0;
-      let treeAy = 0;
-      if (anchor > 0.02) {
-        const kTree = 5.6 * anchor;
-        treeAx = kTree * (this.layoutTargetX[i] - a.x) - 4.6 * anchor * a.vx;
-        treeAy = kTree * (this.layoutTargetY[i] - a.y) - 4.6 * anchor * a.vy;
+      // Rigid conformist orthodoxies naturally damp free flight into a calm breathing concentric shell
+      if (localFreeze > 0.05) {
+        mentorAx -= 3.6 * localFreeze * a.vx;
+        mentorAy -= 3.6 * localFreeze * a.vy;
       }
 
       // Anticipatory G(pi) spatial steering (adds lookahead evasion BEFORE the falcon arrives!)
@@ -1539,10 +1546,10 @@ export class UnifiedFieldEngine {
         beaconAy += 3.2 * (swoopY - a.vy);
       }
 
-      let ax = flockAx + treeAx + beaconAx;
-      let ay = flockAy + treeAy + beaconAy;
+      let ax = flockAx + mentorAx + beaconAx;
+      let ay = flockAy + mentorAy + beaconAy;
 
-      if (flyFrac > 0.18) {
+      if (flyFrac > 0.16) {
         const sp = Math.hypot(a.vx, a.vy);
         const targetSp = (selAmt > 0.7 ? 0.17 : 0.30) * flyFrac;
         if (sp < 0.04) {
@@ -1568,8 +1575,8 @@ export class UnifiedFieldEngine {
       a.decomp.kinFlock.y = flockAy;
       a.decomp.kinBeacon.x = beaconAx;
       a.decomp.kinBeacon.y = beaconAy;
-      a.decomp.kinTree.x = treeAx;
-      a.decomp.kinTree.y = treeAy;
+      a.decomp.kinMentor.x = mentorAx;
+      a.decomp.kinMentor.y = mentorAy;
 
       const vxNew = clamp(a.vx + dt * ax, -0.68, 0.68);
       const vyNew = clamp(a.vy + dt * ay, -0.68, 0.68);
@@ -1602,8 +1609,7 @@ export class UnifiedFieldEngine {
         a.heading += diffAng * Math.min(1, dt * 10);
       }
       const isIso = a.inTrust < 0.20 && a.outTrust < 0.24;
-      const freeFactor = isIso || a.hostility > 0.42 ? 1 : 1 - a.treeAnchor;
-      const targetWing = clamp(freeFactor * clamp((sp - 0.035) / 0.11, 0, 1), 0, 1);
+      const targetWing = clamp((sp - 0.04) / 0.11, 0, 1);
       a.wingMorph = clamp(a.wingMorph + dt * 4.5 * (targetWing - a.wingMorph), 0, 1);
 
       // Update endogenous PIMO -> POMO -> Apostate hostility lifecycle!
@@ -1793,15 +1799,11 @@ export class UnifiedFieldEngine {
     }
 
     let maxDepth = 0;
-    const byDepth: number[][] = [];
     for (let i = 0; i < N; i++) {
       const ag = this.agents[i];
       if (!ag.alive) continue;
-      // Do not promote shunned outcasts or active Apostates onto the Apex root row (d = 0)!
       if (ag.parentId < 0 && ((ag.inTrust < 0.20 && ag.outTrust < 0.24) || ag.hostility > 0.42)) {
         ag.tierDepth = 0;
-        this.layoutTargetX[i] = ag.x;
-        this.layoutTargetY[i] = ag.y;
         continue;
       }
       let depth = 0;
@@ -1814,38 +1816,6 @@ export class UnifiedFieldEngine {
       }
       ag.tierDepth = depth;
       if (depth > maxDepth) maxDepth = depth;
-      while (byDepth.length <= depth) byDepth.push([]);
-      byDepth[depth].push(i);
-    }
-
-    const totalLevels = Math.max(1, maxDepth);
-    for (let d = 0; d <= maxDepth; d++) {
-      const row = byDepth[d] ?? [];
-      row.sort((ia, ib) => {
-        const pa = this.agents[ia].parentId;
-        const pb = this.agents[ib].parentId;
-        const xa = pa >= 0 ? this.layoutTargetX[pa] : this.agents[ia].x;
-        const xb = pb >= 0 ? this.layoutTargetX[pb] : this.agents[ib].x;
-        return Math.abs(xa - xb) > 0.02 ? xa - xb : ia - ib;
-      });
-      const count = row.length;
-      const width = d === 0 ? Math.min(0.36, (count - 1) * 0.20) : Math.min(1.26, (count - 1) * 0.18);
-      const yLevel = -0.33 + (d / Math.max(1, totalLevels)) * 0.64;
-      for (let idx = 0; idx < count; idx++) {
-        const id = row[idx];
-        const pa = this.agents[id].parentId;
-        const frac = count === 1 ? 0 : idx / (count - 1) - 0.5;
-        const arch = d > 0 ? (0.25 - frac * frac) * 0.05 : 0;
-        // If a deep tier has only 1-2 leaves, keep each leaf anchored gracefully beneath its own parent
-        // instead of pulling it all the way to x = 0 across the canvas!
-        if (d >= 2 && count <= 2 && pa >= 0) {
-          const offset = count === 1 ? 0 : (idx === 0 ? -0.09 : 0.09);
-          this.layoutTargetX[id] = clamp(this.layoutTargetX[pa] + offset, -0.66, 0.66);
-        } else {
-          this.layoutTargetX[id] = frac * width;
-        }
-        this.layoutTargetY[id] = clamp(yLevel - arch, -0.35, 0.33);
-      }
     }
 
     // 4. Emergent Clusters purely via BFS on mutual trust W_ij > 0.38 + 2D Covariance Dimensionality
@@ -2095,7 +2065,7 @@ export class UnifiedFieldEngine {
           xiMask: a.decomp.xiMask,
           kinFlock: { ...a.decomp.kinFlock },
           kinBeacon: { ...a.decomp.kinBeacon },
-          kinTree: { ...a.decomp.kinTree },
+          kinMentor: { ...a.decomp.kinMentor },
         },
       })),
       edges: this.cachedEdges,

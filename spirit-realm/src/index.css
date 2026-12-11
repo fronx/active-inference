@@ -262,6 +262,52 @@ body,
   border-color: rgba(248, 250, 252, 0.32);
 }
 
+/* Read-Only Camera Projection Pill (Floating Top-Center of Canvas) */
+.sr-proj-bar {
+  position: absolute;
+  top: 76px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 4px 3px 10px;
+  border-radius: 999px;
+  background: rgba(11, 17, 30, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  z-index: 16;
+  white-space: nowrap;
+}
+
+.sr-proj-label {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+  margin-right: 4px;
+}
+
+.sr-proj-bar button {
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 550;
+  padding: 4px 10px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.sr-proj-bar button:hover {
+  color: #f8fafc;
+}
+
+.sr-proj-bar button.active {
+  background: rgba(56, 189, 248, 0.22);
+  color: #e0f2fe;
+}
+
 /* Left Tour / Sandbox Sidebar */
 .sr-sidebar {
   position: absolute;
@@ -1250,6 +1296,159 @@ body,
   border-color: rgba(56, 189, 248, 0.38);
 }
 
+/* Unified Collapsible Right Lens Sidebar (PiPs + Mind + Forces + Errors + Bowls) */
+.sr-right-dock {
+  position: absolute;
+  top: 76px;
+  right: 14px;
+  bottom: 80px;
+  width: 288px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  z-index: 16;
+  padding-right: 1px;
+}
+
+.sr-right-dock::-webkit-scrollbar {
+  width: 4px;
+}
+
+.sr-right-dock::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 999px;
+}
+
+.sr-pip-card {
+  background: rgba(11, 17, 30, 0.90);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 11px;
+  overflow: hidden;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease;
+}
+
+.sr-pip-card.active-overlay {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.sr-pip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.sr-pip-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  padding: 1px 2px;
+}
+
+.sr-pip-toggle:hover {
+  color: #e0f2fe;
+}
+
+.sr-pip-caret {
+  font-size: 10px;
+  color: #94a3b8;
+  width: 10px;
+  text-align: center;
+}
+
+.sr-pip-sub {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 500;
+  color: #94a3b8;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.sr-pip-expand {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.78);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.25;
+}
+
+.sr-pip-expand:hover,
+.sr-pip-expand.active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(103, 232, 249, 0.55);
+  color: #ffffff;
+}
+
+.sr-pip-badge {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #64748b;
+}
+
+.sr-pip-badge.live {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(103, 232, 249, 0.55);
+  color: #bae6fd;
+}
+
+.sr-pip-body {
+  padding: 6px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sr-pip-canvas {
+  display: block;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  cursor: pointer;
+}
+
+.sr-pip-caption {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.5px;
+  color: #64748b;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.sr-pip-content {
+  padding: 8px 9px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.10);
+}
+
+.sr-pip-mini-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: #94a3b8;
+  margin-bottom: 1px;
+}
+
 /* Right Node & X-Ray Inspector */
 .sr-inspector {
   position: absolute;
@@ -1726,7 +1925,7 @@ body,
   width: 290px;
   border-radius: 14px;
   padding: 14px;
-  z-index: 25;
+  z-index: 30;
 }
 
 .sr-key-diagram {

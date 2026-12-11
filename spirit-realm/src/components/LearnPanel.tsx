@@ -4,6 +4,7 @@ import type {
   FieldParams,
   FieldSnapshot,
 } from "../engine/fieldEngine";
+import type { ViewProjection } from "./FieldCanvas";
 import {
   BeliefCompass2DSvg,
   BmsSigmoidCliffSvg,
@@ -26,8 +27,10 @@ interface Props {
   snapshot: FieldSnapshot;
   W: Float64Array;
   selectedId: number | null;
+  projection: ViewProjection;
   activeMorphLabel: string | null;
   onSelectAgent: (id: number | null) => void;
+  onChangeProjection: (p: ViewProjection) => void;
   onTransitionTo: (req: FieldTransitionRequest) => void;
   onChangeParams: (patch: Partial<FieldParams>, reset?: boolean) => void;
   onTriggerEvent: (kind: FieldEventKind) => void;
@@ -181,8 +184,10 @@ export function LearnPanel({
   snapshot,
   W,
   selectedId,
+  projection,
   activeMorphLabel,
   onSelectAgent,
+  onChangeProjection,
   onTransitionTo,
   onChangeParams,
   onTriggerEvent,
@@ -356,7 +361,8 @@ export function LearnPanel({
   const deferralOn = params.certaintyFeedback > 0.45;
   const planOn = params.enablePlanning;
   const recipOn = params.predatorSusceptibility > 0.35 || params.apostateDrive > 0.35;
-  const lensOn = params.treeLayoutLens;
+  const nextProj: ViewProjection =
+    projection === "space" ? "belief" : projection === "belief" ? "tree" : "space";
 
   return (
     <aside className="sr-sidebar sr-learn-panel">
@@ -905,14 +911,18 @@ export function LearnPanel({
 
               <button
                 type="button"
-                className={`sr-composer-row lens${lensOn ? " on" : ""}`}
-                onClick={() => onChangeParams({ treeLayoutLens: !lensOn })}
+                className={`sr-composer-row lens${projection !== "space" ? " on" : ""}`}
+                onClick={() => onChangeProjection(nextProj)}
               >
                 <div>
-                  <strong>Visual Lens: Tree Layout</strong>
-                  <span>OFF = Free Space (Hier {Math.round(m.hierarchyAsymmetry * 100)}%)</span>
+                  <strong>Read-Only View Projection</strong>
+                  <span>
+                    Zero physics feedback (Hier {Math.round(m.hierarchyAsymmetry * 100)}%)
+                  </span>
                 </div>
-                <span className="sr-toggle-pill">{lensOn ? "TREE" : "FREE"}</span>
+                <span className="sr-toggle-pill">
+                  {projection === "space" ? "SPACE" : projection === "belief" ? "BELIEF" : "TREE"}
+                </span>
               </button>
             </div>
 

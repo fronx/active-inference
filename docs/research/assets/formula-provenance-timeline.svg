@@ -1,0 +1,243 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1064 626" width="1064" height="626" role="img" aria-label="Provenance Composition and Free Constants Breakdown Across Milestones">
+  <rect width="1064" height="626" rx="14" fill="#0b101b" />
+
+  <!-- Header -->
+  <text x="28" y="36" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="19.5" font-weight="700">Provenance Composition &amp; Free-Constant (DoF) Collapse Across Milestones</text>
+  <text x="28" y="58" fill="#94a3b8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12">T3 graft debt collapses from 47.0 (1a) → 26.0 (1b) → 6.0 (1c Pass 0) → 0.0 (1c Pass 1, -100%) while expanding to 13 verified phenomena</text>
+
+  <!-- Left Panel: Terms -->
+  <rect x="28" y="86" width="496" height="470" rx="10" fill="#111827" stroke="#1f2937" stroke-width="1.2" />
+  <text x="44" y="112" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="13.5" font-weight="700">Dynamical Terms by Tier &amp; VFE Purity</text>
+  <text x="44" y="128" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">VFE Purity = (|T0| + |T1|) / |Total Terms|</text>
+
+  
+        <line x1="182.0" y1="140" x2="182.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="none" />
+        <text x="182.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">0</text>
+        <line x1="239.0" y1="140" x2="239.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="239.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">5</text>
+        <line x1="296.0" y1="140" x2="296.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="296.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">10</text>
+        <line x1="353.0" y1="140" x2="353.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="353.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">15</text>
+        <line x1="410.0" y1="140" x2="410.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="410.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">20</text>
+  
+        <g>
+          
+          <text x="44" y="168" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">Level 1a</text>
+          <text x="44" y="182" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9">Sandbox · BASELINE</text>
+          
+          <rect x="182.0" y="156" width="55.8" height="28" rx="3" fill="#38bdf8" />
+          <text x="210.5" y="174" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">5</text>
+          <rect x="239.0" y="156" width="21.6" height="28" rx="3" fill="#2dd4bf" />
+          <text x="250.4" y="174" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">2</text>
+          <rect x="261.8" y="156" width="21.6" height="28" rx="3" fill="#a78bfa" />
+          <text x="273.2" y="174" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">2</text>
+          <rect x="284.6" y="156" width="67.2" height="28" rx="3" fill="#fb7185" />
+          <text x="318.8" y="174" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">6</text>
+          <text x="422" y="168" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700">15 terms</text>
+          <text x="422" y="182" fill="#2dd4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">47% T0+T1</text>
+        </g>
+        <g>
+          
+          <text x="44" y="230" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">Step A</text>
+          <text x="44" y="244" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9">Minimal · REDUCE</text>
+          
+          <rect x="182.0" y="218" width="55.8" height="28" rx="3" fill="#38bdf8" />
+          <text x="210.5" y="236" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">5</text>
+          <rect x="239.0" y="218" width="21.6" height="28" rx="3" fill="#2dd4bf" />
+          <text x="250.4" y="236" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">2</text>
+          <rect x="261.8" y="218" width="33.0" height="28" rx="3" fill="#a78bfa" />
+          <text x="278.9" y="236" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">3</text>
+          <text x="422" y="230" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700">10 terms</text>
+          <text x="422" y="244" fill="#2dd4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">70% T0+T1</text>
+        </g>
+        <g>
+          
+          <text x="44" y="292" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">Level 1b</text>
+          <text x="44" y="306" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9">Flocks · EXPAND</text>
+          
+          <rect x="182.0" y="280" width="78.6" height="28" rx="3" fill="#38bdf8" />
+          <text x="221.9" y="298" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">7</text>
+          <rect x="261.8" y="280" width="21.6" height="28" rx="3" fill="#2dd4bf" />
+          <text x="273.2" y="298" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">2</text>
+          <rect x="284.6" y="280" width="33.0" height="28" rx="3" fill="#a78bfa" />
+          <text x="301.7" y="298" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">3</text>
+          <rect x="318.8" y="280" width="55.8" height="28" rx="3" fill="#fb7185" />
+          <text x="347.3" y="298" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">5</text>
+          <text x="422" y="292" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700">17 terms</text>
+          <text x="422" y="306" fill="#2dd4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">53% T0+T1</text>
+        </g>
+        <g>
+          
+          <text x="44" y="354" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">L2 Proto*</text>
+          <text x="44" y="368" fill="#f87171" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9">Side-branch · EXPAND</text>
+          
+          <rect x="182.0" y="342" width="44.4" height="28" rx="3" fill="#38bdf8" />
+          <text x="204.8" y="360" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">4</text>
+          <rect x="227.6" y="342" width="33.0" height="28" rx="3" fill="#2dd4bf" />
+          <text x="244.7" y="360" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">3</text>
+          <rect x="261.8" y="342" width="21.6" height="28" rx="3" fill="#a78bfa" />
+          <text x="273.2" y="360" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">2</text>
+          <rect x="284.6" y="342" width="55.8" height="28" rx="3" fill="#fb7185" />
+          <text x="313.1" y="360" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">5</text>
+          <text x="422" y="354" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700">14 terms</text>
+          <text x="422" y="368" fill="#2dd4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">50% T0+T1</text>
+        </g>
+        <g>
+          
+          <text x="44" y="416" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">Level 1c (P0)</text>
+          <text x="44" y="430" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9">Bare World · REDUCE</text>
+          
+          <rect x="182.0" y="404" width="90.0" height="28" rx="3" fill="#38bdf8" />
+          <text x="227.6" y="422" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">8</text>
+          <rect x="273.2" y="404" width="33.0" height="28" rx="3" fill="#2dd4bf" />
+          <text x="290.3" y="422" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">3</text>
+          <rect x="307.4" y="404" width="44.4" height="28" rx="3" fill="#a78bfa" />
+          <text x="330.2" y="422" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">4</text>
+          <rect x="353.0" y="404" width="10.2" height="28" rx="3" fill="#fb7185" />
+          <text x="358.7" y="422" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9" font-weight="800">1</text>
+          <text x="422" y="416" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700">16 terms</text>
+          <text x="422" y="430" fill="#2dd4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">69% T0+T1</text>
+        </g>
+        <g>
+          <rect x="36" y="457" width="480" height="46" rx="8" fill="#34d399" fill-opacity="0.08" stroke="#34d399" stroke-opacity="0.4" stroke-width="1" />
+          <text x="44" y="478" fill="#34d399" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">Level 1c (P1)</text>
+          <text x="44" y="492" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9">Zero-Debt · REDUCE</text>
+          
+          <rect x="182.0" y="466" width="90.0" height="28" rx="3" fill="#38bdf8" />
+          <text x="227.6" y="484" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">8</text>
+          <rect x="273.2" y="466" width="33.0" height="28" rx="3" fill="#2dd4bf" />
+          <text x="290.3" y="484" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">3</text>
+          <rect x="307.4" y="466" width="44.4" height="28" rx="3" fill="#a78bfa" />
+          <text x="330.2" y="484" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="800">4</text>
+          <text x="422" y="478" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700">15 terms</text>
+          <text x="422" y="492" fill="#2dd4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">73% T0+T1</text>
+        </g>
+
+  <!-- Right Panel: DoF + Graft Debt -->
+  <rect x="540" y="86" width="496" height="470" rx="10" fill="#111827" stroke="#1f2937" stroke-width="1.2" />
+  <text x="556" y="112" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="13.5" font-weight="700">Free Constants (DoF) by Tier &amp; Graft Debt Score</text>
+  <text x="556" y="128" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">Graft Debt = 3·|T3| + 0.5·DoF(T3) · lower is cleaner</text>
+
+  
+        <line x1="642.0" y1="140" x2="642.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="none" />
+        <text x="642.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">0</text>
+        <line x1="710.0" y1="140" x2="710.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="710.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">25</text>
+        <line x1="778.0" y1="140" x2="778.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="778.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">50</text>
+        <line x1="846.0" y1="140" x2="846.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="846.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">75</text>
+        <line x1="914.0" y1="140" x2="914.0" y2="528" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="914.0" y="544" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">100</text>
+  
+        <g>
+          
+          <text x="556" y="168" fill="#cbd5e1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="700">Level 1a</text>
+          <text x="556" y="182" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">96 DoF</text>
+          
+          <rect x="642.0" y="156" width="61.4" height="28" rx="3" fill="#38bdf8" />
+          <text x="673.3" y="174" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">23</text>
+          <rect x="704.6" y="156" width="26.0" height="28" rx="3" fill="#2dd4bf" />
+          <text x="718.2" y="174" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">10</text>
+          <rect x="731.8" y="156" width="12.4" height="28" rx="3" fill="#a78bfa" />
+          <text x="738.6" y="174" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="8.5" font-weight="800">5</text>
+          <rect x="745.4" y="156" width="156.6" height="28" rx="3" fill="#fb7185" />
+          <text x="824.2" y="174" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">58</text>
+          <rect x="926" y="158" width="96" height="24" rx="5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.6" stroke-width="1" />
+          <text x="974" y="173.5" text-anchor="middle" fill="#fb7185" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700">Debt 47.0</text>
+        </g>
+        <g>
+          
+          <text x="556" y="230" fill="#cbd5e1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="700">Step A</text>
+          <text x="556" y="244" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">25 DoF</text>
+          
+          <rect x="642.0" y="218" width="28.7" height="28" rx="3" fill="#38bdf8" />
+          <text x="657.0" y="236" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">11</text>
+          <rect x="671.9" y="218" width="20.6" height="28" rx="3" fill="#2dd4bf" />
+          <text x="682.8" y="236" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">8</text>
+          <rect x="693.7" y="218" width="15.1" height="28" rx="3" fill="#a78bfa" />
+          <text x="701.8" y="236" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="8.5" font-weight="800">6</text>
+          <rect x="926" y="220" width="96" height="24" rx="5" fill="#34d399" fill-opacity="0.16" stroke="#34d399" stroke-opacity="0.6" stroke-width="1" />
+          <text x="974" y="235.5" text-anchor="middle" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700">Debt 0.0</text>
+        </g>
+        <g>
+          
+          <text x="556" y="292" fill="#cbd5e1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="700">Level 1b</text>
+          <text x="556" y="306" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">48 DoF</text>
+          
+          <rect x="642.0" y="280" width="26.0" height="28" rx="3" fill="#38bdf8" />
+          <text x="655.6" y="298" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">10</text>
+          <rect x="669.2" y="280" width="26.0" height="28" rx="3" fill="#2dd4bf" />
+          <text x="682.8" y="298" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">10</text>
+          <rect x="696.4" y="280" width="15.1" height="28" rx="3" fill="#a78bfa" />
+          <text x="704.6" y="298" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="8.5" font-weight="800">6</text>
+          <rect x="712.7" y="280" width="58.6" height="28" rx="3" fill="#fb7185" />
+          <text x="742.6" y="298" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">22</text>
+          <rect x="926" y="282" width="96" height="24" rx="5" fill="#fbbf24" fill-opacity="0.16" stroke="#fbbf24" stroke-opacity="0.6" stroke-width="1" />
+          <text x="974" y="297.5" text-anchor="middle" fill="#fbbf24" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700">Debt 26.0</text>
+        </g>
+        <g>
+          
+          <text x="556" y="354" fill="#cbd5e1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="700">L2 Proto*</text>
+          <text x="556" y="368" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">72 DoF</text>
+          
+          <rect x="642.0" y="342" width="31.4" height="28" rx="3" fill="#38bdf8" />
+          <text x="658.3" y="360" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">12</text>
+          <rect x="674.6" y="342" width="42.3" height="28" rx="3" fill="#2dd4bf" />
+          <text x="696.4" y="360" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">16</text>
+          <rect x="718.2" y="342" width="9.7" height="28" rx="3" fill="#a78bfa" />
+          <text x="723.6" y="360" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="8.5" font-weight="800">4</text>
+          <rect x="729.0" y="342" width="107.6" height="28" rx="3" fill="#fb7185" />
+          <text x="783.4" y="360" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">40</text>
+          <rect x="926" y="344" width="96" height="24" rx="5" fill="#fb7185" fill-opacity="0.16" stroke="#fb7185" stroke-opacity="0.6" stroke-width="1" />
+          <text x="974" y="359.5" text-anchor="middle" fill="#fb7185" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700">Debt 35.0</text>
+        </g>
+        <g>
+          
+          <text x="556" y="416" fill="#cbd5e1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="700">Level 1c (P0)</text>
+          <text x="556" y="430" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">42 DoF</text>
+          
+          <rect x="642.0" y="404" width="28.7" height="28" rx="3" fill="#38bdf8" />
+          <text x="657.0" y="422" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">11</text>
+          <rect x="671.9" y="404" width="45.0" height="28" rx="3" fill="#2dd4bf" />
+          <text x="695.0" y="422" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">17</text>
+          <rect x="718.2" y="404" width="20.6" height="28" rx="3" fill="#a78bfa" />
+          <text x="729.0" y="422" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">8</text>
+          <rect x="739.9" y="404" width="15.1" height="28" rx="3" fill="#fb7185" />
+          <text x="748.1" y="422" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="8.5" font-weight="800">6</text>
+          <rect x="926" y="406" width="96" height="24" rx="5" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.6" stroke-width="1" />
+          <text x="974" y="421.5" text-anchor="middle" fill="#2dd4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700">Debt 6.0</text>
+        </g>
+        <g>
+          <rect x="548" y="457" width="480" height="46" rx="8" fill="#34d399" fill-opacity="0.08" stroke="#34d399" stroke-opacity="0.4" stroke-width="1" />
+          <text x="556" y="478" fill="#34d399" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="700">Level 1c (P1)</text>
+          <text x="556" y="492" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">34 DoF</text>
+          
+          <rect x="642.0" y="466" width="28.7" height="28" rx="3" fill="#38bdf8" />
+          <text x="657.0" y="484" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">11</text>
+          <rect x="671.9" y="466" width="42.3" height="28" rx="3" fill="#2dd4bf" />
+          <text x="693.7" y="484" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">16</text>
+          <rect x="715.4" y="466" width="17.8" height="28" rx="3" fill="#a78bfa" />
+          <text x="725.0" y="484" text-anchor="middle" fill="#090d16" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="800">7</text>
+          <rect x="926" y="468" width="96" height="24" rx="5" fill="#34d399" fill-opacity="0.16" stroke="#34d399" stroke-opacity="0.6" stroke-width="1" />
+          <text x="974" y="483.5" text-anchor="middle" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700">Debt 0.0</text>
+        </g>
+
+  <!-- Footer Legend & Notes -->
+  <g transform="translate(28, 584)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11">
+    
+        <rect x="0" y="-9" width="11" height="11" rx="2.5" fill="#38bdf8" />
+        <text x="17" y="1" fill="#cbd5e1">T0 Pure VFE</text>
+        <rect x="136" y="-9" width="11" height="11" rx="2.5" fill="#2dd4bf" />
+        <text x="153" y="1" fill="#cbd5e1">T1 World Physics</text>
+        <rect x="272" y="-9" width="11" height="11" rx="2.5" fill="#a78bfa" />
+        <text x="289" y="1" fill="#cbd5e1">T2 Explicit Prior</text>
+        <rect x="408" y="-9" width="11" height="11" rx="2.5" fill="#fb7185" />
+        <text x="425" y="1" fill="#cbd5e1">T3 Graft Debt</text>
+    <text x="1008" y="1" text-anchor="end" fill="#f87171" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">*L2 Proto is an earlier Step-A side-branch (consecutive-EXPAND flagged)</text>
+  </g>
+  <text x="28" y="608" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">Generated directly from spirit-realm/src/engine/formulaLedger.ts via node scripts/generate_formula_visuals.mjs</text>
+</svg>

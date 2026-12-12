@@ -1,0 +1,227 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 620" width="1040" height="620" role="img" aria-label="Complexity vs. Emergence Pareto Trajectory">
+  <defs>
+    <linearGradient id="pareto-glow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.18" />
+      <stop offset="65%" stop-color="#34d399" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0" />
+    </linearGradient>
+    <marker id="arr-reduce" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34d399" />
+    </marker>
+    <marker id="arr-expand" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#fbbf24" />
+    </marker>
+    <marker id="arr-illegal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#f87171" />
+    </marker>
+  </defs>
+
+  <rect width="1040" height="620" rx="14" fill="#0b101b" />
+
+  <!-- Header -->
+  <text x="36" y="38" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="20" font-weight="700">Complexity vs. Emergence Pareto Trajectory</text>
+  <text x="36" y="60" fill="#94a3b8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12">Main causal-reduction spine (1a → Step A → 1b → 1c Pass 0 → 1c Pass 1: ZERO T3 debt, 13 verified phenomena) plus flagged Level 2 side-branch</text>
+
+  <!-- Plot Container -->
+  <rect x="84" y="92" width="916" height="440" rx="8" fill="#0f172a" stroke="#1f2937" stroke-width="1.2" />
+  <rect x="84" y="92" width="260" height="165" rx="8" fill="url(#pareto-glow)" />
+
+  <!-- Gridlines -->
+  
+        <line x1="84.0" y1="92" x2="84.0" y2="532" stroke="#1e293b" stroke-width="1" stroke-dasharray="none" />
+        <text x="84.0" y="552" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">0</text>
+        <line x1="193.0" y1="92" x2="193.0" y2="532" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="193.0" y="552" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">5</text>
+        <line x1="302.1" y1="92" x2="302.1" y2="532" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="302.1" y="552" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">10</text>
+        <line x1="411.1" y1="92" x2="411.1" y2="532" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="411.1" y="552" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">15</text>
+        <line x1="520.2" y1="92" x2="520.2" y2="532" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="520.2" y="552" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">20</text>
+        <line x1="629.2" y1="92" x2="629.2" y2="532" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="629.2" y="552" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">25</text>
+        <line x1="738.3" y1="92" x2="738.3" y2="532" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="738.3" y="552" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">30</text>
+        <line x1="847.3" y1="92" x2="847.3" y2="532" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="847.3" y="552" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">35</text>
+        <line x1="956.4" y1="92" x2="956.4" y2="532" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="956.4" y="552" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">40</text>
+        <line x1="84" y1="532.0" x2="1000" y2="532.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="none" />
+        <text x="72" y="536.0" text-anchor="end" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">0</text>
+        <line x1="84" y1="469.1" x2="1000" y2="469.1" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="72" y="473.1" text-anchor="end" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">2</text>
+        <line x1="84" y1="406.3" x2="1000" y2="406.3" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="72" y="410.3" text-anchor="end" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">4</text>
+        <line x1="84" y1="343.4" x2="1000" y2="343.4" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="72" y="347.4" text-anchor="end" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">6</text>
+        <line x1="84" y1="280.6" x2="1000" y2="280.6" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="72" y="284.6" text-anchor="end" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">8</text>
+        <line x1="84" y1="217.7" x2="1000" y2="217.7" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="72" y="221.7" text-anchor="end" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">10</text>
+        <line x1="84" y1="154.9" x2="1000" y2="154.9" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="72" y="158.9" text-anchor="end" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">12</text>
+        <line x1="84" y1="92.0" x2="1000" y2="92.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3 4" />
+        <text x="72" y="96.0" text-anchor="end" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">14</text>
+
+  <!-- Axes -->
+  <line x1="84" y1="532" x2="1000" y2="532" stroke="#334155" stroke-width="1.4" />
+  <line x1="84" y1="92" x2="84" y2="532" stroke="#334155" stroke-width="1.4" />
+
+  <!-- Axis Labels -->
+  <text x="542" y="574" text-anchor="middle" fill="#cbd5e1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="600">Effective Complexity  (0·T0 + 0.5·T1 + 1.0·T2 + 3.0·T3 + 0.25·DoF_noncore)</text>
+  <text x="26" y="312" text-anchor="middle" fill="#cbd5e1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="600" transform="rotate(-90 26 312)">Verified Emergent Phenomena (passing headless checks)</text>
+
+  <!-- Target Frontier Badge -->
+  <g>
+    <rect x="96" y="178" width="188" height="44" rx="7" fill="#0d2620" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.1" />
+    <text x="106" y="196" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" font-weight="700">↖ TARGET PARETO FRONTIER</text>
+    <text x="106" y="212" fill="#a7f3d0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="10.5">More emergence · Zero T3 debt</text>
+  </g>
+
+  <!-- Trajectory Arrows -->
+  <path d="M 862.8 378.2 Q 550.0 424.0 219.9 407.1"
+      fill="none" stroke="#34d399" stroke-width="2.2" 
+      stroke-linecap="round" marker-end="url(#arr-reduce)" /><path d="M 216.6 403.4 Q 430.0 354.0 627.7 344.5"
+      fill="none" stroke="#fbbf24" stroke-width="2.2" 
+      stroke-linecap="round" marker-end="url(#arr-expand)" /><path d="M 631.9 336.4 Q 505.0 290.0 363.5 225.8"
+      fill="none" stroke="#2dd4bf" stroke-width="2.4" 
+      stroke-linecap="round" marker-end="url(#arr-reduce)" /><path d="M 331.5 209.2 Q 280.0 178.0 251.2 136.6"
+      fill="none" stroke="#34d399" stroke-width="3" 
+      stroke-linecap="round" marker-end="url(#arr-reduce)" /><path d="M 216.8 408.5 Q 420.0 444.0 702.8 438.2"
+      fill="none" stroke="#f87171" stroke-width="1.9" stroke-dasharray="7 5"
+      stroke-linecap="round" marker-end="url(#arr-illegal)" />
+
+  <!-- Milestone Nodes -->
+  
+      <g>
+        
+        <circle cx="885.5" cy="374.9" r="17.9" fill="#94a3b8" fill-opacity="0.22" stroke="#94a3b8" stroke-width="2.4" />
+        <circle cx="885.5" cy="374.9" r="4" fill="#94a3b8" />
+      </g>
+  
+      <g>
+        <circle cx="204.0" cy="406.3" r="12.5" fill="none" stroke="#34d399" stroke-width="1.5" stroke-opacity="0.72" />
+        <circle cx="204.0" cy="406.3" r="8.0" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="2.4" />
+        <circle cx="204.0" cy="406.3" r="4" fill="#34d399" />
+      </g>
+  
+      <g>
+        <circle cx="651.0" cy="343.4" r="19.9" fill="none" stroke="#34d399" stroke-width="1.5" stroke-opacity="0.72" />
+        <circle cx="651.0" cy="343.4" r="15.4" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="2.4" />
+        <circle cx="651.0" cy="343.4" r="4" fill="#fbbf24" />
+      </g>
+  
+      <g>
+        
+        <circle cx="727.4" cy="437.7" r="16.6" fill="#f87171" fill-opacity="0.22" stroke="#f87171" stroke-width="2.4" />
+        <circle cx="727.4" cy="437.7" r="4" fill="#f87171" />
+      </g>
+  
+      <g>
+        <circle cx="345.7" cy="217.7" r="16.1" fill="none" stroke="#34d399" stroke-width="1.5" stroke-opacity="0.72" />
+        <circle cx="345.7" cy="217.7" r="11.6" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="2.4" />
+        <circle cx="345.7" cy="217.7" r="4" fill="#34d399" />
+      </g>
+  
+      <g>
+        <circle cx="242.1" cy="123.4" r="12.5" fill="none" stroke="#34d399" stroke-width="1.5" stroke-opacity="0.72" />
+        <circle cx="242.1" cy="123.4" r="8.0" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="2.4" />
+        <circle cx="242.1" cy="123.4" r="4" fill="#34d399" />
+      </g>
+
+  <!-- Callout Cards & Edge Annotations -->
+  
+      <g>
+        <line x1="312.0" y1="126.0" x2="255.1" y2="123.4" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+        <rect x="312" y="100" width="274" height="72" rx="8" fill="#111827" stroke="#34d399" stroke-width="1.3" />
+        <text x="323" y="121" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="700">Level 1c (Pass 1) ★</text>
+        <rect x="516.5" y="108" width="59.5" height="17" rx="4" fill="#34d399" fill-opacity="0.16" stroke="#34d399" stroke-opacity="0.55" stroke-width="0.9" />
+        <text x="546.3" y="119.5" text-anchor="middle" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700">ZERO T3</text>
+        <text x="323" y="142" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2">C=7.25 · 13 phen · T3 debt 0.0</text>
+        <text x="323" y="159" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">max|∇F-FD| 9.28e-10 · VFE 73%</text>
+      </g>
+      <g>
+        <line x1="428.0" y1="222.0" x2="359.7" y2="217.7" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+        <rect x="428" y="186" width="252" height="72" rx="8" fill="#111827" stroke="#2dd4bf" stroke-width="1.3" />
+        <text x="439" y="207" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="700">Level 1c (Pass 0)</text>
+        <rect x="616.0" y="194" width="54.0" height="17" rx="4" fill="#2dd4bf" fill-opacity="0.16" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="0.9" />
+        <text x="643.0" y="205.5" text-anchor="middle" fill="#2dd4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700">REDUCE</text>
+        <text x="439" y="228" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2">C=12.0 · 10 phen · T3 debt 6.0</text>
+        <text x="439" y="245" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">max|∇F-FD| 5.31e-10 · VFE 69%</text>
+      </g>
+      <g>
+        <line x1="728.0" y1="286.0" x2="661.0" y2="329.4" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+        <rect x="716" y="214" width="266" height="72" rx="8" fill="#111827" stroke="#fbbf24" stroke-width="1.3" />
+        <text x="727" y="235" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="700">Level 1b (Reduced Soup)</text>
+        <rect x="918.0" y="222" width="54.0" height="17" rx="4" fill="#fbbf24" fill-opacity="0.16" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="0.9" />
+        <text x="945.0" y="233.5" text-anchor="middle" fill="#fbbf24" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700">EXPAND</text>
+        <text x="727" y="256" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2">C=26.0 · 6 phen · T3 debt 26.0</text>
+        <text x="727" y="273" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">max|∇F-FD| 2.23e-10 · VFE 53%</text>
+      </g>
+      <g>
+        <line x1="204.0" y1="346.0" x2="204.0" y2="393.3" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+        <rect x="96" y="274" width="244" height="72" rx="8" fill="#111827" stroke="#34d399" stroke-width="1.3" />
+        <text x="107" y="295" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="700">Step A (Minimal Soup)</text>
+        <rect x="276.0" y="282" width="54.0" height="17" rx="4" fill="#34d399" fill-opacity="0.16" stroke="#34d399" stroke-opacity="0.55" stroke-width="0.9" />
+        <text x="303.0" y="293.5" text-anchor="middle" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700">REDUCE</text>
+        <text x="107" y="316" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2">C=5.5 · 4 phen · T3 debt 0.0</text>
+        <text x="107" y="333" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">max|∇F-FD| 2.82e-9 · VFE 70%</text>
+      </g>
+      <g>
+        <line x1="885.5" y1="438.0" x2="885.5" y2="393.9" stroke="#475569" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+        <rect x="758" y="438" width="230" height="72" rx="8" fill="#111827" stroke="#475569" stroke-width="1.3" />
+        <text x="769" y="459" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="700">Level 1a (Sandbox)</text>
+        <rect x="912.0" y="446" width="66.0" height="17" rx="4" fill="#94a3b8" fill-opacity="0.16" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="0.9" />
+        <text x="945.0" y="457.5" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700">BASELINE</text>
+        <text x="769" y="480" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2">C=36.75 · 5 phen · T3 debt 47.0</text>
+        <text x="769" y="497" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">no exact ∇F · VFE 47%</text>
+      </g>
+      <g>
+        <line x1="704.0" y1="472.0" x2="715.4" y2="449.7" stroke="#f87171" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+        <rect x="454" y="450" width="250" height="72" rx="8" fill="#111827" stroke="#f87171" stroke-width="1.3" />
+        <text x="465" y="471" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="700">Level 2 (Proto)</text>
+        <rect x="608.5" y="458" width="85.5" height="17" rx="4" fill="#f87171" fill-opacity="0.16" stroke="#f87171" stroke-opacity="0.55" stroke-width="0.9" />
+        <text x="651.3" y="469.5" text-anchor="middle" fill="#f87171" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700">SIDE EXPAND</text>
+        <text x="465" y="492" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2">C=29.5 · 3 phen · T3 debt 35.0</text>
+        <text x="465" y="509" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">no exact ∇F · VFE 50%</text>
+      </g>
+  
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.6">
+      <rect x="444" y="394" width="182" height="20" rx="4" fill="#0b101b" fill-opacity="0.93" stroke="#34d399" stroke-opacity="0.4" stroke-width="0.8" />
+      <text x="535" y="407.5" text-anchor="middle" fill="#34d399">1. REDUCE: exact ∇F, T3→0</text>
+
+      <rect x="374" y="346" width="186" height="20" rx="4" fill="#0b101b" fill-opacity="0.93" stroke="#fbbf24" stroke-opacity="0.4" stroke-width="0.8" />
+      <text x="467" y="359.5" text-anchor="middle" fill="#fbbf24">2. EXPAND: IG_2D + flocks</text>
+
+      <rect x="408" y="278" width="234" height="20" rx="4" fill="#0b101b" fill-opacity="0.94" stroke="#2dd4bf" stroke-opacity="0.5" stroke-width="0.9" />
+      <text x="525" y="291.5" text-anchor="middle" fill="#2dd4bf">3. REDUCE (P0): z + gate (T3: 26→6)</text>
+
+      <rect x="604" y="114" width="380" height="36" rx="6" fill="#0d2620" fill-opacity="0.95" stroke="#34d399" stroke-opacity="0.65" stroke-width="1.1" />
+      <text x="616" y="129.5" fill="#34d399" font-weight="700">4. REDUCE (Pass 1): T3→0, Gaps A+B &amp; Parity Closed</text>
+      <text x="616" y="143.5" fill="#a7f3d0" font-size="9.0">checkStrokeRatchet(1b → 1c P1) = { ok: true, violations: [] }</text>
+
+      <rect x="112" y="454" width="306" height="35" rx="5" fill="#23121b" fill-opacity="0.94" stroke="#f87171" stroke-opacity="0.55" stroke-width="0.9" />
+      <text x="123" y="468.5" fill="#f87171" font-weight="700">Side-branch from Step A (ratchet flagged)</text>
+      <text x="123" y="482" fill="#fda4af" font-size="9.4">Illegal consecutive EXPAND vs 1b (+T3 debt)</text>
+    </g>
+  
+
+  <!-- Legend Strip -->
+  <g transform="translate(36, 592)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="11" fill="#94a3b8">
+    <line x1="0" y1="0" x2="22" y2="0" stroke="#34d399" stroke-width="2.5" />
+    <text x="28" y="4" fill="#cbd5e1">REDUCE stroke</text>
+
+    <line x1="136" y1="0" x2="158" y2="0" stroke="#fbbf24" stroke-width="2.5" />
+    <text x="164" y="4" fill="#cbd5e1">EXPAND stroke</text>
+
+    <line x1="274" y1="0" x2="296" y2="0" stroke="#f87171" stroke-width="2.2" stroke-dasharray="5 4" />
+    <text x="302" y="4" fill="#f87171">Illegal consecutive EXPAND</text>
+
+    <circle cx="486" cy="0" r="6" fill="none" stroke="#34d399" stroke-width="1.5" />
+    <circle cx="486" cy="0" r="3" fill="#34d399" />
+    <text x="498" y="4" fill="#cbd5e1">Double ring: exact ∇F (&lt; 1e-6)</text>
+
+    <text x="968" y="4" text-anchor="end" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10">Node radius ∝ √(Graft Debt)</text>
+  </g>
+</svg>

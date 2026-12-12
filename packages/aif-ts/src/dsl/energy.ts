@@ -1,0 +1,553 @@
+/**
+ * Composable Variational Free Energy DSL with first-class Provenance Tracking.
+ *
+ * Every free-energy factor is an explicit {@link EnergyTerm} declaring its mathematical
+ * equation, provenance tier (`T0_PURE_AIF` .. `T3_GRAFT_DEBT`), free degrees of freedom
+ * (`dof`), scalar energy `eval()`, and analytical gradient `grad()`.
+ *
+ * {@link CompositeFreeEnergy} sums active terms, accumulates exact gradients, supports
+ * non-destructive leave-one-out term disabling for causal-necessity ablations, and
+ * auto-generates {@link ProvenanceTermDescriptor} entries directly from live model code
+ * so provenance ledgers never drift out of sync with the implemented equations.
+ */
+
+import { Tape, type Var } from "../math/diff.js";
+
+export type ProvenanceTier =
+  | "T0_PURE_AIF"
+  | "T1_WORLD_PHYSICS"
+  | "T2_REGIME_PRIOR"
+  | "T3_GRAFT_DEBT";
+
+export const ALL_PROVENANCE_TIERS: readonly ProvenanceTier[] = [
+  "T0_PURE_AIF",
+  "T1_WORLD_PHYSICS",
+  "T2_REGIME_PRIOR",
+  "T3_GRAFT_DEBT",
+] as const;
+
+/**
+ * Structured, JSON-serializable provenance record for one mathematical term.
+ * Consumed directly by {@link FormulaLedger} and {@link scoreMilestone}.
+ */
+export interface ProvenanceTermDescriptor {
+  readonly id: string;
+  readonly label: string;
+  /** Compact unicode/ASCII mathematical expression for reports and ledgers */
+  readonly equation: string;
+  readonly provenance: ProvenanceTier;
+  /** Honest count of free dimensionless tuning constants / magic numbers in this term */
+  readonly dof: number;
+  /** Whether analytically differentiated in grad(F) and eligible for FD verification */
+  readonly exactGrad: boolean;
+  /** Optional source file + symbol summary */
+  readonly codeRef?: string;
+  /** Optional rationale or causal-reduction notes */
+  readonly notes?: string;
+  /** Optional list of verified phenomenon IDs causally supported by this term */
+  readonly phenomena?: readonly string[];
+}
+
+/**
+ * A single composable factor F_k(state, ctx) of a Variational Free Energy functional.
+ *
+ * `grad(state, ctx, out)` MUST accumulate (`+=`) its contribution into `out` rather than
+ * overwriting `out`, allowing {@link CompositeFreeEnergy} to sum arbitrary combinations
+ * of terms cleanly in a single pass.
+ */
+export interface EnergyTerm<S, C = undefined, G = Float64Array> {
+  readonly id: string;
+  readonly label: string;
+  readonly provenance: ProvenanceTier;
+  readonly dof: number;
+  readonly equation: string;
+  /** Defaults to `true` when omitted because every EnergyTerm supplies `grad()`. */
+  readonly exactGrad?: boolean;
+  readonly codeRef?: string;
+  readonly notes?: string;
+  readonly phenomena?: readonly string[];
+  eval(state: S, ctx: C): number;
+  grad(state: S, ctx: C, out: G): void;
+}
+
+export interface EnergyBreakdown {
+  readonly total: number;
+  readonly byTerm: Record<string, number>;
+  readonly byTier: Record<ProvenanceTier, number>;
+}
+
+export interface TermInspectionEntry<G = Float64Array> {
+  readonly id: string;
+  readonly label: string;
+  readonly equation: string;
+  readonly provenance: ProvenanceTier;
+  readonly dof: number;
+  readonly exactGrad: boolean;
+  readonly enabled: boolean;
+  readonly energy: number;
+  readonly grad?: G;
+}
+
+export interface TermBreakdownReport<G = Float64Array> {
+  readonly compositeId: string;
+  readonly compositeLabel: string;
+  readonly totalEnergy: number;
+  readonly byTier: Record<ProvenanceTier, number>;
+  readonly activeCount: number;
+  readonly disabledCount: number;
+  readonly hasGraftDebt: boolean;
+  readonly terms: readonly TermInspectionEntry<G>[];
+}
+
+export interface EvalTermBreakdownOptions<G = Float64Array> {
+  /** Additional term IDs to treat as disabled for this evaluation */
+  readonly disabled?: ReadonlySet<string> | Iterable<string>;
+  /**
+   * Optional zeroed-gradient factory; when supplied, also evaluates each active term's
+   * isolated analytical gradient `grad_k` for live force/gradient vector inspection.
+   */
+  readonly createGrad?: () => G;
+}
+
+export interface DescribeProvenanceOptions {
+  /** Include terms currently disabled on this CompositeFreeEnergy (default: false) */
+  readonly includeDisabled?: boolean;
+  /** Include auxiliary non-energy provenance descriptors such as T1 world PDEs (default: true) */
+  readonly includeAux?: boolean;
+}
+
+export interface CompositeEnergyOptions {
+  readonly id?: string;
+  readonly label?: string;
+  readonly disabledIds?: Iterable<string>;
+}
+
+function emptyTierTotals(): Record<ProvenanceTier, number> {
+  return {
+    T0_PURE_AIF: 0,
+    T1_WORLD_PHYSICS: 0,
+    T2_REGIME_PRIOR: 0,
+    T3_GRAFT_DEBT: 0,
+  };
+}
+
+function normalizeDisabledSet(
+  base: ReadonlySet<string>,
+  override?: ReadonlySet<string> | Iterable<string>,
+): ReadonlySet<string> {
+  if (!override) return base;
+  const merged = new Set<string>(base);
+  for (const id of override) {
+    merged.add(id);
+  }
+  return merged;
+}
+
+/**
+ * Convert an {@link EnergyTerm} into a plain {@link ProvenanceTermDescriptor} for ledgers.
+ */
+export function describeEnergyTerm<S, C, G>(
+  term: EnergyTerm<S, C, G>,
+): ProvenanceTermDescriptor {
+  return {
+    id: term.id,
+    label: term.label,
+    equation: term.equation,
+    provenance: term.provenance,
+    dof: term.dof,
+    exactGrad: term.exactGrad ?? true,
+    ...(term.codeRef !== undefined ? { codeRef: term.codeRef } : {}),
+    ...(term.notes !== undefined ? { notes: term.notes } : {}),
+    ...(term.phenomena !== undefined ? { phenomena: [...term.phenomena] } : {}),
+  };
+}
+
+/**
+ * Composable Variational Free Energy functional:
+ *   F(state, ctx) = sum_{k active} F_k(state, ctx)
+ *   grad F(state, ctx) = sum_{k active} grad F_k(state, ctx)
+ *
+ * Supports:
+ * - Strict unique-ID validation and negative-DoF rejection
+ * - Non-destructive LOO ablations via `.without(ids)` or per-call `disabled` overrides
+ * - Per-term and per-tier energy breakdowns via `.evalBreakdown()`
+ * - Automatic live provenance ledger emission via `.describeProvenance()`
+ */
+export class CompositeFreeEnergy<S, C = undefined, G = Float64Array> {
+  readonly id: string;
+  readonly label: string;
+
+  private readonly _terms: EnergyTerm<S, C, G>[] = [];
+  private readonly _termIndex = new Map<string, number>();
+  private readonly _auxTerms: ProvenanceTermDescriptor[] = [];
+  private readonly _auxIds = new Set<string>();
+  private readonly _disabled = new Set<string>();
+
+  constructor(
+    terms: Iterable<EnergyTerm<S, C, G>> = [],
+    auxTerms: Iterable<ProvenanceTermDescriptor> = [],
+    options: CompositeEnergyOptions = {},
+  ) {
+    this.id = options.id ?? "composite_free_energy";
+    this.label = options.label ?? "Composite Variational Free Energy";
+    for (const term of terms) {
+      this.addTerm(term);
+    }
+    for (const aux of auxTerms) {
+      this.addAuxTerm(aux);
+    }
+    if (options.disabledIds) {
+      for (const id of options.disabledIds) {
+        this._disabled.add(id);
+      }
+    }
+  }
+
+  /** Register a new energy term. Throws on duplicate term ID or negative DoF. */
+  addTerm(term: EnergyTerm<S, C, G>): this {
+    if (!term.id || term.id.trim().length === 0) {
+      throw new Error("EnergyTerm id must be a non-empty string.");
+    }
+    if (this._termIndex.has(term.id) || this._auxIds.has(term.id)) {
+      throw new Error(`Duplicate term id "${term.id}" in CompositeFreeEnergy "${this.id}".`);
+    }
+    if (!Number.isFinite(term.dof) || term.dof < 0) {
+      throw new Error(`EnergyTerm "${term.id}" has invalid dof=${term.dof}; expected finite >= 0.`);
+    }
+    this._termIndex.set(term.id, this._terms.length);
+    this._terms.push(term);
+    return this;
+  }
+
+  /**
+   * Register an auxiliary non-energy provenance term (for example a T1 external world PDE
+   * or quasistatic Laplace variance update) so `describeProvenance()` gives an honest,
+   * complete ledger of the entire model.
+   */
+  addAuxTerm(descriptor: ProvenanceTermDescriptor): this {
+    if (!descriptor.id || descriptor.id.trim().length === 0) {
+      throw new Error("Auxiliary provenance descriptor id must be a non-empty string.");
+    }
+    if (this._termIndex.has(descriptor.id) || this._auxIds.has(descriptor.id)) {
+      throw new Error(
+        `Duplicate auxiliary term id "${descriptor.id}" in CompositeFreeEnergy "${this.id}".`,
+      );
+    }
+    if (!Number.isFinite(descriptor.dof) || descriptor.dof < 0) {
+      throw new Error(
+        `Auxiliary term "${descriptor.id}" has invalid dof=${descriptor.dof}; expected finite >= 0.`,
+      );
+    }
+    this._auxIds.add(descriptor.id);
+    this._auxTerms.push({
+      ...descriptor,
+      ...(descriptor.phenomena !== undefined ? { phenomena: [...descriptor.phenomena] } : {}),
+    });
+    return this;
+  }
+
+  get terms(): readonly EnergyTerm<S, C, G>[] {
+    return this._terms;
+  }
+
+  get auxTerms(): readonly ProvenanceTermDescriptor[] {
+    return this._auxTerms;
+  }
+
+  get disabledIds(): ReadonlySet<string> {
+    return this._disabled;
+  }
+
+  termIds(): string[] {
+    return this._terms.map((t) => t.id);
+  }
+
+  hasTerm(id: string): boolean {
+    return this._termIndex.has(id);
+  }
+
+  getTerm(id: string): EnergyTerm<S, C, G> | undefined {
+    const idx = this._termIndex.get(id);
+    return idx === undefined ? undefined : this._terms[idx];
+  }
+
+  /** Disable a term in-place (for interactive exploration). Prefer `.without()` for pure ablations. */
+  disable(id: string): this {
+    this._disabled.add(id);
+    return this;
+  }
+
+  /** Re-enable a previously disabled term in-place. */
+  enable(id: string): this {
+    this._disabled.delete(id);
+    return this;
+  }
+
+  isDisabled(id: string): boolean {
+    return this._disabled.has(id);
+  }
+
+  /**
+   * Return a lightweight non-mutating view of this functional with the specified term ID(s)
+   * disabled — ideal for automated Leave-One-Out (LOO) ablations.
+   */
+  without(ids: string | Iterable<string>): CompositeFreeEnergy<S, C, G> {
+    const nextDisabled = new Set<string>(this._disabled);
+    if (typeof ids === "string") {
+      nextDisabled.add(ids);
+    } else {
+      for (const id of ids) {
+        nextDisabled.add(id);
+      }
+    }
+    return new CompositeFreeEnergy<S, C, G>(this._terms, this._auxTerms, {
+      id: this.id,
+      label: this.label,
+      disabledIds: nextDisabled,
+    });
+  }
+
+  /** Evaluate total Variational Free Energy across all active terms. */
+  eval(
+    state: S,
+    ctx: C,
+    disabled?: ReadonlySet<string> | Iterable<string>,
+  ): number {
+    const skip = normalizeDisabledSet(this._disabled, disabled);
+    let total = 0;
+    for (let i = 0; i < this._terms.length; i++) {
+      const term = this._terms[i]!;
+      if (skip.has(term.id)) continue;
+      total += term.eval(state, ctx);
+    }
+    return total;
+  }
+
+  /**
+   * Accumulate analytical gradients `grad F_k(state, ctx)` across all active terms into `out`.
+   * Callers are responsible for zeroing `out` beforehand if a fresh gradient is desired.
+   */
+  grad(
+    state: S,
+    ctx: C,
+    out: G,
+    disabled?: ReadonlySet<string> | Iterable<string>,
+  ): G {
+    const skip = normalizeDisabledSet(this._disabled, disabled);
+    for (let i = 0; i < this._terms.length; i++) {
+      const term = this._terms[i]!;
+      if (skip.has(term.id)) continue;
+      term.grad(state, ctx, out);
+    }
+    return out;
+  }
+
+  /** Evaluate total energy along with per-term and per-provenance-tier decompositions. */
+  evalBreakdown(
+    state: S,
+    ctx: C,
+    disabled?: ReadonlySet<string> | Iterable<string>,
+  ): EnergyBreakdown {
+    const skip = normalizeDisabledSet(this._disabled, disabled);
+    const byTerm: Record<string, number> = {};
+    const byTier = emptyTierTotals();
+    let total = 0;
+
+    for (let i = 0; i < this._terms.length; i++) {
+      const term = this._terms[i]!;
+      if (skip.has(term.id)) {
+        byTerm[term.id] = 0;
+        continue;
+      }
+      const val = term.eval(state, ctx);
+      byTerm[term.id] = val;
+      byTier[term.provenance] += val;
+      total += val;
+    }
+
+    return { total, byTerm, byTier };
+  }
+
+  /**
+   * Produce a self-describing per-term energy (and optional isolated per-term gradient)
+   * inspection payload suitable for pure UI provenance/force inspectors without importing
+   * any engine internals.
+   */
+  evalTermBreakdown(
+    state: S,
+    ctx: C,
+    options: EvalTermBreakdownOptions<G> = {},
+  ): TermBreakdownReport<G> {
+    const skip = normalizeDisabledSet(this._disabled, options.disabled);
+    const byTier = emptyTierTotals();
+    const entries: TermInspectionEntry<G>[] = [];
+    let totalEnergy = 0;
+    let activeCount = 0;
+    let disabledCount = 0;
+    let hasGraftDebt = false;
+
+    for (let i = 0; i < this._terms.length; i++) {
+      const term = this._terms[i]!;
+      const enabled = !skip.has(term.id);
+      if (!enabled) {
+        disabledCount += 1;
+        entries.push({
+          id: term.id,
+          label: term.label,
+          equation: term.equation,
+          provenance: term.provenance,
+          dof: term.dof,
+          exactGrad: term.exactGrad ?? true,
+          enabled: false,
+          energy: 0,
+        });
+        continue;
+      }
+
+      activeCount += 1;
+      if (term.provenance === "T3_GRAFT_DEBT") {
+        hasGraftDebt = true;
+      }
+      const energy = term.eval(state, ctx);
+      totalEnergy += energy;
+      byTier[term.provenance] += energy;
+
+      let termGrad: G | undefined;
+      if (options.createGrad) {
+        termGrad = options.createGrad();
+        term.grad(state, ctx, termGrad);
+      }
+
+      entries.push({
+        id: term.id,
+        label: term.label,
+        equation: term.equation,
+        provenance: term.provenance,
+        dof: term.dof,
+        exactGrad: term.exactGrad ?? true,
+        enabled: true,
+        energy,
+        ...(termGrad !== undefined ? { grad: termGrad } : {}),
+      });
+    }
+
+    if (!hasGraftDebt) {
+      for (const aux of this._auxTerms) {
+        if (!skip.has(aux.id) && aux.provenance === "T3_GRAFT_DEBT") {
+          hasGraftDebt = true;
+          break;
+        }
+      }
+    }
+
+    return {
+      compositeId: this.id,
+      compositeLabel: this.label,
+      totalEnergy,
+      byTier,
+      activeCount,
+      disabledCount,
+      hasGraftDebt,
+      terms: entries,
+    };
+  }
+
+  /**
+   * Auto-generate live provenance ledger descriptors directly from the registered terms.
+   * Disabled terms are omitted by default so ablated models report their true active lineage.
+   */
+  describeProvenance(
+    options: DescribeProvenanceOptions = {},
+  ): ProvenanceTermDescriptor[] {
+    const includeDisabled = options.includeDisabled ?? false;
+    const includeAux = options.includeAux ?? true;
+    const out: ProvenanceTermDescriptor[] = [];
+
+    for (const term of this._terms) {
+      if (!includeDisabled && this._disabled.has(term.id)) continue;
+      out.push(describeEnergyTerm(term));
+    }
+
+    if (includeAux) {
+      for (const aux of this._auxTerms) {
+        if (!includeDisabled && this._disabled.has(aux.id)) continue;
+        out.push({
+          ...aux,
+          ...(aux.phenomena !== undefined ? { phenomena: [...aux.phenomena] } : {}),
+        });
+      }
+    }
+
+    return out;
+  }
+
+  /** Return all active terms classified as `T3_GRAFT_DEBT`. */
+  graftDebtTerms(): ProvenanceTermDescriptor[] {
+    return this.describeProvenance().filter((t) => t.provenance === "T3_GRAFT_DEBT");
+  }
+
+  /** True if any active energy or auxiliary term carries `T3_GRAFT_DEBT`. */
+  hasGraftDebt(): boolean {
+    return this.graftDebtTerms().length > 0;
+  }
+}
+
+/**
+ * Convenience helper to define a strongly typed {@link EnergyTerm} with clean inference.
+ */
+export function defineEnergyTerm<S, C = undefined, G = Float64Array>(
+  term: EnergyTerm<S, C, G>,
+): EnergyTerm<S, C, G> {
+  return term;
+}
+
+export interface AutodiffEnergyTermSpec<C = undefined> {
+  readonly id: string;
+  readonly label: string;
+  readonly provenance: ProvenanceTier;
+  readonly dof: number;
+  readonly equation: string;
+  readonly codeRef?: string;
+  readonly notes?: string;
+  readonly phenomena?: readonly string[];
+  /**
+   * Build the scalar Variational Free Energy expression on the reverse-mode AD `Tape`.
+   * Both `eval()` and exact `grad()` are derived automatically from this single definition.
+   */
+  readonly build: (x: readonly Var[], ctx: C, tape: Tape) => Var;
+}
+
+/**
+ * Construct an {@link EnergyTerm} over flat `Float64Array` states whose analytical gradient
+ * is computed automatically via exact reverse-mode automatic differentiation (`Tape` / `Var`).
+ */
+export function createAutodiffEnergyTerm<C = undefined>(
+  spec: AutodiffEnergyTermSpec<C>,
+): EnergyTerm<Float64Array, C, Float64Array> {
+  return {
+    id: spec.id,
+    label: spec.label,
+    provenance: spec.provenance,
+    dof: spec.dof,
+    equation: spec.equation,
+    exactGrad: true,
+    ...(spec.codeRef !== undefined ? { codeRef: spec.codeRef } : {}),
+    ...(spec.notes !== undefined ? { notes: spec.notes } : {}),
+    ...(spec.phenomena !== undefined ? { phenomena: spec.phenomena } : {}),
+    eval(state: Float64Array, ctx: C): number {
+      const tape = new Tape();
+      const vars = tape.variables(state);
+      return spec.build(vars, ctx, tape).value;
+    },
+    grad(state: Float64Array, ctx: C, out: Float64Array): void {
+      const tape = new Tape();
+      const vars = tape.variables(state);
+      const root = spec.build(vars, ctx, tape);
+      tape.backward(root);
+      for (let i = 0; i < vars.length; i++) {
+        out[i] = out[i]! + tape.grad(vars[i]!);
+      }
+    },
+  };
+}
+

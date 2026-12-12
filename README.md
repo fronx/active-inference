@@ -1,6 +1,17 @@
 # Active Inference
 
-Exploring active inference by building toy models on SPM12's `spm_ADEM` solver.
+A **dual learning space and causal-reduction research lab**:
+
+1. **Learning Active Inference itself** — building intuition for Variational Free Energy, precision weighting, Markov blankets, and perception–action loops directly from minimal, inspectable mathematics.
+2. **Understanding multi-level agency, social cohesion, and identity** — investigating how autonomous individuals form coherent wholes, how craft collectives differ from high-control cults, how masking, burnout, and excommunication unfold, and how higher-level collective agents establish and persist.
+
+## Why Causal Reduction Matters Here
+
+Temporary grafts and scaffolds have a real use: they first show that certain dynamics are *expressible and observable* at all. Left unreduced, however, an increasingly complicated scaffold stops being a scientific model and becomes a kind of movie — an animation with a simulation-like feel that is **merely evidence of itself**, unable to count as evidence for anything general.
+
+**Causal reduction** is the mandatory second stroke: mapping each demonstrated phenomenon back into a small, transparent mechanistic theory that *does not need to be extended* in order to reveal new things that are possible within its scope. That discipline serves both goals of the repository — scientific generality on the research side, and genuine clarity on the learning side.
+
+*(Tracked mechanically via the provenance-tagged Formula Ledger in `spirit-realm/src/engine/formulaLedger.ts`, automated ratchet & Leave-One-Out ablation tests in `spirit-realm/src/engine/formulaRatchet.test.ts`, and the living visual dashboard in [docs/research/formula-evolution.md](docs/research/formula-evolution.md).)*
 
 ## Requirements
 
@@ -77,6 +88,10 @@ Then open http://localhost:5173.
 
 ## Documentation
 
+- [Formula Space Evolution & Ratchet Dashboard](docs/research/formula-evolution.md) - Live Pareto trajectory, LOO ablation causality matrix, and provenance breakdown across engine milestones
+- [From Minimal Soup to Higher-Level Agents](docs/research/minimal-soup-and-level2-emergence.md) - Causal reduction of Spirit Realm (`Step A`, `Level 1b`, `Level 2` prototype) and empirical filmstrips
+- [Taking Care of What You Care About](docs/research/agency-and-mutable-world-action-space.md) - Mutable world field & expanded action space specification
+- [Literature Review & Guardrails](docs/research/literature-review.md) - Prior work positioning and methodological guardrails
 - [Architecture](docs/architecture.md) - How the SPM12 library and custom model code interact
 - [Experiments](docs/experiments/README.md) - Modeling log: beliefs, interventions, outcomes, and next steps
 

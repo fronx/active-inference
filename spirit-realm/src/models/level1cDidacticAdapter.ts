@@ -817,6 +817,10 @@ export class Level1cDidacticController {
     this.applyPreset(this.activePreset.id);
   }
 
+  public isGliding(): boolean {
+    return this.glide !== null;
+  }
+
   public advanceGlideOnly(
     dtSim: number,
     wallElapsedSec: number,

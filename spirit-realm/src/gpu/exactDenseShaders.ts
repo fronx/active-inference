@@ -5,11 +5,13 @@
  * Designed for 1:1 mathematical parity with `level1cModel.ts` (`N = 24 .. 1280` agents)
  * completely on the GPU, staying strictly within WebGPU's baseline
  * `maxStorageBuffersPerShaderStage = 8` limit:
- *   1. `DENSE_PREPASS_WGSL`       — (4 storage) Exact 8-ray horizon transmittance + `sumKW` + `totalBeliefPrec` + `vPref` + `baseC`.
- *   2. `DENSE_SPLAT_FIELD_WGSL`   — (4 storage) Exact `16x16` / `32x32` Gaussian field splat (`fieldState.w = cSum`) + `evalLambda` + `envBaseline`.
- *   3. `DENSE_STEP_AGENTS_WGSL`   — (8 storage) Full 1:1 VFE gradient descent + `N x N` trust logit relaxation + Laplace `sigma2` + telemetry (w/ top-4 peers).
+ *   0a-0d. `DENSE_HASH_{CLEAR,COUNT,SCAN,SCATTER}_WGSL` — Non-reordering 10x10 GPU spatial hash (`N > 160`).
+ *   1. `DENSE_PREPASS_WGSL`       — (5 storage) Exact 8-ray horizon transmittance + `sumKW` + `totalBeliefPrec` + `vPref` + `baseC`.
+ *   2. `DENSE_SPLAT_FIELD_WGSL`   — (5 storage) Exact `16x16` / `32x32` Gaussian field splat (`fieldState.w = cSum`) + `evalLambda` + `envBaseline`.
+ *   3. `DENSE_STEP_AGENTS_WGSL`   — (8 storage) Full 1:1 VFE gradient descent + `N x N` trust logit relaxation (or sparse delta for `N > 160`) + Laplace `sigma2` + telemetry.
+ *   3b. `DENSE_SCATTER_ELL_WGSL`  — (2 storage) Sparse `ell` delta scatter into `ellABuf` (`N > 160`).
  *   4. `DENSE_ADVANCE_FIELD_WGSL` — (2 storage) Exponential-Euler field relaxation + Paint World brush + restores `fieldState.w = alpha`.
- *   5. `DENSE_BUILD_EDGES_WGSL`   — (5 storage) Trail ring-buffer update + GPU-side peer/branch edges + motion trail `EdgeVertex` builder.
+ *   5. `DENSE_BUILD_EDGES_WGSL`   — (7 storage) Trail ring-buffer update + GPU-side peer/branch edges + motion trail `EdgeVertex` builder.
  *
  * Layer boundary: ZERO imports from `../engine/*`.
  */
@@ -60,7 +62,31 @@ export const EXACT_TRAIL_STRIDE_VEC2 = EXACT_TRAIL_LEN + 1;
 /** Edge + trail line segments emitted per agent (`7` peer/branch + `17` trail = 24 segs = 48 vertices). */
 export const EXACT_EDGE_SEGS_PER_AGENT = 24;
 
+/** Compact edge + trail line segments emitted per agent for `N > 160` (`1` parent + `2` peer + `6` trail + `1` spare = 10 segs). */
+export const EXACT_LARGE_EDGE_SEGS_PER_AGENT = 10;
+
+/** Non-reordering GPU spatial hash constants for `N > 160` (`10 x 10 = 100` cells, 128-slot Blelloch scan). */
+export const EXACT_HASH_DIM = 10;
+export const EXACT_HASH_SLOTS = 128;
+export const EXACT_HASH_META_U32S = 512;
+export const EXACT_HASH_BUF_U32S = EXACT_HASH_META_U32S + MAX_EXACT_AGENTS;
+
+/** Unified `preTelem` (`array<vec4<f32>>`) region layout constants. */
+export const EXACT_PRETELEM_PRE_OFFSET_VEC4 = 0;
+export const EXACT_PRETELEM_VEC4S_PRE = 2;
+export const EXACT_PRETELEM_VEC4S_TELEM = 6;
+
+/** Sparse `ell` delta buffer stride (`count, pad, (j, nextEll) x EXACT_ELL_MAX_UPDATES`). */
+export const EXACT_ELL_MAX_UPDATES = 96;
+export const EXACT_ELL_DELTA_STRIDE_FLOATS = 2 + EXACT_ELL_MAX_UPDATES * 2;
+
 const WGSL_EXACT_STRUCTS = /* wgsl */ `
+const EXACT_HASH_DIM: u32 = ${EXACT_HASH_DIM}u;
+const EXACT_HASH_SLOTS: u32 = ${EXACT_HASH_SLOTS}u;
+const EXACT_HASH_META_U32S: u32 = ${EXACT_HASH_META_U32S}u;
+const EXACT_ELL_MAX_UPDATES: u32 = ${EXACT_ELL_MAX_UPDATES}u;
+const EXACT_ELL_DELTA_STRIDE_FLOATS: u32 = ${EXACT_ELL_DELTA_STRIDE_FLOATS}u;
+
 struct AgentOverride {
   ov0: vec4<f32>, // piBms, c0, eOut, sigmaSoc2
   ov1: vec4<f32>, // igWeight, piConformity, piAuth, piSelf
@@ -95,6 +121,20 @@ struct ExactParams {
   ePref: f32,
 };
 
+fn exactHashCoords(x: f32, y: f32, halfExt: f32) -> vec2<u32> {
+  let invSpan = 1.0 / max(2.0 * halfExt, 1e-4);
+  let u = clamp((x + halfExt) * invSpan, 0.0, 0.999999);
+  let v = clamp((y + halfExt) * invSpan, 0.0, 0.999999);
+  let cx = min(u32(floor(u * f32(EXACT_HASH_DIM))), EXACT_HASH_DIM - 1u);
+  let cy = min(u32(floor(v * f32(EXACT_HASH_DIM))), EXACT_HASH_DIM - 1u);
+  return vec2<u32>(cx, cy);
+}
+
+fn exactHashIndex(x: f32, y: f32, halfExt: f32) -> u32 {
+  let c = exactHashCoords(x, y, halfExt);
+  return c.y * EXACT_HASH_DIM + c.x;
+}
+
 fn pickParam(ovVal: f32, simVal: f32) -> f32 {
   return select(ovVal, simVal, ovVal < -500000.0);
 }
@@ -116,7 +156,141 @@ fn resolveExactParams(ov: AgentOverride, sim: SimUniforms) -> ExactParams {
 `;
 
 // ---------------------------------------------------------------------------
-// 1. Exact-Dense Prepass: 8-Ray Horizon Transmittance & Precision Setup
+// 0a-0d. Non-Reordering GPU Spatial Hash Passes (for N > 160)
+// ---------------------------------------------------------------------------
+export const DENSE_HASH_CLEAR_WGSL = /* wgsl */ `
+@group(0) @binding(0) var<storage, read_write> hashBuf: array<atomic<u32>>;
+
+@compute @workgroup_size(${EXACT_HASH_SLOTS})
+fn dense_hash_clear(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let base = lid.x * 4u;
+  atomicStore(&hashBuf[base], 0u);
+  atomicStore(&hashBuf[base + 1u], 0u);
+  atomicStore(&hashBuf[base + 2u], 0u);
+  atomicStore(&hashBuf[base + 3u], 0u);
+}
+`;
+
+export const DENSE_HASH_COUNT_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+${WGSL_EXACT_STRUCTS}
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read> agentsIn: array<Agent>;
+@group(0) @binding(2) var<storage, read_write> hashBuf: array<atomic<u32>>;
+
+@compute @workgroup_size(${DENSE_WG_SIZE})
+fn dense_hash_count(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= sim.u0.x) {
+    return;
+  }
+  let a = agentsIn[i];
+  let c = exactHashIndex(a.posVel.x, a.posVel.y, sim.f0.w);
+  atomicAdd(&hashBuf[c], 1u);
+}
+`;
+
+export const DENSE_HASH_SCAN_WGSL = /* wgsl */ `
+@group(0) @binding(0) var<storage, read_write> hashBuf: array<u32>;
+
+var<workgroup> temp: array<u32, ${EXACT_HASH_SLOTS}>;
+
+@compute @workgroup_size(${EXACT_HASH_SLOTS})
+fn dense_hash_scan(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  let cnt = hashBuf[tid];
+  temp[tid] = cnt;
+
+  var offset: u32 = 1u;
+  for (var d: u32 = ${EXACT_HASH_SLOTS / 2}u; d > 0u; d = d >> 1u) {
+    workgroupBarrier();
+    if (tid < d) {
+      let ai = offset * (2u * tid + 1u) - 1u;
+      let bi = offset * (2u * tid + 2u) - 1u;
+      temp[bi] = temp[bi] + temp[ai];
+    }
+    offset = offset << 1u;
+  }
+
+  workgroupBarrier();
+  if (tid == 0u) {
+    temp[${EXACT_HASH_SLOTS - 1}u] = 0u;
+  }
+
+  for (var d: u32 = 1u; d < ${EXACT_HASH_SLOTS}u; d = d << 1u) {
+    offset = offset >> 1u;
+    workgroupBarrier();
+    if (tid < d) {
+      let ai = offset * (2u * tid + 1u) - 1u;
+      let bi = offset * (2u * tid + 2u) - 1u;
+      let t = temp[ai];
+      temp[ai] = temp[bi];
+      temp[bi] = temp[bi] + t;
+    }
+  }
+
+  workgroupBarrier();
+  let start = temp[tid];
+  hashBuf[${EXACT_HASH_SLOTS}u + tid] = start;
+  hashBuf[${EXACT_HASH_SLOTS * 2}u + tid] = start + cnt;
+  hashBuf[${EXACT_HASH_SLOTS * 3}u + tid] = start;
+}
+`;
+
+export const DENSE_HASH_SCATTER_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+${WGSL_EXACT_STRUCTS}
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read> agentsIn: array<Agent>;
+@group(0) @binding(2) var<storage, read_write> hashBuf: array<atomic<u32>>;
+
+@compute @workgroup_size(${DENSE_WG_SIZE})
+fn dense_hash_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= sim.u0.x) {
+    return;
+  }
+  let a = agentsIn[i];
+  let c = exactHashIndex(a.posVel.x, a.posVel.y, sim.f0.w);
+  let dst = atomicAdd(&hashBuf[${EXACT_HASH_SLOTS * 3}u + c], 1u);
+  atomicStore(&hashBuf[${EXACT_HASH_META_U32S}u + dst], i);
+}
+`;
+
+export const DENSE_SCATTER_ELL_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+${WGSL_EXACT_STRUCTS}
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read> ellDelta: array<f32>;
+@group(0) @binding(2) var<storage, read_write> ellMain: array<f32>;
+
+@compute @workgroup_size(${DENSE_WG_SIZE})
+fn dense_scatter_ell(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  let count = sim.u0.x;
+  if (i >= count) {
+    return;
+  }
+  let ellStride = max(1u, (sim.u0.w >> 16u) & 0xffffu);
+  let deltaBase = i * EXACT_ELL_DELTA_STRIDE_FLOATS;
+  let rawN = u32(max(0.0, round(ellDelta[deltaBase])));
+  let nUp = min(rawN, EXACT_ELL_MAX_UPDATES);
+  let rowOff = i * ellStride;
+  for (var k: u32 = 0u; k < nUp; k = k + 1u) {
+    let pairOff = deltaBase + 2u + k * 2u;
+    let j = u32(max(0.0, round(ellDelta[pairOff])));
+    if (j < count && j != i) {
+      ellMain[rowOff + j] = ellDelta[pairOff + 1u];
+    }
+  }
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 1. Exact-Dense Prepass: 8-Ray Horizon Transmittance & Precision Setup (5 storage)
 // ---------------------------------------------------------------------------
 export const DENSE_PREPASS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
@@ -142,7 +316,75 @@ var<private> RAY_UY: array<f32, 8> = array<f32, 8>(
 @group(0) @binding(1) var<storage, read> agentsIn: array<Agent>;
 @group(0) @binding(2) var<storage, read> ellIn: array<f32>;
 @group(0) @binding(3) var<storage, read> overrides: array<AgentOverride>;
-@group(0) @binding(4) var<storage, read_write> preOut: array<AgentPre>;
+@group(0) @binding(4) var<storage, read_write> preTelem: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> hashBuf: array<u32>;
+
+struct PreAccum {
+  tauRay: array<f32, 8>,
+  dTauDx: array<f32, 8>,
+  dTauDy: array<f32, 8>,
+  sumKW: f32,
+  nearPeers: u32,
+};
+
+fn writePre(idx: u32, pre: AgentPre) {
+  let base = idx * ${EXACT_PRETELEM_VEC4S_PRE}u;
+  preTelem[base] = pre.p0;
+  preTelem[base + 1u] = pre.p1;
+}
+
+fn evalPrepassPeer(
+  j: u32,
+  x: f32,
+  y: f32,
+  rowOff: u32,
+  commCut: bool,
+  occCut2: f32,
+  invRw2: f32,
+  inv2rw2: f32,
+  senseCut2: f32,
+  inv2Rs2: f32,
+  acc: ptr<function, PreAccum>,
+) {
+  let b = agentsIn[j];
+  let dx = x - b.posVel.x;
+  let dy = y - b.posVel.y;
+  let d2 = dx * dx + dy * dy;
+
+  if (d2 < occCut2) {
+    let kOcc = exp(-clamp(d2 * inv2rw2, 0.0, 30.0));
+    let invREps = 1.0 / sqrt(d2 + OCC_EPS_D2);
+    let dxHat = dx * invREps;
+    let dyHat = dy * invREps;
+    let dKOccDx = -invRw2 * kOcc * dx;
+    let dKOccDy = -invRw2 * kOcc * dy;
+
+    for (var m: u32 = 0u; m < 8u; m = m + 1u) {
+      let ux = RAY_UX[m];
+      let uy = RAY_UY[m];
+      let cm = -(dxHat * ux + dyHat * uy);
+      if (cm > 0.0) {
+        let dCmDx = -(ux + cm * dxHat) * invREps;
+        let dCmDy = -(uy + cm * dyHat) * invREps;
+        let c2 = cm * cm;
+        let wm = c2 * c2;
+        let dWm = 4.0 * c2 * cm;
+        (*acc).tauRay[m] = (*acc).tauRay[m] + kOcc * wm;
+        (*acc).dTauDx[m] = (*acc).dTauDx[m] + dKOccDx * wm + kOcc * dWm * dCmDx;
+        (*acc).dTauDy[m] = (*acc).dTauDy[m] + dKOccDy * wm + kOcc * dWm * dCmDy;
+      }
+    }
+  }
+
+  if (!commCut && d2 < senseCut2) {
+    let K = exp(-clamp(d2 * inv2Rs2, 0.0, 30.0));
+    if (K > 0.005) {
+      (*acc).nearPeers = (*acc).nearPeers + 1u;
+    }
+    let w = clamp(sigmoid(ellIn[rowOff + j]), 1e-7, 1.0 - 1e-7);
+    (*acc).sumKW = (*acc).sumKW + K * w;
+  }
+}
 
 @compute @workgroup_size(${DENSE_WG_SIZE})
 fn dense_prepass(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -177,55 +419,47 @@ fn dense_prepass(@builtin(global_invocation_id) gid: vec3<u32>) {
   let occCut2 = 16.0 * worldR * worldR;
   let velScale = max(0.5, sim.f9.w);
 
-  var tauRay = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-  var dTauDx = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-  var dTauDy = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-
-  var sumKW: f32 = 0.0;
-  var nearPeers: u32 = 0u;
+  var acc: PreAccum;
+  for (var m: u32 = 0u; m < 8u; m = m + 1u) {
+    acc.tauRay[m] = 0.0;
+    acc.dTauDx[m] = 0.0;
+    acc.dTauDy[m] = 0.0;
+  }
+  acc.sumKW = 0.0;
+  acc.nearPeers = 0u;
   let rowOff = i * ellStride;
 
-  for (var j: u32 = 0u; j < count; j = j + 1u) {
-    if (j == i) {
-      continue;
+  if (count <= 160u) {
+    for (var j: u32 = 0u; j < count; j = j + 1u) {
+      if (j == i) {
+        continue;
+      }
+      evalPrepassPeer(
+        j, x, y, rowOff, commCut, occCut2, invRw2, inv2rw2, senseCut2, inv2Rs2, &acc,
+      );
     }
-    let b = agentsIn[j];
-    let dx = x - b.posVel.x;
-    let dy = y - b.posVel.y;
-    let d2 = dx * dx + dy * dy;
-
-    if (d2 < occCut2) {
-      let kOcc = exp(-clamp(d2 * inv2rw2, 0.0, 30.0));
-      let invREps = 1.0 / sqrt(d2 + OCC_EPS_D2);
-      let dxHat = dx * invREps;
-      let dyHat = dy * invREps;
-      let dKOccDx = -invRw2 * kOcc * dx;
-      let dKOccDy = -invRw2 * kOcc * dy;
-
-      for (var m: u32 = 0u; m < 8u; m = m + 1u) {
-        let ux = RAY_UX[m];
-        let uy = RAY_UY[m];
-        let cm = -(dxHat * ux + dyHat * uy);
-        if (cm > 0.0) {
-          let dCmDx = -(ux + cm * dxHat) * invREps;
-          let dCmDy = -(uy + cm * dyHat) * invREps;
-          let c2 = cm * cm;
-          let wm = c2 * c2;
-          let dWm = 4.0 * c2 * cm;
-          tauRay[m] = tauRay[m] + kOcc * wm;
-          dTauDx[m] = dTauDx[m] + dKOccDx * wm + kOcc * dWm * dCmDx;
-          dTauDy[m] = dTauDy[m] + dKOccDy * wm + kOcc * dWm * dCmDy;
+  } else {
+    let myCell = exactHashCoords(x, y, sim.f0.w);
+    let cxI = i32(myCell.x);
+    let cyI = i32(myCell.y);
+    let dimI = i32(EXACT_HASH_DIM);
+    for (var dyCell: i32 = -1; dyCell <= 1; dyCell = dyCell + 1) {
+      let ny = cyI + dyCell;
+      if (ny < 0 || ny >= dimI) { continue; }
+      for (var dxCell: i32 = -1; dxCell <= 1; dxCell = dxCell + 1) {
+        let nx = cxI + dxCell;
+        if (nx < 0 || nx >= dimI) { continue; }
+        let nc = u32(ny) * EXACT_HASH_DIM + u32(nx);
+        let cStart = hashBuf[${EXACT_HASH_SLOTS}u + nc];
+        let cEnd = hashBuf[${EXACT_HASH_SLOTS * 2}u + nc];
+        for (var slot: u32 = cStart; slot < cEnd; slot = slot + 1u) {
+          let j = hashBuf[${EXACT_HASH_META_U32S}u + slot];
+          if (j == i) { continue; }
+          evalPrepassPeer(
+            j, x, y, rowOff, commCut, occCut2, invRw2, inv2rw2, senseCut2, inv2Rs2, &acc,
+          );
         }
       }
-    }
-
-    if (!commCut && d2 < senseCut2) {
-      let K = exp(-clamp(d2 * inv2Rs2, 0.0, 30.0));
-      if (K > 0.005) {
-        nearPeers = nearPeers + 1u;
-      }
-      let w = clamp(sigmoid(ellIn[rowOff + j]), 1e-7, 1.0 - 1e-7);
-      sumKW = sumKW + K * w;
     }
   }
 
@@ -233,18 +467,18 @@ fn dense_prepass(@builtin(global_invocation_id) gid: vec3<u32>) {
   var dGeomDxSum: f32 = 0.0;
   var dGeomDySum: f32 = 0.0;
   for (var m: u32 = 0u; m < 8u; m = m + 1u) {
-    let tm = exp(-clamp(BETA_OCC * tauRay[m], 0.0, 20.0));
+    let tm = exp(-clamp(BETA_OCC * acc.tauRay[m], 0.0, 20.0));
     geomExpSum = geomExpSum + tm;
     let dTm = -BETA_OCC * tm;
-    dGeomDxSum = dGeomDxSum + dTm * dTauDx[m];
-    dGeomDySum = dGeomDySum + dTm * dTauDy[m];
+    dGeomDxSum = dGeomDxSum + dTm * acc.dTauDx[m];
+    dGeomDySum = dGeomDySum + dTm * acc.dTauDy[m];
   }
   let geomExp = geomExpSum * 0.125;
   let dGeomExpDx = dGeomDxSum * 0.125;
   let dGeomExpDy = dGeomDySum * 0.125;
 
-  let socialNorm = select(1.0, min(1.0, 14.0 / max(1.0, f32(nearPeers))), count > 150u);
-  let effSumKW = sumKW * socialNorm;
+  let socialNorm = select(1.0, min(1.0, 14.0 / max(1.0, f32(acc.nearPeers))), count > 150u);
+  let effSumKW = acc.sumKW * socialNorm;
   let effExposure = geomExp * gate;
 
   let piWorld = sim.f4.w;
@@ -256,15 +490,18 @@ fn dense_prepass(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vPref = sim.f8.z * velScale * actionAim * authJacobian;
   let baseC = etaW * actionAim * effExposure;
 
-  preOut[i] = AgentPre(
-    vec4<f32>(geomExp, dGeomExpDx, dGeomExpDy, totalBeliefPrec),
-    vec4<f32>(vPref, actionAim, baseC, sumKW),
+  writePre(
+    i,
+    AgentPre(
+      vec4<f32>(geomExp, dGeomExpDx, dGeomExpDy, totalBeliefPrec),
+      vec4<f32>(vPref, actionAim, baseC, acc.sumKW),
+    ),
   );
 }
 `;
 
 // ---------------------------------------------------------------------------
-// 2. Exact-Dense Field Splat + Terrain Lambda & Env Baseline (4 storage)
+// 2. Exact-Dense Field Splat + Terrain Lambda & Env Baseline (5 storage)
 // ---------------------------------------------------------------------------
 export const DENSE_SPLAT_FIELD_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
@@ -272,9 +509,46 @@ ${WGSL_EXACT_STRUCTS}
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
 @group(0) @binding(1) var<storage, read> agentsIn: array<Agent>;
-@group(0) @binding(2) var<storage, read> preIn: array<AgentPre>;
+@group(0) @binding(2) var<storage, read> preTelem: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> fieldState: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> fieldWork: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> hashBuf: array<u32>;
+
+struct SplatAccum {
+  cSum: f32,
+  sX: f32,
+  sY: f32,
+};
+
+fn readPre(idx: u32) -> AgentPre {
+  let base = idx * ${EXACT_PRETELEM_VEC4S_PRE}u;
+  return AgentPre(preTelem[base], preTelem[base + 1u]);
+}
+
+fn evalSplatPeer(
+  j: u32,
+  cx: f32,
+  cy: f32,
+  splatCut2: f32,
+  inv2rw2: f32,
+  acc: ptr<function, SplatAccum>,
+) {
+  let baseCj = readPre(j).p1.z;
+  if (baseCj <= 1e-12) {
+    return;
+  }
+  let aj = agentsIn[j];
+  let dx = aj.posVel.x - cx;
+  let dy = aj.posVel.y - cy;
+  let d2 = dx * dx + dy * dy;
+  if (d2 >= splatCut2) {
+    return;
+  }
+  let ckg = baseCj * exp(-clamp(d2 * inv2rw2, 0.0, 30.0));
+  (*acc).cSum = (*acc).cSum + ckg;
+  (*acc).sX = (*acc).sX + ckg * aj.beliefSpeech.z;
+  (*acc).sY = (*acc).sY + ckg * aj.beliefSpeech.w;
+}
 
 fn evalLambda(x: f32, y: f32) -> f32 {
   if ((sim.u0.w & 0xffu) == 0u) {
@@ -331,33 +605,39 @@ fn dense_splat_field(@builtin(global_invocation_id) gid: vec3<u32>) {
   let splatCut2 = 16.0 * worldR * worldR;
   let count = sim.u0.x;
 
-  var cSum: f32 = 0.0;
-  var sX: f32 = 0.0;
-  var sY: f32 = 0.0;
+  var acc = SplatAccum(0.0, 0.0, 0.0);
 
-  for (var j: u32 = 0u; j < count; j = j + 1u) {
-    let baseCj = preIn[j].p1.z;
-    if (baseCj <= 1e-12) {
-      continue;
+  if (count <= 160u) {
+    for (var j: u32 = 0u; j < count; j = j + 1u) {
+      evalSplatPeer(j, cx, cy, splatCut2, inv2rw2, &acc);
     }
-    let aj = agentsIn[j];
-    let dx = aj.posVel.x - cx;
-    let dy = aj.posVel.y - cy;
-    let d2 = dx * dx + dy * dy;
-    if (d2 >= splatCut2) {
-      continue;
+  } else {
+    let fHash = exactHashCoords(cx, cy, halfExt);
+    let hxI = i32(fHash.x);
+    let hyI = i32(fHash.y);
+    let dimI = i32(EXACT_HASH_DIM);
+    for (var dyCell: i32 = -1; dyCell <= 1; dyCell = dyCell + 1) {
+      let ny = hyI + dyCell;
+      if (ny < 0 || ny >= dimI) { continue; }
+      for (var dxCell: i32 = -1; dxCell <= 1; dxCell = dxCell + 1) {
+        let nx = hxI + dxCell;
+        if (nx < 0 || nx >= dimI) { continue; }
+        let nc = u32(ny) * EXACT_HASH_DIM + u32(nx);
+        let cStart = hashBuf[${EXACT_HASH_SLOTS}u + nc];
+        let cEnd = hashBuf[${EXACT_HASH_SLOTS * 2}u + nc];
+        for (var slot: u32 = cStart; slot < cEnd; slot = slot + 1u) {
+          let j = hashBuf[${EXACT_HASH_META_U32S}u + slot];
+          evalSplatPeer(j, cx, cy, splatCut2, inv2rw2, &acc);
+        }
+      }
     }
-    let ckg = baseCj * exp(-clamp(d2 * inv2rw2, 0.0, 30.0));
-    cSum = cSum + ckg;
-    sX = sX + ckg * aj.beliefSpeech.z;
-    sY = sY + ckg * aj.beliefSpeech.w;
   }
 
   // Temporarily pack cSum in fieldState[g].w for dense_step_agents;
   // dense_advance_field restores .w = alpha before rendering.
   let cur = fieldState[g];
-  fieldState[g] = vec4<f32>(cur.x, cur.y, lam, cSum);
-  fieldWork[g] = vec4<f32>(envX, envY, sX, sY);
+  fieldState[g] = vec4<f32>(cur.x, cur.y, lam, acc.cSum);
+  fieldWork[g] = vec4<f32>(envX, envY, acc.sX, acc.sY);
 }
 `;
 
@@ -392,9 +672,24 @@ const PI_VAL: f32 = 3.14159265359;
 @group(0) @binding(3) var<storage, read> ellIn: array<f32>;
 @group(0) @binding(4) var<storage, read_write> ellOut: array<f32>;
 @group(0) @binding(5) var<storage, read> overrides: array<AgentOverride>;
-@group(0) @binding(6) var<storage, read> preIn: array<AgentPre>;
+@group(0) @binding(6) var<storage, read_write> preTelem: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> fieldState: array<vec4<f32>>;
-@group(0) @binding(8) var<storage, read_write> telemOut: array<AgentTelem>;
+@group(0) @binding(8) var<storage, read> hashBuf: array<u32>;
+
+fn readPre(idx: u32) -> AgentPre {
+  let base = idx * ${EXACT_PRETELEM_VEC4S_PRE}u;
+  return AgentPre(preTelem[base], preTelem[base + 1u]);
+}
+
+fn writeTelem(idx: u32, ellStride: u32, tm: AgentTelem) {
+  let base = ellStride * ${EXACT_PRETELEM_VEC4S_PRE}u + idx * ${EXACT_PRETELEM_VEC4S_TELEM}u;
+  preTelem[base] = tm.t0;
+  preTelem[base + 1u] = tm.t1;
+  preTelem[base + 2u] = tm.t2;
+  preTelem[base + 3u] = tm.t3;
+  preTelem[base + 4u] = tm.t4;
+  preTelem[base + 5u] = tm.t5;
+}
 
 fn logCosh(z: f32) -> f32 {
   let az = abs(z);
@@ -445,6 +740,237 @@ fn randSigned(seed: u32) -> f32 {
   return (f32(hashU32(seed) & 0x00ffffffu) / 16777216.0) * 2.0 - 1.0;
 }
 
+struct StepPeerAcc {
+  totalF: f32,
+  dFdbx: f32,
+  dFdby: f32,
+  dFdsx: f32,
+  dFdsy: f32,
+  dFdx: f32,
+  dFdy: f32,
+  dFdvx: f32,
+  dFdvy: f32,
+  rSocSum: f32,
+  dRSocDx: f32,
+  dRSocDy: f32,
+  sumKWSurprise: f32,
+  socialDfx: f32,
+  socialDfy: f32,
+  nearPeers: u32,
+  inTrustSum: f32,
+  outTrustSum: f32,
+  kSum: f32,
+  peerGapNum: f32,
+  peerGapDen: f32,
+  parentId: i32,
+  bestParentW: f32,
+  bestParentEffW: f32,
+  topIds: array<f32, 4>,
+  topWs: array<f32, 4>,
+  topEffs: array<f32, 4>,
+  nUp: u32,
+};
+
+fn evalDriftBodyExclusion(
+  j: u32,
+  x: f32,
+  y: f32,
+  dt: f32,
+  bodyR: f32,
+  effBodyK: f32,
+  mob: f32,
+  nvx: ptr<function, f32>,
+  nvy: ptr<function, f32>,
+) {
+  let b = agentsIn[j];
+  let dx = x - b.posVel.x;
+  let dy = y - b.posVel.y;
+  let d2 = dx * dx + dy * dy;
+  if (d2 < bodyR * bodyR && d2 > 1e-10) {
+    let d = sqrt(d2);
+    let push = (effBodyK * (bodyR - d)) / d;
+    *nvx = *nvx + dt * mob * push * dx;
+    *nvy = *nvy + dt * mob * push * dy;
+  }
+}
+
+fn evalStepPeer(
+  i: u32,
+  j: u32,
+  sparseMode: bool,
+  ellStride: u32,
+  rowOff: u32,
+  deltaBase: u32,
+  dt: f32,
+  commCut: bool,
+  x: f32,
+  y: f32,
+  vx: f32,
+  vy: f32,
+  bx: f32,
+  by: f32,
+  sx: f32,
+  sy: f32,
+  sigma2: f32,
+  velScale: f32,
+  senseCut2: f32,
+  invRs2: f32,
+  inv2Rs2: f32,
+  spaceR: f32,
+  bodyR: f32,
+  effSpaceK: f32,
+  effBodyK: f32,
+  velAlign: f32,
+  ap: ExactParams,
+  acc: ptr<function, StepPeerAcc>,
+) {
+  let b = agentsIn[j];
+  let dx = x - b.posVel.x;
+  let dy = y - b.posVel.y;
+  let d2 = dx * dx + dy * dy;
+
+  if (!commCut && (!sparseMode || d2 < senseCut2)) {
+    let K = exp(-clamp(d2 * inv2Rs2, 0.0, 30.0));
+    if (K > 0.005) {
+      (*acc).nearPeers = (*acc).nearPeers + 1u;
+    }
+
+    let ovJ = overrides[j];
+    let bp = resolveExactParams(ovJ, sim);
+    var sigJ2 = clamp(b.anchorMeta.z, MIN_SIG2, MAX_SIG2);
+    if (ovJ.ov2.z > 0.0) {
+      sigJ2 = clamp(ovJ.ov2.z, MIN_SIG2, MAX_SIG2);
+    }
+
+    let curEll = ellIn[rowOff + j];
+    let w = clamp(sigmoid(curEll), 1e-7, 1.0 - 1e-7);
+    let dbx = bx - b.beliefSpeech.z;
+    let dby = by - b.beliefSpeech.w;
+    let db2 = dbx * dbx + dby * dby;
+    (*acc).sumKWSurprise = (*acc).sumKWSurprise + K * w * db2;
+
+    if (K >= 0.135) {
+      (*acc).peerGapNum = (*acc).peerGapNum + K * sqrt(db2);
+      (*acc).peerGapDen = (*acc).peerGapDen + K;
+    }
+
+    let dvx = (vx - b.posVel.z) / velScale;
+    let dvy = (vy - b.posVel.w) / velScale;
+    let errB = 0.5 * ap.piBms * db2;
+    let errV = 0.5 * velAlign * (dvx * dvx + dvy * dvy);
+    let eIn = errB + errV - ap.c0;
+    let expNegErrB = exp(-clamp(errB, 0.0, 20.0));
+    let psi = 1.0 - expNegErrB;
+
+    let igIJ = bayesianInfoGain2D(sigma2, sigJ2, ap.sigmaSoc2);
+    let igJI = bayesianInfoGain2D(sigJ2, sigma2, ap.sigmaSoc2);
+    let ellPrior = clamp(PRIOR_LOGIT_BIAS + ap.igWeight * (igIJ - igJI), -5.5, 5.5);
+
+    let pairE = w * eIn + (1.0 - w) * ap.eOut * psi;
+    (*acc).totalF = (*acc).totalF + INV_Z0 * (K * pairE + bernoulliKL(w, ellPrior));
+
+    let bWeight = w + (1.0 - w) * ap.eOut * expNegErrB;
+    (*acc).dFdbx = (*acc).dFdbx + INV_Z0 * K * bWeight * ap.piBms * dbx;
+    (*acc).dFdby = (*acc).dFdby + INV_Z0 * K * bWeight * ap.piBms * dby;
+    (*acc).dFdvx = (*acc).dFdvx + INV_Z0 * K * w * velAlign * dvx / velScale;
+    (*acc).dFdvy = (*acc).dFdvy + INV_Z0 * K * w * velAlign * dvy / velScale;
+
+    let dK = -INV_Z0 * K * invRs2 * pairE;
+    (*acc).socialDfx = (*acc).socialDfx + dK * dx;
+    (*acc).socialDfy = (*acc).socialDfy + dK * dy;
+    var dW: f32 = INV_Z0 * (K * (eIn - ap.eOut * psi) + bernoulliKLGrad(w, ellPrior));
+
+    if (ap.piConformity > 0.0) {
+      let dsx = sx - b.beliefSpeech.z;
+      let dsy = sy - b.beliefSpeech.w;
+      let errS = 0.5 * ap.piConformity * (dsx * dsx + dsy * dsy);
+      (*acc).totalF = (*acc).totalF + INV_Z0 * K * w * errS;
+      (*acc).dFdsx = (*acc).dFdsx + INV_Z0 * K * w * ap.piConformity * dsx;
+      (*acc).dFdsy = (*acc).dFdsy + INV_Z0 * K * w * ap.piConformity * dsy;
+      let dKS = -INV_Z0 * K * invRs2 * w * errS;
+      (*acc).socialDfx = (*acc).socialDfx + dKS * dx;
+      (*acc).socialDfy = (*acc).socialDfy + dKS * dy;
+      dW = dW + INV_Z0 * K * errS;
+    }
+
+    let wji = clamp(sigmoid(ellIn[j * ellStride + i]), 1e-7, 1.0 - 1e-7);
+    let respJI = kalmanGain(sigJ2, sigma2, bp.sigmaSoc2);
+    let peerPrec = max(1e-4, readPre(j).p0.w);
+    let hSoc = ((bp.piBms * INV_Z0) * K * wji * respJI) / peerPrec;
+    (*acc).rSocSum = (*acc).rSocSum + hSoc;
+    (*acc).dRSocDx = (*acc).dRSocDx - invRs2 * hSoc * dx;
+    (*acc).dRSocDy = (*acc).dRSocDy - invRs2 * hSoc * dy;
+
+    // Fisher natural-gradient trust logit update
+    let targetEll = clamp(curEll - Z0 * dW, -6.0, 6.0);
+    let nextEll = clamp(curEll + dt * 3.2 * (targetEll - curEll), -6.0, 6.0);
+    if (sparseMode) {
+      if ((*acc).nUp < EXACT_ELL_MAX_UPDATES) {
+        let pOff = deltaBase + 2u + (*acc).nUp * 2u;
+        ellOut[pOff] = f32(j);
+        ellOut[pOff + 1u] = nextEll;
+        (*acc).nUp = (*acc).nUp + 1u;
+      }
+    } else {
+      ellOut[rowOff + j] = nextEll;
+    }
+
+    // Telemetry & hierarchy parent + top-4 peers
+    (*acc).inTrustSum = (*acc).inTrustSum + wji * K;
+    (*acc).outTrustSum = (*acc).outTrustSum + w * K;
+    (*acc).kSum = (*acc).kSum + K;
+
+    if (w > (*acc).bestParentW && sigJ2 < sigma2 * 0.94) {
+      (*acc).bestParentW = w;
+      (*acc).bestParentEffW = w * K;
+      (*acc).parentId = i32(j);
+    }
+
+    let effW = w * K;
+    if (w >= 0.14 && effW > (*acc).topEffs[3]) {
+      var insId = f32(j);
+      var insW = w;
+      var insEff = effW;
+      for (var s: u32 = 0u; s < 4u; s = s + 1u) {
+        if (insEff > (*acc).topEffs[s]) {
+          let tmpId = (*acc).topIds[s];
+          let tmpW = (*acc).topWs[s];
+          let tmpEff = (*acc).topEffs[s];
+          (*acc).topIds[s] = insId;
+          (*acc).topWs[s] = insW;
+          (*acc).topEffs[s] = insEff;
+          insId = tmpId;
+          insW = tmpW;
+          insEff = tmpEff;
+        }
+      }
+    }
+  } else if (!sparseMode && commCut) {
+    ellOut[rowOff + j] = -12.0;
+  }
+
+  // body_space_arena
+  if (d2 < spaceR * spaceR) {
+    let d = sqrt(d2);
+    let spPen = spaceR - d;
+    (*acc).totalF = (*acc).totalF + 0.5 * effSpaceK * spPen * spPen;
+    if (d > 1e-8) {
+      let fs = -(effSpaceK * spPen) / d;
+      (*acc).dFdx = (*acc).dFdx + fs * dx;
+      (*acc).dFdy = (*acc).dFdy + fs * dy;
+    }
+    if (d < bodyR) {
+      let pen = bodyR - d;
+      (*acc).totalF = (*acc).totalF + 0.5 * effBodyK * pen * pen;
+      if (d > 1e-8) {
+        let fb = -(effBodyK * pen) / d;
+        (*acc).dFdx = (*acc).dFdx + fb * dx;
+        (*acc).dFdy = (*acc).dFdy + fb * dy;
+      }
+    }
+  }
+}
+
 @compute @workgroup_size(${DENSE_WG_SIZE})
 fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
@@ -460,11 +986,12 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let loopEnabled = (flags & ${SIM_FLAG_LOOP_ENABLED}u) != 0u;
   let commCut = (flags & ${SIM_FLAG_COMM_CUT}u) != 0u;
   let patchActive = (flags & ${SIM_FLAG_PATCH_ACTIVE}u) != 0u;
+  let sparseMode = count > 160u;
 
   let a = agentsIn[i];
   let ov = overrides[i];
   let ap = resolveExactParams(ov, sim);
-  let pre = preIn[i];
+  let pre = readPre(i);
 
   let ovFlags = u32(round(max(0.0, ov.ov2.w)));
   let beliefPinned = (ovFlags & 1u) != 0u;
@@ -538,6 +1065,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let effBodyK = BODY_K * repScale;
 
   let rowOff = i * ellStride;
+  let deltaBase = i * EXACT_ELL_DELTA_STRIDE_FLOATS;
   let noiseSeed = i * 747796405u + sim.u0.y * 2891336453u;
 
   // Drift mode when Active Inference loop is OFF
@@ -547,22 +1075,37 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     var nvx = vx * 0.96 + r1 * 0.125 * velScale * dt * 8.0;
     var nvy = vy * 0.96 + r2 * 0.125 * velScale * dt * 8.0;
 
-    for (var j: u32 = 0u; j < count; j = j + 1u) {
-      if (j == i) {
-        ellOut[rowOff + j] = 0.0;
-        continue;
+    if (!sparseMode) {
+      for (var j: u32 = 0u; j < count; j = j + 1u) {
+        if (j == i) {
+          ellOut[rowOff + j] = 0.0;
+          continue;
+        }
+        ellOut[rowOff + j] = ellIn[rowOff + j];
+        evalDriftBodyExclusion(j, x, y, dt, bodyR, effBodyK, sim.f9.x, &nvx, &nvy);
       }
-      ellOut[rowOff + j] = ellIn[rowOff + j];
-      let b = agentsIn[j];
-      let dx = x - b.posVel.x;
-      let dy = y - b.posVel.y;
-      let d2 = dx * dx + dy * dy;
-      if (d2 < bodyR * bodyR && d2 > 1e-10) {
-        let d = sqrt(d2);
-        let push = (effBodyK * (bodyR - d)) / d;
-        nvx = nvx + dt * sim.f9.x * push * dx;
-        nvy = nvy + dt * sim.f9.x * push * dy;
+    } else {
+      let myCell = exactHashCoords(x, y, halfExt);
+      let cxI = i32(myCell.x);
+      let cyI = i32(myCell.y);
+      let dimI = i32(EXACT_HASH_DIM);
+      for (var dyCell: i32 = -1; dyCell <= 1; dyCell = dyCell + 1) {
+        let ny = cyI + dyCell;
+        if (ny < 0 || ny >= dimI) { continue; }
+        for (var dxCell: i32 = -1; dxCell <= 1; dxCell = dxCell + 1) {
+          let nx = cxI + dxCell;
+          if (nx < 0 || nx >= dimI) { continue; }
+          let nc = u32(ny) * EXACT_HASH_DIM + u32(nx);
+          let cStart = hashBuf[${EXACT_HASH_SLOTS}u + nc];
+          let cEnd = hashBuf[${EXACT_HASH_SLOTS * 2}u + nc];
+          for (var slot: u32 = cStart; slot < cEnd; slot = slot + 1u) {
+            let j = hashBuf[${EXACT_HASH_META_U32S}u + slot];
+            if (j == i) { continue; }
+            evalDriftBodyExclusion(j, x, y, dt, bodyR, effBodyK, sim.f9.x, &nvx, &nvy);
+          }
+        }
       }
+      ellOut[deltaBase] = 0.0;
     }
 
     let maxDriftV = 0.35 * velScale;
@@ -584,13 +1127,17 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
       vec4<f32>(b0x, b0y, sigma2, gateLogit),
       vec4<f32>(a.stateTag.x, maskGapDrift, pre.p0.x, groupTag),
     );
-    telemOut[i] = AgentTelem(
-      vec4<f32>(0.0, 0.0, 0.0, pre.p0.w),
-      vec4<f32>(0.0, 0.0, 0.0, -1.0),
-      vec4<f32>(bx, by, 0.0, 0.0),
-      vec4<f32>(0.0, 0.0, 0.0, 0.0),
-      vec4<f32>(-1.0, 0.0, -1.0, 0.0),
-      vec4<f32>(-1.0, 0.0, -1.0, 0.0),
+    writeTelem(
+      i,
+      ellStride,
+      AgentTelem(
+        vec4<f32>(0.0, 0.0, 0.0, pre.p0.w),
+        vec4<f32>(0.0, 0.0, 0.0, -1.0),
+        vec4<f32>(bx, by, 0.0, 0.0),
+        vec4<f32>(0.0, 0.0, 0.0, 0.0),
+        vec4<f32>(-1.0, 0.0, -1.0, 0.0),
+        vec4<f32>(-1.0, 0.0, -1.0, 0.0),
+      ),
     );
     return;
   }
@@ -605,64 +1152,86 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let baseCi = pre.p1.z;
   let effExposure = geomExp * gate;
 
-  var totalF: f32 = 0.0;
-  var dFdbx: f32 = 0.0;
-  var dFdby: f32 = 0.0;
-  var dFdsx: f32 = 0.0;
-  var dFdsy: f32 = 0.0;
-  var dFdx: f32 = 0.0;
-  var dFdy: f32 = 0.0;
-  var dFdvx: f32 = 0.0;
-  var dFdvy: f32 = 0.0;
+  var acc: StepPeerAcc;
+  acc.totalF = 0.0;
+  acc.dFdbx = 0.0;
+  acc.dFdby = 0.0;
+  acc.dFdsx = 0.0;
+  acc.dFdsy = 0.0;
+  acc.dFdx = 0.0;
+  acc.dFdy = 0.0;
+  acc.dFdvx = 0.0;
+  acc.dFdvy = 0.0;
+  acc.rSocSum = 0.0;
+  acc.dRSocDx = 0.0;
+  acc.dRSocDy = 0.0;
+  acc.sumKWSurprise = 0.0;
+  acc.socialDfx = 0.0;
+  acc.socialDfy = 0.0;
+  acc.nearPeers = 0u;
+  acc.inTrustSum = 0.0;
+  acc.outTrustSum = 0.0;
+  acc.kSum = 0.0;
+  acc.peerGapNum = 0.0;
+  acc.peerGapDen = 0.0;
+  acc.parentId = -1;
+  acc.bestParentW = 0.24;
+  acc.bestParentEffW = 0.0;
+  for (var s: u32 = 0u; s < 4u; s = s + 1u) {
+    acc.topIds[s] = -1.0;
+    acc.topWs[s] = 0.0;
+    acc.topEffs[s] = 0.0;
+  }
+  acc.nUp = 0u;
+
   var dFdg: f32 = 0.0;
 
   // 1. identity_anchor
   let dxId = bx - b0x;
   let dyId = by - b0y;
-  totalF = totalF + 0.5 * ap.piSelf * (dxId * dxId + dyId * dyId);
-  dFdbx = dFdbx + ap.piSelf * dxId;
-  dFdby = dFdby + ap.piSelf * dyId;
+  acc.totalF = acc.totalF + 0.5 * ap.piSelf * (dxId * dxId + dyId * dyId);
+  acc.dFdbx = acc.dFdbx + ap.piSelf * dxId;
+  acc.dFdby = acc.dFdby + ap.piSelf * dyId;
 
   // 2. authenticity_cost
   let sMinusBx = sx - bx;
   let sMinusBy = sy - by;
-  totalF = totalF + 0.5 * ap.piAuth * (sMinusBx * sMinusBx + sMinusBy * sMinusBy);
-  dFdsx = dFdsx + ap.piAuth * sMinusBx;
-  dFdsy = dFdsy + ap.piAuth * sMinusBy;
-  dFdbx = dFdbx - ap.piAuth * sMinusBx;
-  dFdby = dFdby - ap.piAuth * sMinusBy;
+  acc.totalF = acc.totalF + 0.5 * ap.piAuth * (sMinusBx * sMinusBx + sMinusBy * sMinusBy);
+  acc.dFdsx = acc.dFdsx + ap.piAuth * sMinusBx;
+  acc.dFdsy = acc.dFdsy + ap.piAuth * sMinusBy;
+  acc.dFdbx = acc.dFdbx - ap.piAuth * sMinusBx;
+  acc.dFdby = acc.dFdby - ap.piAuth * sMinusBy;
 
   // 3. conviction_ring
   let kRing = sim.f4.y;
   if (kRing > 0.0) {
     let diff = bx * bx + by * by - RING_R0 * RING_R0;
-    totalF = totalF + 0.25 * kRing * diff * diff;
-    dFdbx = dFdbx + kRing * diff * bx;
-    dFdby = dFdby + kRing * diff * by;
+    acc.totalF = acc.totalF + 0.25 * kRing * diff * diff;
+    acc.dFdbx = acc.dFdbx + kRing * diff * bx;
+    acc.dFdby = acc.dFdby + kRing * diff * by;
   }
 
   // 4. binary_worldview
   let gBinary = sim.f4.z;
   if (gBinary > 0.0) {
-    totalF = totalF + gBinary * (0.5 * bx * bx - (BIN_M / BIN_K) * logCosh(BIN_K * bx) + 0.75 * by * by);
-    dFdbx = dFdbx + gBinary * (bx - BIN_M * safeTanh(BIN_K * bx));
-    dFdby = dFdby + gBinary * 1.5 * by;
+    acc.totalF = acc.totalF + gBinary * (0.5 * bx * bx - (BIN_M / BIN_K) * logCosh(BIN_K * bx) + 0.75 * by * by);
+    acc.dFdbx = acc.dFdbx + gBinary * (bx - BIN_M * safeTanh(BIN_K * bx));
+    acc.dFdby = acc.dFdby + gBinary * 1.5 * by;
   }
 
   // 5. kinetic_self_propulsion
   let vNorm2 = (vx * vx + vy * vy) * invVelScale2;
   let vPrefNorm2 = (vPref * vPref) * invVelScale2;
   let vDiff = vNorm2 - vPrefNorm2;
-  totalF = totalF + 0.25 * SPEED_WELL_K * vDiff * vDiff;
-  dFdvx = dFdvx + SPEED_WELL_K * vDiff * (vx / velScale);
-  dFdvy = dFdvy + SPEED_WELL_K * vDiff * (vy / velScale);
+  acc.totalF = acc.totalF + 0.25 * SPEED_WELL_K * vDiff * vDiff;
+  acc.dFdvx = acc.dFdvx + SPEED_WELL_K * vDiff * (vx / velScale);
+  acc.dFdvy = acc.dFdvy + SPEED_WELL_K * vDiff * (vy / velScale);
 
   // 6. sensory_gate_kl
-  totalF = totalF + sim.f7.w * bernoulliKLProb(gate, ap.g0);
+  acc.totalF = acc.totalF + sim.f7.w * bernoulliKLProb(gate, ap.g0);
   dFdg = dFdg + sim.f7.w * dBernoulliKLProb(gate, ap.g0);
 
   // 7. world_likelihood + counterfactual DeltaPhi + localWorldBx/By
-  //    (reads cSum directly from fieldState[gIdx].w written by dense_splat_field)
   let delta = (2.0 * halfExt) / f32(fieldDim);
   let invDelta = 1.0 / max(delta, 1e-5);
   let stencil = i32(ceil((3.2 * worldR) * invDelta));
@@ -752,11 +1321,11 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     let errSqP = dbxP * dbxP + dbyP * dbyP;
     patchSurprise = piP * errSqP;
     let errP = 0.5 * errSqP;
-    totalF = totalF + piP * errP;
-    dFdbx = dFdbx + piP * dbxP;
-    dFdby = dFdby + piP * dbyP;
-    dFdx = dFdx - piP * errP * dxP * invRp2;
-    dFdy = dFdy - piP * errP * dyP * invRp2;
+    acc.totalF = acc.totalF + piP * errP;
+    acc.dFdbx = acc.dFdbx + piP * dbxP;
+    acc.dFdby = acc.dFdby + piP * dbyP;
+    acc.dFdx = acc.dFdx - piP * errP * dxP * invRp2;
+    acc.dFdy = acc.dFdy - piP * errP * dyP * invRp2;
 
     let mixP = clamp(piP / (max(0.2, piWorld) + piP), 0.0, 1.0);
     localWorldBx = mix(localWorldBx, sim.f11.x, mixP);
@@ -764,217 +1333,75 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let piWorldEff = piWorld * effExposure;
-  totalF = totalF + 0.5 * piWorldEff * worldErr;
-  dFdbx = dFdbx + piWorldEff * wGradBx;
-  dFdby = dFdby + piWorldEff * wGradBy;
-  dFdx = dFdx - 0.5 * piWorldEff * invRw2 * wGradX + 0.5 * piWorld * gate * worldErr * dGeomExpDx;
-  dFdy = dFdy - 0.5 * piWorldEff * invRw2 * wGradY + 0.5 * piWorld * gate * worldErr * dGeomExpDy;
+  acc.totalF = acc.totalF + 0.5 * piWorldEff * worldErr;
+  acc.dFdbx = acc.dFdbx + piWorldEff * wGradBx;
+  acc.dFdby = acc.dFdby + piWorldEff * wGradBy;
+  acc.dFdx = acc.dFdx - 0.5 * piWorldEff * invRw2 * wGradX + 0.5 * piWorld * gate * worldErr * dGeomExpDx;
+  acc.dFdy = acc.dFdy - 0.5 * piWorldEff * invRw2 * wGradY + 0.5 * piWorld * gate * worldErr * dGeomExpDy;
   dFdg = dFdg + 0.5 * piWorld * geomExp * worldErr;
 
-  // 8. Exact peer loop: social_belief_bms + social_conformity + rSoc + body_space + trust + telemetry
+  // 8. Peer loop: exact for count <= 160, 3x3 spatial-hash + sparse ell delta for count > 160
   let velAlign = sim.f8.w;
-  var rSocSum: f32 = 0.0;
-  var dRSocDx: f32 = 0.0;
-  var dRSocDy: f32 = 0.0;
-  var sumKWSurprise: f32 = 0.0;
-  var socialDfx: f32 = 0.0;
-  var socialDfy: f32 = 0.0;
-  var nearPeers: u32 = 0u;
-
-  var inTrustSum: f32 = 0.0;
-  var outTrustSum: f32 = 0.0;
-  var kSum: f32 = 0.0;
-  var peerGapNum: f32 = 0.0;
-  var peerGapDen: f32 = 0.0;
-
-  var parentId: i32 = -1;
-  var bestParentW: f32 = 0.24;
-  var bestParentEffW: f32 = 0.0;
-
-  var topIds = array<f32, 4>(-1.0, -1.0, -1.0, -1.0);
-  var topWs = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
-  var topEffs = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
   let senseCut2 = 16.0 * senseR * senseR;
 
-  for (var j: u32 = 0u; j < count; j = j + 1u) {
-    if (j == i) {
-      ellOut[rowOff + j] = 0.0;
-      continue;
+  if (!sparseMode) {
+    for (var j: u32 = 0u; j < count; j = j + 1u) {
+      if (j == i) {
+        ellOut[rowOff + j] = 0.0;
+        continue;
+      }
+      evalStepPeer(
+        i, j, false, ellStride, rowOff, deltaBase, dt, commCut,
+        x, y, vx, vy, bx, by, sx, sy, sigma2, velScale, senseCut2,
+        invRs2, inv2Rs2, spaceR, bodyR, effSpaceK, effBodyK, velAlign, ap, &acc,
+      );
     }
-
-    let b = agentsIn[j];
-    let dx = x - b.posVel.x;
-    let dy = y - b.posVel.y;
-    let d2 = dx * dx + dy * dy;
-
-    if (count > 160u && d2 >= senseCut2) {
-      if (commCut) {
-        ellOut[rowOff + j] = -12.0;
-      } else {
-        var sigJ2 = clamp(b.anchorMeta.z, MIN_SIG2, MAX_SIG2);
-        var ellPrior = PRIOR_LOGIT_BIAS;
-        if (abs(ap.igWeight) > 1e-4) {
-          let igIJ = bayesianInfoGain2D(sigma2, sigJ2, ap.sigmaSoc2);
-          let igJI = bayesianInfoGain2D(sigJ2, sigma2, ap.sigmaSoc2);
-          ellPrior = clamp(PRIOR_LOGIT_BIAS + ap.igWeight * (igIJ - igJI), -5.5, 5.5);
-        }
-        let curEll = ellIn[rowOff + j];
-        ellOut[rowOff + j] = clamp(curEll + dt * 3.2 * (ellPrior - curEll), -6.0, 6.0);
-      }
-      continue;
-    }
-
-    let K = exp(-clamp(d2 * inv2Rs2, 0.0, 30.0));
-
-    if (commCut) {
-      ellOut[rowOff + j] = -12.0;
-    } else {
-      if (K > 0.005) {
-        nearPeers = nearPeers + 1u;
-      }
-
-      let ovJ = overrides[j];
-      let bp = resolveExactParams(ovJ, sim);
-      var sigJ2 = clamp(b.anchorMeta.z, MIN_SIG2, MAX_SIG2);
-      if (ovJ.ov2.z > 0.0) {
-        sigJ2 = clamp(ovJ.ov2.z, MIN_SIG2, MAX_SIG2);
-      }
-
-      let curEll = ellIn[rowOff + j];
-      let w = clamp(sigmoid(curEll), 1e-7, 1.0 - 1e-7);
-      let dbx = bx - b.beliefSpeech.z;
-      let dby = by - b.beliefSpeech.w;
-      let db2 = dbx * dbx + dby * dby;
-      sumKWSurprise = sumKWSurprise + K * w * db2;
-
-      if (K >= 0.135) {
-        peerGapNum = peerGapNum + K * sqrt(db2);
-        peerGapDen = peerGapDen + K;
-      }
-
-      let dvx = (vx - b.posVel.z) / velScale;
-      let dvy = (vy - b.posVel.w) / velScale;
-      let errB = 0.5 * ap.piBms * db2;
-      let errV = 0.5 * velAlign * (dvx * dvx + dvy * dvy);
-      let eIn = errB + errV - ap.c0;
-      let expNegErrB = exp(-clamp(errB, 0.0, 20.0));
-      let psi = 1.0 - expNegErrB;
-
-      let igIJ = bayesianInfoGain2D(sigma2, sigJ2, ap.sigmaSoc2);
-      let igJI = bayesianInfoGain2D(sigJ2, sigma2, ap.sigmaSoc2);
-      let ellPrior = clamp(PRIOR_LOGIT_BIAS + ap.igWeight * (igIJ - igJI), -5.5, 5.5);
-
-      let pairE = w * eIn + (1.0 - w) * ap.eOut * psi;
-      totalF = totalF + INV_Z0 * (K * pairE + bernoulliKL(w, ellPrior));
-
-      let bWeight = w + (1.0 - w) * ap.eOut * expNegErrB;
-      dFdbx = dFdbx + INV_Z0 * K * bWeight * ap.piBms * dbx;
-      dFdby = dFdby + INV_Z0 * K * bWeight * ap.piBms * dby;
-      dFdvx = dFdvx + INV_Z0 * K * w * velAlign * dvx / velScale;
-      dFdvy = dFdvy + INV_Z0 * K * w * velAlign * dvy / velScale;
-
-      let dK = -INV_Z0 * K * invRs2 * pairE;
-      socialDfx = socialDfx + dK * dx;
-      socialDfy = socialDfy + dK * dy;
-      var dW: f32 = INV_Z0 * (K * (eIn - ap.eOut * psi) + bernoulliKLGrad(w, ellPrior));
-
-      if (ap.piConformity > 0.0) {
-        let dsx = sx - b.beliefSpeech.z;
-        let dsy = sy - b.beliefSpeech.w;
-        let errS = 0.5 * ap.piConformity * (dsx * dsx + dsy * dsy);
-        totalF = totalF + INV_Z0 * K * w * errS;
-        dFdsx = dFdsx + INV_Z0 * K * w * ap.piConformity * dsx;
-        dFdsy = dFdsy + INV_Z0 * K * w * ap.piConformity * dsy;
-        let dKS = -INV_Z0 * K * invRs2 * w * errS;
-        socialDfx = socialDfx + dKS * dx;
-        socialDfy = socialDfy + dKS * dy;
-        dW = dW + INV_Z0 * K * errS;
-      }
-
-      let wji = clamp(sigmoid(ellIn[j * ellStride + i]), 1e-7, 1.0 - 1e-7);
-      let respJI = kalmanGain(sigJ2, sigma2, bp.sigmaSoc2);
-      let peerPrec = max(1e-4, preIn[j].p0.w);
-      let hSoc = ((bp.piBms * INV_Z0) * K * wji * respJI) / peerPrec;
-      rSocSum = rSocSum + hSoc;
-      dRSocDx = dRSocDx - invRs2 * hSoc * dx;
-      dRSocDy = dRSocDy - invRs2 * hSoc * dy;
-
-      // Fisher natural-gradient trust logit update
-      let targetEll = clamp(curEll - Z0 * dW, -6.0, 6.0);
-      ellOut[rowOff + j] = clamp(curEll + dt * 3.2 * (targetEll - curEll), -6.0, 6.0);
-
-      // Telemetry & hierarchy parent + top-4 peers
-      inTrustSum = inTrustSum + wji * K;
-      outTrustSum = outTrustSum + w * K;
-      kSum = kSum + K;
-
-      if (w > bestParentW && sigJ2 < sigma2 * 0.94) {
-        bestParentW = w;
-        bestParentEffW = w * K;
-        parentId = i32(j);
-      }
-
-      let effW = w * K;
-      if (w >= 0.14 && effW > topEffs[3]) {
-        var insId = f32(j);
-        var insW = w;
-        var insEff = effW;
-        for (var s: u32 = 0u; s < 4u; s = s + 1u) {
-          if (insEff > topEffs[s]) {
-            let tmpId = topIds[s];
-            let tmpW = topWs[s];
-            let tmpEff = topEffs[s];
-            topIds[s] = insId;
-            topWs[s] = insW;
-            topEffs[s] = insEff;
-            insId = tmpId;
-            insW = tmpW;
-            insEff = tmpEff;
-          }
+  } else {
+    let myCell = exactHashCoords(x, y, halfExt);
+    let cxI = i32(myCell.x);
+    let cyI = i32(myCell.y);
+    let dimI = i32(EXACT_HASH_DIM);
+    for (var dyCell: i32 = -1; dyCell <= 1; dyCell = dyCell + 1) {
+      let ny = cyI + dyCell;
+      if (ny < 0 || ny >= dimI) { continue; }
+      for (var dxCell: i32 = -1; dxCell <= 1; dxCell = dxCell + 1) {
+        let nx = cxI + dxCell;
+        if (nx < 0 || nx >= dimI) { continue; }
+        let nc = u32(ny) * EXACT_HASH_DIM + u32(nx);
+        let cStart = hashBuf[${EXACT_HASH_SLOTS}u + nc];
+        let cEnd = hashBuf[${EXACT_HASH_SLOTS * 2}u + nc];
+        for (var slot: u32 = cStart; slot < cEnd; slot = slot + 1u) {
+          let j = hashBuf[${EXACT_HASH_META_U32S}u + slot];
+          if (j == i) { continue; }
+          evalStepPeer(
+            i, j, true, ellStride, rowOff, deltaBase, dt, commCut,
+            x, y, vx, vy, bx, by, sx, sy, sigma2, velScale, senseCut2,
+            invRs2, inv2Rs2, spaceR, bodyR, effSpaceK, effBodyK, velAlign, ap, &acc,
+          );
         }
       }
     }
-
-    // body_space_arena
-    if (d2 < spaceR * spaceR) {
-      let d = sqrt(d2);
-      let spPen = spaceR - d;
-      totalF = totalF + 0.5 * effSpaceK * spPen * spPen;
-      if (d > 1e-8) {
-        let fs = -(effSpaceK * spPen) / d;
-        dFdx = dFdx + fs * dx;
-        dFdy = dFdy + fs * dy;
-      }
-      if (d < bodyR) {
-        let pen = bodyR - d;
-        totalF = totalF + 0.5 * effBodyK * pen * pen;
-        if (d > 1e-8) {
-          let fb = -(effBodyK * pen) / d;
-          dFdx = dFdx + fb * dx;
-          dFdy = dFdy + fb * dy;
-        }
-      }
-    }
+    ellOut[deltaBase] = f32(acc.nUp);
   }
 
-  let socialNorm = select(1.0, min(1.0, 14.0 / max(1.0, f32(nearPeers))), count > 150u);
-  dFdx = dFdx + socialDfx * socialNorm;
-  dFdy = dFdy + socialDfy * socialNorm;
+  let socialNorm = select(1.0, min(1.0, 14.0 / max(1.0, f32(acc.nearPeers))), count > 150u);
+  acc.dFdx = acc.dFdx + acc.socialDfx * socialNorm;
+  acc.dFdy = acc.dFdy + acc.socialDfy * socialNorm;
 
   // 9. agency_empowerment
   let worldResp = sim.f6.w * rWorldSum;
-  let socialResp = rSocSum;
+  let socialResp = acc.rSocSum;
   let responsiveness = safeTanh(worldResp + sim.f7.x * socialResp);
   let empowerment = clamp(actionAim * responsiveness, 0.0, 1.0);
   let agencyDeficit = max(0.0, ap.ePref - empowerment);
   let kappaE = sim.f7.y;
   if (kappaE > 0.0) {
-    totalF = totalF + 0.5 * kappaE * agencyDeficit * agencyDeficit;
+    acc.totalF = acc.totalF + 0.5 * kappaE * agencyDeficit * agencyDeficit;
     if (agencyDeficit > 0.0) {
       let dFdu = -kappaE * agencyDeficit * actionAim * (1.0 - responsiveness * responsiveness);
       dFdg = dFdg + dFdu * (sim.f6.w * dRWorldSumDg);
-      dFdx = dFdx + dFdu * (sim.f6.w * dRWorldSumDx + sim.f7.x * dRSocDx);
-      dFdy = dFdy + dFdu * (sim.f6.w * dRWorldSumDy + sim.f7.x * dRSocDy);
+      acc.dFdx = acc.dFdx + dFdu * (sim.f6.w * dRWorldSumDx + sim.f7.x * acc.dRSocDx);
+      acc.dFdy = acc.dFdy + dFdu * (sim.f6.w * dRWorldSumDy + sim.f7.x * acc.dRSocDy);
     }
   }
 
@@ -982,35 +1409,39 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rArena = length(vec2<f32>(x, y));
   if (rArena > arenaR && rArena > 1e-9) {
     let ovA = rArena - arenaR;
-    totalF = totalF + 0.5 * ARENA_K * ovA * ovA;
+    acc.totalF = acc.totalF + 0.5 * ARENA_K * ovA * ovA;
     let fA = (ARENA_K * ovA) / rArena;
-    dFdx = dFdx + fA * x;
-    dFdy = dFdy + fA * y;
+    acc.dFdx = acc.dFdx + fA * x;
+    acc.dFdy = acc.dFdy + fA * y;
   }
   let bMag = length(vec2<f32>(bx, by));
   if (bMag > BELIEF_BOUND_R && bMag > 1e-9) {
     let ovB = bMag - BELIEF_BOUND_R;
-    totalF = totalF + 0.5 * BELIEF_BOUND_K * ovB * ovB;
+    acc.totalF = acc.totalF + 0.5 * BELIEF_BOUND_K * ovB * ovB;
     let fB = (BELIEF_BOUND_K * ovB) / bMag;
-    dFdbx = dFdbx + fB * bx;
-    dFdby = dFdby + fB * by;
+    acc.dFdbx = acc.dFdbx + fB * bx;
+    acc.dFdby = acc.dFdby + fB * by;
   }
 
   // ---- Telemetry Output (includes top-4 peers in t4/t5) ----
-  let inTrust = select(0.0, inTrustSum / kSum, kSum > 0.05);
-  let outTrust = select(0.0, outTrustSum / kSum, kSum > 0.05);
-  let xiPeers = select(0.0, clamp(peerGapNum / peerGapDen, 0.0, 1.5), peerGapDen > 1e-6);
+  let inTrust = select(0.0, acc.inTrustSum / acc.kSum, acc.kSum > 0.05);
+  let outTrust = select(0.0, acc.outTrustSum / acc.kSum, acc.kSum > 0.05);
+  let xiPeers = select(0.0, clamp(acc.peerGapNum / acc.peerGapDen, 0.0, 1.5), acc.peerGapDen > 1e-6);
   let xiWorld = length(vec2<f32>(localWorldBx - bx, localWorldBy - by));
-  let netFx = -sim.f9.x * dFdx;
-  let netFy = -sim.f9.x * dFdy;
+  let netFx = -sim.f9.x * acc.dFdx;
+  let netFy = -sim.f9.x * acc.dFdy;
 
-  telemOut[i] = AgentTelem(
-    vec4<f32>(worldResp, socialResp, totalF, totalBeliefPrec),
-    vec4<f32>(worldErr, inTrust, outTrust, f32(parentId)),
-    vec4<f32>(localWorldBx, localWorldBy, select(0.0, bestParentW, parentId >= 0), bestParentEffW),
-    vec4<f32>(netFx, netFy, xiPeers, xiWorld),
-    vec4<f32>(topIds[0], topWs[0], topIds[1], topWs[1]),
-    vec4<f32>(topIds[2], topWs[2], topIds[3], topWs[3]),
+  writeTelem(
+    i,
+    ellStride,
+    AgentTelem(
+      vec4<f32>(worldResp, socialResp, acc.totalF, totalBeliefPrec),
+      vec4<f32>(worldErr, inTrust, outTrust, f32(acc.parentId)),
+      vec4<f32>(localWorldBx, localWorldBy, select(0.0, acc.bestParentW, acc.parentId >= 0), acc.bestParentEffW),
+      vec4<f32>(netFx, netFy, xiPeers, xiWorld),
+      vec4<f32>(acc.topIds[0], acc.topWs[0], acc.topIds[1], acc.topWs[1]),
+      vec4<f32>(acc.topIds[2], acc.topWs[2], acc.topIds[3], acc.topWs[3]),
+    ),
   );
 
   // ---- Synchronous Gradient-Descent State Integration ----
@@ -1019,10 +1450,9 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nX1 = randSigned(noiseSeed + 37u);
   let nX2 = randSigned(noiseSeed + 53u);
 
-  // Perception: variance-scaled belief descent
   let kRate = 0.22 + 1.65 * sigma2;
-  var dbxStep = -dt * kRate * dFdbx + 0.5 * nB1 * dt * sim.f9.z;
-  var dbyStep = -dt * kRate * dFdby + 0.5 * nB2 * dt * sim.f9.z;
+  var dbxStep = -dt * kRate * acc.dFdbx + 0.5 * nB1 * dt * sim.f9.z;
+  var dbyStep = -dt * kRate * acc.dFdby + 0.5 * nB2 * dt * sim.f9.z;
   let dbM = length(vec2<f32>(dbxStep, dbyStep));
   if (dbM > 0.12) {
     dbxStep = (dbxStep / dbM) * 0.12;
@@ -1031,13 +1461,11 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bxNext = select(clamp(bx + dbxStep, -1.2, 1.2), bx, beliefPinned);
   let byNext = select(clamp(by + dbyStep, -1.2, 1.2), by, beliefPinned);
 
-  // Identity anchor consolidation
   let b0xNext = select(b0x + dt * sim.f4.x * (bxNext - b0x), b0x, beliefPinned);
   let b0yNext = select(b0y + dt * sim.f4.x * (byNext - b0y), b0y, beliefPinned);
 
-  // Active speech / enacted work expression
-  var dsxStep = -dt * 1.6 * dFdsx;
-  var dsyStep = -dt * 1.6 * dFdsy;
+  var dsxStep = -dt * 1.6 * acc.dFdsx;
+  var dsyStep = -dt * 1.6 * acc.dFdsy;
   let dsM = length(vec2<f32>(dsxStep, dsyStep));
   if (dsM > 0.14) {
     dsxStep = (dsxStep / dsM) * 0.14;
@@ -1046,13 +1474,11 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let sxNext = clamp(sx + dsxStep, -1.2, 1.2);
   let syNext = clamp(sy + dsyStep, -1.2, 1.2);
 
-  // Active sensory gate Fisher natural gradient
   let dq = clamp(-dt * sim.f8.y * dFdg, -0.35, 0.35);
   let gateLogitNext = clamp(gateLogit + dq, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
 
-  // Spatial + velocity action
-  var ax = -sim.f9.x * dFdx * velScale - 1.15 * dFdvx * velScale + nX1 * sim.f9.y * 4.0 * velScale;
-  var ay = -sim.f9.x * dFdy * velScale - 1.15 * dFdvy * velScale + nX2 * sim.f9.y * 4.0 * velScale;
+  var ax = -sim.f9.x * acc.dFdx * velScale - 1.15 * acc.dFdvx * velScale + nX1 * sim.f9.y * 4.0 * velScale;
+  var ay = -sim.f9.x * acc.dFdy * velScale - 1.15 * acc.dFdvy * velScale + nX2 * sim.f9.y * 4.0 * velScale;
   let maxAcc = 9.0 * velScale;
   let aM = length(vec2<f32>(ax, ay));
   if (aM > maxAcc) {
@@ -1070,9 +1496,8 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let xNext = clamp(x + dt * vxNext, -halfExt * 0.99, halfExt * 0.99);
   let yNext = clamp(y + dt * vyNext, -halfExt * 0.99, halfExt * 0.99);
 
-  // 3-Constant Laplace-Curvature Empirical-Bayes Posterior Variance sigma2
   let piW = piWorld * effExposure;
-  let socEnergy = (ap.piBms * INV_Z0) * (sumKWSurprise * socialNorm);
+  let socEnergy = (ap.piBms * INV_Z0) * (acc.sumKWSurprise * socialNorm);
   let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise;
   let targetSig2 = clamp(vol / totalBeliefPrec, MIN_SIG2, MAX_SIG2);
   let sig2Next = select(
@@ -1150,7 +1575,7 @@ fn dense_advance_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 // ---------------------------------------------------------------------------
-// 5. Exact-Dense GPU Trail Update + Edge & Motion Trail Vertex Builder (5 storage)
+// 5. Exact-Dense GPU Trail Update + Edge & Motion Trail Vertex Builder (7 storage)
 // ---------------------------------------------------------------------------
 export const DENSE_BUILD_EDGES_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
@@ -1165,12 +1590,24 @@ struct EdgeVertex {
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
 @group(0) @binding(1) var<storage, read> agents: array<Agent>;
-@group(0) @binding(2) var<storage, read> telem: array<AgentTelem>;
+@group(0) @binding(2) var<storage, read> preTelem: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> selMask: array<u32>;
 @group(0) @binding(4) var<storage, read_write> trails: array<vec2<f32>>;
 @group(0) @binding(5) var<storage, read_write> edgeVerts: array<EdgeVertex>;
 @group(0) @binding(6) var<storage, read> overrides: array<AgentOverride>;
 @group(0) @binding(7) var<storage, read_write> ringMeta: array<vec4<f32>>;
+
+fn readTelem(idx: u32, ellStride: u32) -> AgentTelem {
+  let base = ellStride * ${EXACT_PRETELEM_VEC4S_PRE}u + idx * ${EXACT_PRETELEM_VEC4S_TELEM}u;
+  return AgentTelem(
+    preTelem[base],
+    preTelem[base + 1u],
+    preTelem[base + 2u],
+    preTelem[base + 3u],
+    preTelem[base + 4u],
+    preTelem[base + 5u],
+  );
+}
 
 fn appendTrail(i: u32, px: f32, py: f32, stepIdx: u32) {
   let base = i * ${EXACT_TRAIL_STRIDE_VEC2}u;
@@ -1213,14 +1650,16 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let baseV = i * ${EXACT_EDGE_SEGS_PER_AGENT * 2}u;
+  let ellStride = max(1u, (sim.u0.w >> 16u) & 0xffffu);
+  let segStride = select(${EXACT_EDGE_SEGS_PER_AGENT}u, ${EXACT_LARGE_EDGE_SEGS_PER_AGENT}u, count > 160u);
+  let baseV = i * segStride * 2u;
   let zeroV = EdgeVertex(vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 0.0));
-  for (var v: u32 = 0u; v < ${EXACT_EDGE_SEGS_PER_AGENT * 2}u; v = v + 1u) {
+  for (var v: u32 = 0u; v < segStride * 2u; v = v + 1u) {
     edgeVerts[baseV + v] = zeroV;
   }
 
   let a = agents[i];
-  let tm = telem[i];
+  let tm = readTelem(i, ellStride);
   let flags = sim.u0.z;
   let commCut = (flags & ${SIM_FLAG_COMM_CUT}u) != 0u;
   let errorsOn = (flags & ${SIM_FLAG_ERRORS_ON}u) != 0u;
@@ -1280,7 +1719,7 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     var topPeers = array<vec2<f32>, 4>(tm.t4.xy, tm.t4.zw, tm.t5.xy, tm.t5.zw);
     let maxPeers = select(4u, 2u, count > 160u);
     for (var slot: u32 = 0u; slot < maxPeers; slot = slot + 1u) {
-      if (segIdx >= ${EXACT_EDGE_SEGS_PER_AGENT}u) {
+      if (segIdx >= segStride) {
         break;
       }
       let tp = topPeers[slot];
@@ -1330,7 +1769,7 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     let startK = tCount - maxTrailSegs;
     let trailRgb = beliefColor(a.beliefSpeech.xy);
     let baseAlpha = select(0.22, 0.14, count > 160u);
-    for (var k: u32 = startK; k < tCount && segIdx < ${EXACT_EDGE_SEGS_PER_AGENT}u; k = k + 1u) {
+    for (var k: u32 = startK; k < tCount && segIdx < segStride; k = k + 1u) {
       let p0 = trails[tBase + k];
       let p1 = trails[tBase + k + 1u];
       let fade = f32(k - startK + 1u) / f32(maxTrailSegs);
@@ -1343,6 +1782,11 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 export const EXACT_DENSE_WGSL_SHADERS = {
+  denseHashClear: DENSE_HASH_CLEAR_WGSL,
+  denseHashCount: DENSE_HASH_COUNT_WGSL,
+  denseHashScan: DENSE_HASH_SCAN_WGSL,
+  denseHashScatter: DENSE_HASH_SCATTER_WGSL,
+  denseScatterEll: DENSE_SCATTER_ELL_WGSL,
   densePrepass: DENSE_PREPASS_WGSL,
   denseSplatField: DENSE_SPLAT_FIELD_WGSL,
   denseStepAgents: DENSE_STEP_AGENTS_WGSL,

@@ -9,7 +9,7 @@ import {
 import { AGENT_STRIDE_FLOATS } from "../gpu/level1cShaders.js";
 import { beliefVecColor, beliefVecRGB, clamp } from "./colorMap.js";
 import type { ContextMenuPos } from "./ContextMenu.js";
-import { HoverTooltip } from "./HoverTooltip.js";
+import { HoverTooltip, positionTooltipElement } from "./HoverTooltip.js";
 import type {
   RealmEntitySelection,
   RealmHoverTarget,
@@ -424,7 +424,13 @@ export function RealmCanvas({
   }>({ active: false, moved: false, startX: 0, startY: 0, startPanX: 0, startPanY: 0 });
   const camRef = useRef<CameraState>({ zoom: 1, panX: 0, panY: 0 });
   const [camUi, setCamUi] = useState<{ zoom: number; moved: boolean }>({ zoom: 1, moved: false });
+  const lastCamUiRef = useRef<{ zoom: number; moved: boolean }>({ zoom: 1, moved: false });
   const [hover, setHover] = useState<{ t: RealmHoverTarget; x: number; y: number } | null>(null);
+  const overlayHasInkRef = useRef(true);
+  const hoverKeyRef = useRef<string>("");
+  const hoverTipElRef = useRef<HTMLDivElement | null>(null);
+  const hoverRafRef = useRef<number>(0);
+  const pendingHoverPosRef = useRef<{ sx: number; sy: number; cx: number; cy: number } | null>(null);
 
   const vpRef = useRef<Viewport>({
     w: 1200,
@@ -513,6 +519,15 @@ export function RealmCanvas({
   };
 
   useEffect(() => {
+    return () => {
+      if (hoverRafRef.current) {
+        cancelAnimationFrame(hoverRafRef.current);
+        hoverRafRef.current = 0;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     onGpuCanvasMount?.(gpuCanvasRef.current);
     return () => onGpuCanvasMount?.(null);
   }, [onGpuCanvasMount]);
@@ -577,6 +592,7 @@ export function RealmCanvas({
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
+      overlayHasInkRef.current = false;
     }
 
     const vp = getViewport(cw, ch, leftInset, snap.arenaRadius, camRef.current);
@@ -601,36 +617,15 @@ export function RealmCanvas({
         padTop: vp.padTop,
         baseCx: vp.baseCx,
         baseCy: vp.baseCy,
+        patchSelected: selEnt?.kind === "reality",
       });
 
-      // Transparent 2D overlay: reveals WebGPU canvas underneath & draws Reality patch / Paint brush cursor
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, targetW, targetH);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      if (snap.patch.active) {
-        const [px, py] = toScreen(snap.patch.x, snap.patch.y, vp);
-        const prPx = snap.patch.radius * vp.scale;
-        const [rr, rg, rb] = beliefVecRGB(snap.patch.bx, snap.patch.by);
-        ctx.save();
-        ctx.setLineDash([4, 4]);
-        ctx.strokeStyle = selEnt?.kind === "reality" ? "#ffffff" : "rgba(226, 232, 240, 0.52)";
-        ctx.lineWidth = selEnt?.kind === "reality" ? 1.8 : 1.2;
-        ctx.beginPath();
-        ctx.arc(px, py, prPx, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = `rgb(${rr}, ${rg}, ${rb})`;
-        ctx.beginPath();
-        ctx.arc(px, py, 8.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = "#f8fafc";
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.restore();
-      }
-
+      // Transparent 2D overlay: reveals WebGPU canvas underneath & draws Paint brush cursor
       if (pActive && cursorScreenRef.current) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, targetW, targetH);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        overlayHasInkRef.current = true;
         const { x: cx, y: cy } = cursorScreenRef.current;
         const effRad = Math.max(pRadius, snap.arenaRadius * 0.08);
         const rPx = effRad * vp.scale;
@@ -645,6 +640,10 @@ export function RealmCanvas({
         ctx.lineWidth = 1.6;
         ctx.stroke();
         ctx.restore();
+      } else if (overlayHasInkRef.current) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, targetW, targetH);
+        overlayHasInkRef.current = false;
       }
       return;
     }
@@ -675,11 +674,10 @@ export function RealmCanvas({
         padTop: vp.padTop,
         baseCx: vp.baseCx,
         baseCy: vp.baseCy,
+        patchSelected: selEnt?.kind === "reality",
       });
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, targetW, targetH);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     } else if (!useExternalGpu) {
+      overlayHasInkRef.current = true;
       // 1. Canvas 2D Fallback Backdrop + 44px Micro-Dot Grid (when WebGPU unavailable)
       const bgKey = `${cw}x${ch}@${dpr}:${leftInset}:soup1`;
       if (!bgCacheRef.current || bgCacheRef.current.key !== bgKey) {
@@ -784,81 +782,12 @@ export function RealmCanvas({
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, targetW, targetH);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      overlayHasInkRef.current = true;
     }
 
     const { agents, edges, clusters, metrics, patch } = snap;
     const hullPresence = clamp(1 - (metrics.hierarchyAsymmetry - 0.16) / 0.22, 0, 1);
 
-    // 2. Additive Bioluminescent Ambient Cluster Washes + Reality Pool + 28 Drifting Micro-Motes
-    ctx.save();
-    ctx.globalCompositeOperation = "lighter";
-    if (curProj === "space") {
-      for (const cl of clusters) {
-        if (cl.size < 2) continue;
-        const [cxS, cyS] = toScreen(cl.x, cl.y, vp);
-        const washR = Math.max(155, Math.min(0.46, cl.radius + 0.18) * vp.scale * 1.9);
-        const [r, g, b] = beliefVecRGB(cl.meanBx, cl.meanBy);
-        const weight = clamp(cl.size / 14, 0.28, 1);
-        const alpha = (0.075 + 0.085 * metrics.localCoherence) * weight;
-        const wGrad = ctx.createRadialGradient(cxS, cyS, 12, cxS, cyS, washR);
-        wGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
-        wGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.34).toFixed(3)})`);
-        wGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-        ctx.fillStyle = wGrad;
-        ctx.beginPath();
-        ctx.arc(cxS, cyS, washR, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      if (patch.active) {
-        const [bxS, byS] = toScreen(patch.x, patch.y, vp);
-        const [tr, tg, tb] = beliefVecRGB(patch.bx, patch.by);
-        const washR = Math.max(170, patch.radius * vp.scale * 2.2);
-        const rGrad = ctx.createRadialGradient(bxS, byS, 8, bxS, byS, washR);
-        rGrad.addColorStop(0, `rgba(${tr}, ${tg}, ${tb}, 0.14)`);
-        rGrad.addColorStop(0.55, "rgba(226, 232, 240, 0.05)");
-        rGrad.addColorStop(1, `rgba(${tr}, ${tg}, ${tb}, 0)`);
-        ctx.fillStyle = rGrad;
-        ctx.beginPath();
-        ctx.arc(bxS, byS, washR, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    const moteT = snap.t * 0.14;
-    for (let k = 0; k < 28; k++) {
-      const seedA = k * 1.6180339;
-      const nx = (((seedA * 3.7) % 1) + 1) % 1;
-      const ny = (((seedA * 6.3) % 1) + 1) % 1;
-      const mx =
-        vp.padLeft + nx * (cw - vp.padLeft - vp.padRight) + Math.sin(moteT + k * 0.9) * 14;
-      const my =
-        vp.padTop + ny * (ch - vp.padTop - vp.padBottom) + Math.cos(moteT * 0.85 + k * 1.3) * 11;
-      const mAlpha = 0.045 + 0.065 * (0.5 + 0.5 * Math.sin(moteT * 1.8 + k * 2.1));
-      const mRad = 0.9 + (k % 3) * 0.45;
-      ctx.fillStyle =
-        k % 5 === 0
-          ? `rgba(165, 243, 252, ${mAlpha.toFixed(3)})`
-          : `rgba(199, 210, 254, ${mAlpha.toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(mx, my, mRad, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // Arena ring (rendered in WebGPU when useDirectExactGpu or useExternalGpu is true)
-    if (!useDirectExactGpu && !useExternalGpu && curProj === "space") {
-      const [ax0, ay0] = toScreen(0, 0, vp);
-      ctx.save();
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.10)";
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.arc(ax0, ay0, snap.arenaRadius * vp.scale, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 3. Coordinate Guides for Belief & Tree Projections
     const N = agents.length;
     const disp = dispRef.current;
     if (disp.x.length < N) {
@@ -902,6 +831,105 @@ export function RealmCanvas({
         disp.y[i] = disp.y[i]! + (disp.ty[i]! - disp.y[i]!) * lerpAlpha;
       }
     }
+
+    if (
+      useDirectExactGpu &&
+      clusters.length === 0 &&
+      membranesRef.current.items.length === 0 &&
+      !forcesOn &&
+      !(pActive && cursorScreenRef.current) &&
+      !marqueeRef.current.active &&
+      !hasSel &&
+      !(metrics.hierarchyAsymmetry > 0.19)
+    ) {
+      if (overlayHasInkRef.current) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, targetW, targetH);
+        overlayHasInkRef.current = false;
+      }
+      return;
+    }
+    if (useDirectExactGpu) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      overlayHasInkRef.current = true;
+    }
+
+    // 2. Additive Bioluminescent Ambient Cluster Washes + Reality Pool + 28 Drifting Micro-Motes
+    if (!useDirectExactGpu || clusters.length > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      if (curProj === "space") {
+        for (const cl of clusters) {
+          if (cl.size < 2) continue;
+          const [cxS, cyS] = toScreen(cl.x, cl.y, vp);
+          const washR = Math.max(155, Math.min(0.46, cl.radius + 0.18) * vp.scale * 1.9);
+          const [r, g, b] = beliefVecRGB(cl.meanBx, cl.meanBy);
+          const weight = clamp(cl.size / 14, 0.28, 1);
+          const alpha = (0.075 + 0.085 * metrics.localCoherence) * weight;
+          const wGrad = ctx.createRadialGradient(cxS, cyS, 12, cxS, cyS, washR);
+          wGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
+          wGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.34).toFixed(3)})`);
+          wGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+          ctx.fillStyle = wGrad;
+          ctx.beginPath();
+          ctx.arc(cxS, cyS, washR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (patch.active && !useDirectExactGpu) {
+          const [bxS, byS] = toScreen(patch.x, patch.y, vp);
+          const [tr, tg, tb] = beliefVecRGB(patch.bx, patch.by);
+          const washR = Math.max(170, patch.radius * vp.scale * 2.2);
+          const rGrad = ctx.createRadialGradient(bxS, byS, 8, bxS, byS, washR);
+          rGrad.addColorStop(0, `rgba(${tr}, ${tg}, ${tb}, 0.14)`);
+          rGrad.addColorStop(0.55, "rgba(226, 232, 240, 0.05)");
+          rGrad.addColorStop(1, `rgba(${tr}, ${tg}, ${tb}, 0)`);
+          ctx.fillStyle = rGrad;
+          ctx.beginPath();
+          ctx.arc(bxS, byS, washR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (!useDirectExactGpu) {
+        const moteT = snap.t * 0.14;
+        for (let k = 0; k < 28; k++) {
+          const seedA = k * 1.6180339;
+          const nx = (((seedA * 3.7) % 1) + 1) % 1;
+          const ny = (((seedA * 6.3) % 1) + 1) % 1;
+          const mx =
+            vp.padLeft + nx * (cw - vp.padLeft - vp.padRight) + Math.sin(moteT + k * 0.9) * 14;
+          const my =
+            vp.padTop + ny * (ch - vp.padTop - vp.padBottom) + Math.cos(moteT * 0.85 + k * 1.3) * 11;
+          const mAlpha = 0.045 + 0.065 * (0.5 + 0.5 * Math.sin(moteT * 1.8 + k * 2.1));
+          const mRad = 0.9 + (k % 3) * 0.45;
+          ctx.fillStyle =
+            k % 5 === 0
+              ? `rgba(165, 243, 252, ${mAlpha.toFixed(3)})`
+              : `rgba(199, 210, 254, ${mAlpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(mx, my, mRad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // Arena ring (rendered in WebGPU when useDirectExactGpu or useExternalGpu is true)
+    if (!useDirectExactGpu && !useExternalGpu && curProj === "space") {
+      const [ax0, ay0] = toScreen(0, 0, vp);
+      ctx.save();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.10)";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(ax0, ay0, snap.arenaRadius * vp.scale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Coordinate Guides for Belief & Tree Projections
 
     if (curProj === "belief") {
       const [ox, oy] = toScreen(0, 0, vp);
@@ -1110,7 +1138,7 @@ export function RealmCanvas({
     }
 
     // 5. Reality source (counter-evidence patch ◎)
-    if (patch.active && curProj === "space") {
+    if (patch.active && curProj === "space" && !useDirectExactGpu) {
       const [px, py] = toScreen(patch.x, patch.y, vp);
       const prPx = patch.radius * vp.scale;
       const [rr, rg, rb] = beliefVecRGB(patch.bx, patch.by);
@@ -1696,22 +1724,28 @@ export function RealmCanvas({
     if (bestId >= 0) return { kind: "agent", id: bestId };
 
     if (!snap.commCut) {
-      let bestEdge: { from: number; to: number; branch: boolean; d: number } | null = null;
-      for (const e of snap.edges) {
-        if (e.effWeight < 0.22) continue;
-        const [x1, y1] = toScreen(disp.x[e.from]!, disp.y[e.from]!, vp);
-        const [x2, y2] = toScreen(disp.x[e.to]!, disp.y[e.to]!, vp);
-        const dx = x2 - x1;
-        const dy = y2 - y1;
-        const l2 = dx * dx + dy * dy;
-        if (l2 < 100) continue;
-        const t = clamp(((sx - x1) * dx + (sy - y1) * dy) / l2, 0.1, 0.9);
-        const dist = Math.hypot(sx - (x1 + t * dx), sy - (y1 + t * dy));
-        if (dist < 7 && (!bestEdge || dist < bestEdge.d)) {
-          bestEdge = { from: e.from, to: e.to, branch: e.isPrimaryBranch, d: dist };
+      const selIds = uiRef.current.selectedIds;
+      const largeN = snap.agents.length > 160;
+      if (!largeN || selIds.length > 0) {
+        const selSet = largeN ? new Set(selIds) : null;
+        let bestEdge: { from: number; to: number; branch: boolean; d: number } | null = null;
+        for (const e of snap.edges) {
+          if (e.effWeight < 0.22) continue;
+          if (selSet && !selSet.has(e.from) && !selSet.has(e.to)) continue;
+          const [x1, y1] = toScreen(disp.x[e.from]!, disp.y[e.from]!, vp);
+          const [x2, y2] = toScreen(disp.x[e.to]!, disp.y[e.to]!, vp);
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const l2 = dx * dx + dy * dy;
+          if (l2 < 100) continue;
+          const t = clamp(((sx - x1) * dx + (sy - y1) * dy) / l2, 0.1, 0.9);
+          const dist = Math.hypot(sx - (x1 + t * dx), sy - (y1 + t * dy));
+          if (dist < 7 && (!bestEdge || dist < bestEdge.d)) {
+            bestEdge = { from: e.from, to: e.to, branch: e.isPrimaryBranch, d: dist };
+          }
         }
+        if (bestEdge) return { kind: "edge", from: bestEdge.from, to: bestEdge.to, branch: bestEdge.branch };
       }
-      if (bestEdge) return { kind: "edge", from: bestEdge.from, to: bestEdge.to, branch: bestEdge.branch };
     }
 
     return null;
@@ -1721,6 +1755,11 @@ export function RealmCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
     onOpenContextMenu?.(null);
+    pendingHoverPosRef.current = null;
+    if (hoverKeyRef.current !== "") {
+      hoverKeyRef.current = "";
+      setHover(null);
+    }
 
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -1820,6 +1859,11 @@ export function RealmCanvas({
       const [wx, wy] = toWorld(sx, sy, vp);
       onPaintWorld?.(wx, wy);
       drawFrame(latestSnapRef.current);
+      pendingHoverPosRef.current = null;
+      if (hoverKeyRef.current !== "") {
+        hoverKeyRef.current = "";
+        setHover(null);
+      }
       return;
     }
 
@@ -1827,6 +1871,7 @@ export function RealmCanvas({
       const [wx, wy] = toWorld(sx, sy, vp);
       const bound = latestSnapRef.current.arenaRadius * 1.05;
       onMovePatch(clamp(wx, -bound, bound), clamp(wy, -bound, bound));
+      pendingHoverPosRef.current = null;
       return;
     }
 
@@ -1835,6 +1880,7 @@ export function RealmCanvas({
       const bx = clamp(wx / BELIEF_PLANE_R, -1.1, 1.1);
       const by = clamp(-wy / BELIEF_PLANE_R, -1.1, 1.1);
       onDragBelief(draggingBeliefIdRef.current, bx, by);
+      pendingHoverPosRef.current = null;
       return;
     }
 
@@ -1842,6 +1888,7 @@ export function RealmCanvas({
       marqueeRef.current.x1 = sx;
       marqueeRef.current.y1 = sy;
       drawFrame(latestSnapRef.current);
+      pendingHoverPosRef.current = null;
       return;
     }
 
@@ -1854,27 +1901,62 @@ export function RealmCanvas({
         panX: panningRef.current.startPanX + dx,
         panY: panningRef.current.startPanY + dy,
       };
-      setCamUi({ zoom: camRef.current.zoom, moved: Math.hypot(camRef.current.panX, camRef.current.panY) > 6 });
+      const nextMoved = Math.hypot(camRef.current.panX, camRef.current.panY) > 6;
+      if (
+        lastCamUiRef.current.zoom !== camRef.current.zoom ||
+        lastCamUiRef.current.moved !== nextMoved
+      ) {
+        const nextCamUi = { zoom: camRef.current.zoom, moved: nextMoved };
+        lastCamUiRef.current = nextCamUi;
+        setCamUi(nextCamUi);
+      }
+      pendingHoverPosRef.current = null;
+      if (hoverKeyRef.current !== "") {
+        hoverKeyRef.current = "";
+        setHover(null);
+      }
       drawFrame(latestSnapRef.current);
       return;
     }
 
     if (uiRef.current.paintActive) {
       drawFrame(latestSnapRef.current);
-      setHover(null);
+      pendingHoverPosRef.current = null;
+      if (hoverKeyRef.current !== "") {
+        hoverKeyRef.current = "";
+        setHover(null);
+      }
       return;
     }
 
-    const nextHover = hitTestHover(sx, sy);
-    if (nextHover) {
-      setHover((prev) => {
-        if (prev && hoverKey(prev.t) === hoverKey(nextHover)) {
-          return { t: nextHover, x: e.clientX, y: e.clientY };
+    pendingHoverPosRef.current = { sx, sy, cx: e.clientX, cy: e.clientY };
+    if (hoverRafRef.current === 0) {
+      hoverRafRef.current = requestAnimationFrame(() => {
+        hoverRafRef.current = 0;
+        const pos = pendingHoverPosRef.current;
+        if (!pos) return;
+        pendingHoverPosRef.current = null;
+        if (
+          paintingRef.current ||
+          draggingPatchRef.current ||
+          draggingBeliefIdRef.current !== null ||
+          marqueeRef.current.active ||
+          panningRef.current.active ||
+          uiRef.current.paintActive
+        ) {
+          return;
         }
-        return { t: nextHover, x: e.clientX, y: e.clientY };
+        const nextHover = hitTestHover(pos.sx, pos.sy);
+        const nextKey = hoverKey(nextHover);
+        if (nextKey === hoverKeyRef.current) {
+          if (nextKey !== "" && hoverTipElRef.current) {
+            positionTooltipElement(hoverTipElRef.current, pos.cx, pos.cy);
+          }
+        } else {
+          hoverKeyRef.current = nextKey;
+          setHover(nextHover ? { t: nextHover, x: pos.cx, y: pos.cy } : null);
+        }
       });
-    } else if (hover) {
-      setHover(null);
     }
   };
 
@@ -1946,7 +2028,12 @@ export function RealmCanvas({
       panX: sx - vp.baseCx - wx * nextScale,
       panY: sy - vp.baseCy - wy * nextScale,
     };
-    setCamUi({ zoom: nextZoom, moved: Math.hypot(camRef.current.panX, camRef.current.panY) > 6 });
+    const nextCamUi = {
+      zoom: nextZoom,
+      moved: Math.hypot(camRef.current.panX, camRef.current.panY) > 6,
+    };
+    lastCamUiRef.current = nextCamUi;
+    setCamUi(nextCamUi);
     drawFrame(latestSnapRef.current);
   };
 
@@ -1968,7 +2055,9 @@ export function RealmCanvas({
 
   const resetCam = () => {
     camRef.current = { zoom: 1, panX: 0, panY: 0 };
-    setCamUi({ zoom: 1, moved: false });
+    const nextCamUi = { zoom: 1, moved: false };
+    lastCamUiRef.current = nextCamUi;
+    setCamUi(nextCamUi);
     drawFrame(latestSnapRef.current);
   };
 
@@ -1999,7 +2088,15 @@ export function RealmCanvas({
         onPointerCancel={handlePointerUp}
         onPointerLeave={() => {
           cursorScreenRef.current = null;
-          setHover(null);
+          pendingHoverPosRef.current = null;
+          if (hoverRafRef.current) {
+            cancelAnimationFrame(hoverRafRef.current);
+            hoverRafRef.current = 0;
+          }
+          if (hoverKeyRef.current !== "") {
+            hoverKeyRef.current = "";
+            setHover(null);
+          }
         }}
         onWheel={handleWheel}
         onContextMenu={handleContextMenu}
@@ -2021,7 +2118,13 @@ export function RealmCanvas({
         </button>
       )}
 
-      {hover && hoverText && <HoverTooltip hover={{ text: hoverText, x: hover.x, y: hover.y }} />}
+      {hover && hoverText && (
+        <HoverTooltip
+          key={hoverKey(hover.t)}
+          hover={{ text: hoverText, x: hover.x, y: hover.y }}
+          tipRef={hoverTipElRef}
+        />
+      )}
     </>
   );
 }

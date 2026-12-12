@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, type RefObject } from "react";
 import type { RealmHoverText, RealmLayerIcon } from "./realmTypes.js";
 
 function LayerShape({
@@ -113,10 +113,21 @@ function Glyph({
   );
 }
 
+export function positionTooltipElement(el: HTMLDivElement, x: number, y: number): void {
+  const flipX = x > window.innerWidth - 310;
+  const flipY = y > window.innerHeight - 220;
+  el.style.left = flipX ? "" : `${x + 16}px`;
+  el.style.right = flipX ? `${window.innerWidth - x + 16}px` : "";
+  el.style.top = flipY ? "" : `${y + 16}px`;
+  el.style.bottom = flipY ? `${window.innerHeight - y + 16}px` : "";
+}
+
 export function HoverTooltip({
   hover,
+  tipRef,
 }: {
   hover: { text: RealmHoverText; x: number; y: number };
+  tipRef?: RefObject<HTMLDivElement | null>;
 }) {
   const { text, x, y } = hover;
   const flipX = x > window.innerWidth - 310;
@@ -128,7 +139,7 @@ export function HoverTooltip({
     bottom: flipY ? window.innerHeight - y + 16 : undefined,
   };
   return (
-    <div className="sr-map-tip" style={style} role="tooltip">
+    <div ref={tipRef} className="sr-map-tip" style={style} role="tooltip">
       <div className="sr-map-tip-head">
         {text.composite.length > 0 && <Glyph icons={text.composite} size={26} alone={false} />}
         <div>

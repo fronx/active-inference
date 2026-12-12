@@ -1,7 +1,10 @@
+import type { RefObject } from "react";
+
 interface Props {
   playing: boolean;
   speed: number;
   simTime: number;
+  timeRef?: RefObject<HTMLSpanElement | null>;
   onTogglePlay: () => void;
   onStep: () => void;
   onReset: () => void;
@@ -11,7 +14,7 @@ interface Props {
 const SPEEDS = [0.25, 0.5, 1, 2];
 
 /** Stopwatch format mm:ss.t (hours added past 60 min), e.g. 329.8 → "05:29.8" */
-function formatStopwatch(totalSec: number): string {
+export function formatStopwatch(totalSec: number): string {
   const tenths = Math.floor(Math.max(0, totalSec) * 10);
   const t = tenths % 10;
   const secs = Math.floor(tenths / 10);
@@ -26,6 +29,7 @@ export function TimelineDock({
   playing,
   speed,
   simTime,
+  timeRef,
   onTogglePlay,
   onStep,
   onReset,
@@ -78,7 +82,7 @@ export function TimelineDock({
         </button>
       </div>
 
-      <span className="sr-time-val" title="Simulated time">
+      <span ref={timeRef} className="sr-time-val" title="Simulated time">
         {formatStopwatch(simTime)}
       </span>
 

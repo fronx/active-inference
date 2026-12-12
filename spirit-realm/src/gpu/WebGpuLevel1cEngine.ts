@@ -45,11 +45,19 @@ import type {
 import {
   DENSE_ADVANCE_FIELD_WGSL,
   DENSE_BUILD_EDGES_WGSL,
+  DENSE_HASH_CLEAR_WGSL,
+  DENSE_HASH_COUNT_WGSL,
+  DENSE_HASH_SCAN_WGSL,
+  DENSE_HASH_SCATTER_WGSL,
   DENSE_PREPASS_WGSL,
+  DENSE_SCATTER_ELL_WGSL,
   DENSE_SPLAT_FIELD_WGSL,
   DENSE_STEP_AGENTS_WGSL,
   DENSE_WG_SIZE,
   EXACT_EDGE_SEGS_PER_AGENT,
+  EXACT_ELL_DELTA_STRIDE_FLOATS,
+  EXACT_HASH_BUF_U32S,
+  EXACT_LARGE_EDGE_SEGS_PER_AGENT,
   EXACT_OVERRIDE_BYTES,
   EXACT_OVERRIDE_FLOATS,
   EXACT_PRE_BYTES,
@@ -136,6 +144,7 @@ export interface GpuCameraParams {
   readonly padTop: number;
   readonly baseCx: number;
   readonly baseCy: number;
+  readonly patchSelected?: boolean;
 }
 
 export interface GpuPaintStamp {
@@ -462,8 +471,18 @@ export interface RenderUniformExactOptions {
   readonly hierarchyAsym: number;
 }
 
+export interface RenderUniformPatchOptions {
+  readonly active: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly bx: number;
+  readonly by: number;
+  readonly selected?: boolean;
+}
+
 /**
- * Pack `RenderUniforms` (exact 80 bytes = 5 x vec4, 16-byte aligned).
+ * Pack `RenderUniforms` (exact 112 bytes = 7 x vec4, 16-byte aligned).
  */
 export function packRenderUniforms(
   outF32: Float32Array,
@@ -472,6 +491,7 @@ export function packRenderUniforms(
   terrainMode: "uniform" | "pockets_and_basins",
   time: number,
   exact?: RenderUniformExactOptions,
+  patch?: RenderUniformPatchOptions,
 ): void {
   const isExact = Boolean(exact?.exactMode);
   const zoomScaleR = clamp(Math.sqrt(Math.max(1e-4, safeNum(cam.worldScale, 30)) / 360), 0.72, 1.35);
@@ -506,6 +526,16 @@ export function packRenderUniforms(
   outF32[17] = isExact ? 1.0 : 0.0;
   outF32[18] = isExact ? safeNum(exact?.apexId ?? -1, -1) : -1.0;
   outF32[19] = isExact ? clamp(safeNum(exact?.hierarchyAsym ?? 0, 0), 0, 1) : 0.0;
+
+  outF32[20] = patch?.active ? (patch.selected ? 2.0 : 1.0) : 0.0;
+  outF32[21] = safeNum(patch?.x ?? 0, 0);
+  outF32[22] = safeNum(patch?.y ?? 0, 0);
+  outF32[23] = Math.max(0.05, safeNum(patch?.radius ?? 0.35, 0.35));
+
+  outF32[24] = safeNum(patch?.bx ?? 0, 0);
+  outF32[25] = safeNum(patch?.by ?? 0, 0);
+  outF32[26] = 0.0;
+  outF32[27] = 0.0;
 }
 
 /**
@@ -869,6 +899,11 @@ export class WebGpuLevel1cEngine {
   private readonly stepFieldPipeline: GPUComputePipeline;
   private readonly stepAgentsPipeline: GPUComputePipeline;
   private readonly subsamplePipeline: GPUComputePipeline;
+  private readonly denseHashClearPipeline: GPUComputePipeline;
+  private readonly denseHashCountPipeline: GPUComputePipeline;
+  private readonly denseHashScanPipeline: GPUComputePipeline;
+  private readonly denseHashScatterPipeline: GPUComputePipeline;
+  private readonly denseScatterEllPipeline: GPUComputePipeline;
   private readonly densePrepassPipeline: GPUComputePipeline;
   private readonly denseSplatFieldPipeline: GPUComputePipeline;
   private readonly denseStepAgentsPipeline: GPUComputePipeline;
@@ -921,6 +956,7 @@ export class WebGpuLevel1cEngine {
   private exactFieldDim = 16;
   private exactEllStride = 256;
   private exactParity: 0 | 1 = 0;
+  private exactEllParity: 0 | 1 = 0;
   private exactErrorsOn = false;
   private lastExactTrailT = -1;
   private latestApexId = 0;
@@ -929,8 +965,8 @@ export class WebGpuLevel1cEngine {
   private ellABuf: GPUBuffer | null = null;
   private ellBBuf: GPUBuffer | null = null;
   private exactOverridesBuf: GPUBuffer | null = null;
-  private densePreBuf: GPUBuffer | null = null;
-  private denseTelemBuf: GPUBuffer | null = null;
+  private densePreTelemBuf: GPUBuffer | null = null;
+  private denseHashBuf: GPUBuffer | null = null;
   private denseTrailsBuf: GPUBuffer | null = null;
   private denseFieldWorkBuf: GPUBuffer | null = null;
   private denseSelMaskBuf: GPUBuffer | null = null;
@@ -941,9 +977,14 @@ export class WebGpuLevel1cEngine {
   private exactReadTelemBuf: GPUBuffer | null = null;
   private exactReadFieldBuf: GPUBuffer | null = null;
 
-  private densePrepassBG: [GPUBindGroup, GPUBindGroup] | null = null;
+  private denseHashClearBG: GPUBindGroup | null = null;
+  private denseHashCountBG: [GPUBindGroup, GPUBindGroup] | null = null;
+  private denseHashScanBG: GPUBindGroup | null = null;
+  private denseHashScatterBG: [GPUBindGroup, GPUBindGroup] | null = null;
+  private denseScatterEllBG: GPUBindGroup | null = null;
+  private densePrepassBG: [[GPUBindGroup, GPUBindGroup], [GPUBindGroup, GPUBindGroup]] | null = null;
   private denseSplatBG: [GPUBindGroup, GPUBindGroup] | null = null;
-  private denseStepAgentsBG: [GPUBindGroup, GPUBindGroup] | null = null;
+  private denseStepAgentsBG: [[GPUBindGroup, GPUBindGroup], [GPUBindGroup, GPUBindGroup]] | null = null;
   private denseAdvanceFieldBG: GPUBindGroup | null = null;
   private denseBuildEdgesBG: [GPUBindGroup, GPUBindGroup] | null = null;
   private exactRenderEdgesBG: GPUBindGroup | null = null;
@@ -1085,6 +1126,11 @@ export class WebGpuLevel1cEngine {
     this.stepAgentsPipeline = mkCompute("step_agents", STEP_AGENTS_WGSL, "step_agents");
     this.subsamplePipeline = mkCompute("extract_subsample", EXTRACT_SUBSAMPLE_WGSL, "extract_subsample");
 
+    this.denseHashClearPipeline = mkCompute("dense_hash_clear", DENSE_HASH_CLEAR_WGSL, "dense_hash_clear");
+    this.denseHashCountPipeline = mkCompute("dense_hash_count", DENSE_HASH_COUNT_WGSL, "dense_hash_count");
+    this.denseHashScanPipeline = mkCompute("dense_hash_scan", DENSE_HASH_SCAN_WGSL, "dense_hash_scan");
+    this.denseHashScatterPipeline = mkCompute("dense_hash_scatter", DENSE_HASH_SCATTER_WGSL, "dense_hash_scatter");
+    this.denseScatterEllPipeline = mkCompute("dense_scatter_ell", DENSE_SCATTER_ELL_WGSL, "dense_scatter_ell");
     this.densePrepassPipeline = mkCompute("dense_prepass", DENSE_PREPASS_WGSL, "dense_prepass");
     this.denseSplatFieldPipeline = mkCompute("dense_splat_field", DENSE_SPLAT_FIELD_WGSL, "dense_splat_field");
     this.denseStepAgentsPipeline = mkCompute("dense_step_agents", DENSE_STEP_AGENTS_WGSL, "dense_step_agents");
@@ -1461,7 +1507,7 @@ export class WebGpuLevel1cEngine {
   }
 
   private exactActiveEllBuf(): GPUBuffer {
-    return (this.exactParity === 0 ? this.ellABuf : this.ellBBuf)!;
+    return (this.exactEllParity === 0 ? this.ellABuf : this.ellBBuf)!;
   }
 
   private ensureExactCapacity(needed: number): void {
@@ -1472,6 +1518,13 @@ export class WebGpuLevel1cEngine {
       this.denseFieldWorkBuf = this.device.createBuffer({
         label: "denseFieldWork",
         size: FIELD_CELLS * 16,
+        usage: GPU_BUFFER_USAGE.STORAGE,
+      });
+    }
+    if (!this.denseHashBuf) {
+      this.denseHashBuf = this.device.createBuffer({
+        label: "denseHash",
+        size: EXACT_HASH_BUF_U32S * 4,
         usage: GPU_BUFFER_USAGE.STORAGE,
       });
     }
@@ -1527,8 +1580,7 @@ export class WebGpuLevel1cEngine {
       this.ellABuf?.destroy();
       this.ellBBuf?.destroy();
       this.exactOverridesBuf?.destroy();
-      this.densePreBuf?.destroy();
-      this.denseTelemBuf?.destroy();
+      this.densePreTelemBuf?.destroy();
       this.denseTrailsBuf?.destroy();
       this.denseSelMaskBuf?.destroy();
       this.denseEdgesBuf?.destroy();
@@ -1537,6 +1589,14 @@ export class WebGpuLevel1cEngine {
       this.exactCapacity = targetCap;
       this.exactEllStride = targetCap;
 
+      const ellBBytes =
+        Math.max(
+          targetCap <= 256 ? targetCap * targetCap : targetCap * EXACT_ELL_DELTA_STRIDE_FLOATS,
+          256 * 256,
+        ) * 4;
+      const edgeSegs =
+        targetCap <= 256 ? EXACT_EDGE_SEGS_PER_AGENT : EXACT_LARGE_EDGE_SEGS_PER_AGENT;
+
       this.ellABuf = this.device.createBuffer({
         label: "ellA",
         size: targetCap * targetCap * 4,
@@ -1544,7 +1604,7 @@ export class WebGpuLevel1cEngine {
       });
       this.ellBBuf = this.device.createBuffer({
         label: "ellB",
-        size: targetCap * targetCap * 4,
+        size: ellBBytes,
         usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
       });
       this.exactOverridesBuf = this.device.createBuffer({
@@ -1552,14 +1612,9 @@ export class WebGpuLevel1cEngine {
         size: targetCap * EXACT_OVERRIDE_BYTES,
         usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
       });
-      this.densePreBuf = this.device.createBuffer({
-        label: "densePre",
-        size: targetCap * EXACT_PRE_BYTES,
-        usage: GPU_BUFFER_USAGE.STORAGE,
-      });
-      this.denseTelemBuf = this.device.createBuffer({
-        label: "denseTelem",
-        size: targetCap * EXACT_TELEM_BYTES,
+      this.densePreTelemBuf = this.device.createBuffer({
+        label: "densePreTelem",
+        size: targetCap * 8 * 16,
         usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
       });
       this.denseTrailsBuf = this.device.createBuffer({
@@ -1574,7 +1629,7 @@ export class WebGpuLevel1cEngine {
       });
       this.denseEdgesBuf = this.device.createBuffer({
         label: "denseEdges",
-        size: targetCap * EXACT_EDGE_SEGS_PER_AGENT * 2 * EDGE_VERT_FLOATS * 4,
+        size: targetCap * edgeSegs * 2 * EDGE_VERT_FLOATS * 4,
         usage: GPU_BUFFER_USAGE.STORAGE,
       });
       this.denseRingMetaBuf = this.device.createBuffer({
@@ -1618,8 +1673,8 @@ export class WebGpuLevel1cEngine {
       !this.ellABuf ||
       !this.ellBBuf ||
       !this.exactOverridesBuf ||
-      !this.densePreBuf ||
-      !this.denseTelemBuf ||
+      !this.densePreTelemBuf ||
+      !this.denseHashBuf ||
       !this.denseTrailsBuf ||
       !this.denseFieldWorkBuf ||
       !this.denseSelMaskBuf ||
@@ -1632,18 +1687,63 @@ export class WebGpuLevel1cEngine {
     const agentsPair: [GPUBuffer, GPUBuffer] = [this.agentsABuf, this.agentsBBuf];
     const ellPair: [GPUBuffer, GPUBuffer] = [this.ellABuf, this.ellBBuf];
 
-    const mkPrepass = (p: 0 | 1): GPUBindGroup =>
+    this.denseHashClearBG = this.device.createBindGroup({
+      layout: this.denseHashClearPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: this.denseHashBuf } }],
+    });
+
+    const mkHashCount = (p: 0 | 1): GPUBindGroup =>
+      this.device.createBindGroup({
+        layout: this.denseHashCountPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.simUniformBuf } },
+          { binding: 1, resource: { buffer: agentsPair[p] } },
+          { binding: 2, resource: { buffer: this.denseHashBuf! } },
+        ],
+      });
+    this.denseHashCountBG = [mkHashCount(0), mkHashCount(1)];
+
+    this.denseHashScanBG = this.device.createBindGroup({
+      layout: this.denseHashScanPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: this.denseHashBuf } }],
+    });
+
+    const mkHashScatter = (p: 0 | 1): GPUBindGroup =>
+      this.device.createBindGroup({
+        layout: this.denseHashScatterPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.simUniformBuf } },
+          { binding: 1, resource: { buffer: agentsPair[p] } },
+          { binding: 2, resource: { buffer: this.denseHashBuf! } },
+        ],
+      });
+    this.denseHashScatterBG = [mkHashScatter(0), mkHashScatter(1)];
+
+    this.denseScatterEllBG = this.device.createBindGroup({
+      layout: this.denseScatterEllPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.simUniformBuf } },
+        { binding: 1, resource: { buffer: this.ellBBuf } },
+        { binding: 2, resource: { buffer: this.ellABuf } },
+      ],
+    });
+
+    const mkPrepass = (p: 0 | 1, ep: 0 | 1): GPUBindGroup =>
       this.device.createBindGroup({
         layout: this.densePrepassPipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: this.simUniformBuf } },
           { binding: 1, resource: { buffer: agentsPair[p] } },
-          { binding: 2, resource: { buffer: ellPair[p] } },
+          { binding: 2, resource: { buffer: ellPair[ep] } },
           { binding: 3, resource: { buffer: this.exactOverridesBuf! } },
-          { binding: 4, resource: { buffer: this.densePreBuf! } },
+          { binding: 4, resource: { buffer: this.densePreTelemBuf! } },
+          { binding: 5, resource: { buffer: this.denseHashBuf! } },
         ],
       });
-    this.densePrepassBG = [mkPrepass(0), mkPrepass(1)];
+    this.densePrepassBG = [
+      [mkPrepass(0, 0), mkPrepass(0, 1)],
+      [mkPrepass(1, 0), mkPrepass(1, 1)],
+    ];
 
     const mkSplat = (p: 0 | 1): GPUBindGroup =>
       this.device.createBindGroup({
@@ -1651,31 +1751,36 @@ export class WebGpuLevel1cEngine {
         entries: [
           { binding: 0, resource: { buffer: this.simUniformBuf } },
           { binding: 1, resource: { buffer: agentsPair[p] } },
-          { binding: 2, resource: { buffer: this.densePreBuf! } },
+          { binding: 2, resource: { buffer: this.densePreTelemBuf! } },
           { binding: 3, resource: { buffer: this.fieldStateBuf } },
           { binding: 4, resource: { buffer: this.denseFieldWorkBuf! } },
+          { binding: 5, resource: { buffer: this.denseHashBuf! } },
         ],
       });
     this.denseSplatBG = [mkSplat(0), mkSplat(1)];
 
-    const mkStep = (p: 0 | 1): GPUBindGroup => {
+    const mkStep = (p: 0 | 1, ep: 0 | 1): GPUBindGroup => {
       const q: 0 | 1 = p === 0 ? 1 : 0;
+      const eq: 0 | 1 = ep === 0 ? 1 : 0;
       return this.device.createBindGroup({
         layout: this.denseStepAgentsPipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: this.simUniformBuf } },
           { binding: 1, resource: { buffer: agentsPair[p] } },
           { binding: 2, resource: { buffer: agentsPair[q] } },
-          { binding: 3, resource: { buffer: ellPair[p] } },
-          { binding: 4, resource: { buffer: ellPair[q] } },
+          { binding: 3, resource: { buffer: ellPair[ep] } },
+          { binding: 4, resource: { buffer: ellPair[eq] } },
           { binding: 5, resource: { buffer: this.exactOverridesBuf! } },
-          { binding: 6, resource: { buffer: this.densePreBuf! } },
+          { binding: 6, resource: { buffer: this.densePreTelemBuf! } },
           { binding: 7, resource: { buffer: this.fieldStateBuf } },
-          { binding: 8, resource: { buffer: this.denseTelemBuf! } },
+          { binding: 8, resource: { buffer: this.denseHashBuf! } },
         ],
       });
     };
-    this.denseStepAgentsBG = [mkStep(0), mkStep(1)];
+    this.denseStepAgentsBG = [
+      [mkStep(0, 0), mkStep(0, 1)],
+      [mkStep(1, 0), mkStep(1, 1)],
+    ];
 
     this.denseAdvanceFieldBG = this.device.createBindGroup({
       layout: this.denseAdvanceFieldPipeline.getBindGroupLayout(0),
@@ -1692,7 +1797,7 @@ export class WebGpuLevel1cEngine {
         entries: [
           { binding: 0, resource: { buffer: this.simUniformBuf } },
           { binding: 1, resource: { buffer: agentsPair[p] } },
-          { binding: 2, resource: { buffer: this.denseTelemBuf! } },
+          { binding: 2, resource: { buffer: this.densePreTelemBuf! } },
           { binding: 3, resource: { buffer: this.denseSelMaskBuf! } },
           { binding: 4, resource: { buffer: this.denseTrailsBuf! } },
           { binding: 5, resource: { buffer: this.denseEdgesBuf! } },
@@ -2274,6 +2379,7 @@ export class WebGpuLevel1cEngine {
     this.grainPhase3 = st.grainPhase3;
     this.exactFieldDim = exactGeom.fieldDim;
     this.exactParity = 0;
+    this.exactEllParity = 0;
     this.exactReadSeq += 1;
     this.lastExactTrailT = st.time;
     this.pendingPaint = null;
@@ -2431,6 +2537,7 @@ export class WebGpuLevel1cEngine {
     };
     this.exactFieldDim = exactGeom.fieldDim;
     this.exactParity = 0;
+    this.exactEllParity = 0;
     this.exactReadSeq += 1;
     this.simTime = 0;
     this.stepIdx = 0;
@@ -2835,6 +2942,7 @@ export class WebGpuLevel1cEngine {
     if (grewCapacity) {
       this.ensureExactCapacity(nextN);
       this.exactParity = 0;
+      this.exactEllParity = 0;
       this.device.queue.writeBuffer(
         this.agentsABuf,
         0,
@@ -3240,14 +3348,53 @@ export class WebGpuLevel1cEngine {
     const agentWgs = Math.max(1, Math.ceil(this.count / DENSE_WG_SIZE));
     const fieldCells = this.exactFieldDim * this.exactFieldDim;
     const fieldWgs = Math.max(1, Math.ceil(fieldCells / DENSE_WG_SIZE));
+    const useSpatialHash = this.count > 160;
     const p = this.exactParity;
+    const ep: 0 | 1 = useSpatialHash ? 0 : this.exactEllParity;
 
     const enc = this.device.createCommandEncoder({ label: "level1c_exact_step" });
+
+    if (
+      useSpatialHash &&
+      this.denseHashClearBG &&
+      this.denseHashCountBG &&
+      this.denseHashScanBG &&
+      this.denseHashScatterBG
+    ) {
+      {
+        const pass = enc.beginComputePass({ label: "dense_hash_clear" });
+        pass.setPipeline(this.denseHashClearPipeline);
+        pass.setBindGroup(0, this.denseHashClearBG);
+        pass.dispatchWorkgroups(1);
+        pass.end();
+      }
+      {
+        const pass = enc.beginComputePass({ label: "dense_hash_count" });
+        pass.setPipeline(this.denseHashCountPipeline);
+        pass.setBindGroup(0, this.denseHashCountBG[p]);
+        pass.dispatchWorkgroups(agentWgs);
+        pass.end();
+      }
+      {
+        const pass = enc.beginComputePass({ label: "dense_hash_scan" });
+        pass.setPipeline(this.denseHashScanPipeline);
+        pass.setBindGroup(0, this.denseHashScanBG);
+        pass.dispatchWorkgroups(1);
+        pass.end();
+      }
+      {
+        const pass = enc.beginComputePass({ label: "dense_hash_scatter" });
+        pass.setPipeline(this.denseHashScatterPipeline);
+        pass.setBindGroup(0, this.denseHashScatterBG[p]);
+        pass.dispatchWorkgroups(agentWgs);
+        pass.end();
+      }
+    }
 
     {
       const pass = enc.beginComputePass({ label: "dense_prepass" });
       pass.setPipeline(this.densePrepassPipeline);
-      pass.setBindGroup(0, this.densePrepassBG[p]);
+      pass.setBindGroup(0, this.densePrepassBG[p][ep]);
       pass.dispatchWorkgroups(agentWgs);
       pass.end();
     }
@@ -3261,7 +3408,14 @@ export class WebGpuLevel1cEngine {
     {
       const pass = enc.beginComputePass({ label: "dense_step_agents" });
       pass.setPipeline(this.denseStepAgentsPipeline);
-      pass.setBindGroup(0, this.denseStepAgentsBG[p]);
+      pass.setBindGroup(0, this.denseStepAgentsBG[p][ep]);
+      pass.dispatchWorkgroups(agentWgs);
+      pass.end();
+    }
+    if (useSpatialHash && this.denseScatterEllBG) {
+      const pass = enc.beginComputePass({ label: "dense_scatter_ell" });
+      pass.setPipeline(this.denseScatterEllPipeline);
+      pass.setBindGroup(0, this.denseScatterEllBG);
       pass.dispatchWorkgroups(agentWgs);
       pass.end();
     }
@@ -3275,6 +3429,7 @@ export class WebGpuLevel1cEngine {
 
     const nextParity: 0 | 1 = p === 0 ? 1 : 0;
     this.exactParity = nextParity;
+    this.exactEllParity = useSpatialHash ? 0 : ep === 0 ? 1 : 0;
 
     {
       const pass = enc.beginComputePass({ label: "dense_build_edges" });
@@ -3293,7 +3448,7 @@ export class WebGpuLevel1cEngine {
       this.exactReadAgentsBuf &&
       this.exactReadTelemBuf &&
       this.exactReadFieldBuf &&
-      this.denseTelemBuf
+      this.densePreTelemBuf
     ) {
       const activeAgents = nextParity === 0 ? this.agentsABuf : this.agentsBBuf;
       enc.copyBufferToBuffer(
@@ -3304,8 +3459,8 @@ export class WebGpuLevel1cEngine {
         this.count * AGENT_STRIDE_BYTES,
       );
       enc.copyBufferToBuffer(
-        this.denseTelemBuf,
-        0,
+        this.densePreTelemBuf,
+        this.exactEllStride * EXACT_PRE_BYTES,
         this.exactReadTelemBuf,
         0,
         this.count * EXACT_TELEM_BYTES,
@@ -3432,6 +3587,11 @@ export class WebGpuLevel1cEngine {
     this.lastFrameTs = now;
 
     const isExact = this.computeMode === "exact";
+    const patchScale = Math.max(1.0, this.geom.arenaRadius / 1.0);
+    const effPatchRadius =
+      this.params.patchRadius < this.geom.arenaRadius * 0.05
+        ? this.params.patchRadius * patchScale
+        : this.params.patchRadius;
     packRenderUniforms(
       this.renderUniformF32,
       camera,
@@ -3446,6 +3606,15 @@ export class WebGpuLevel1cEngine {
             hierarchyAsym: this.latestHierarchyAsym,
           }
         : undefined,
+      {
+        active: this.params.patchActive,
+        x: this.params.patchX,
+        y: this.params.patchY,
+        radius: effPatchRadius,
+        bx: this.params.patchBx,
+        by: this.params.patchBy,
+        selected: Boolean(camera.patchSelected),
+      },
     );
     this.device.queue.writeBuffer(this.renderUniformBuf, 0, this.renderUniformF32);
 
@@ -3471,9 +3640,11 @@ export class WebGpuLevel1cEngine {
 
     // Pass A.5: Exact-dense edges & motion trails underneath minds
     if (isExact && this.exactRenderEdgesBG && this.count > 0) {
+      const segsPerAgent =
+        this.count > 160 ? EXACT_LARGE_EDGE_SEGS_PER_AGENT : EXACT_EDGE_SEGS_PER_AGENT;
       pass.setPipeline(this.renderEdgesPipeline);
       pass.setBindGroup(0, this.exactRenderEdgesBG);
-      pass.draw(this.count * EXACT_EDGE_SEGS_PER_AGENT * 2, 1);
+      pass.draw(this.count * segsPerAgent * 2, 1);
     }
 
     // Pass B: Single instanced draw(4, N) reading active agents buffer directly on GPU
@@ -3562,6 +3733,14 @@ export class WebGpuLevel1cEngine {
     u[17] = 0.0;
     u[18] = -1.0;
     u[19] = 0.0;
+    u[20] = 0.0;
+    u[21] = 0.0;
+    u[22] = 0.0;
+    u[23] = 0.35;
+    u[24] = 0.0;
+    u[25] = 0.0;
+    u[26] = 0.0;
+    u[27] = 0.0;
     this.device.queue.writeBuffer(this.renderUniformBuf, 0, u);
 
     const view = this.acquireRenderView();
@@ -3600,16 +3779,20 @@ export class WebGpuLevel1cEngine {
   }
 
   public getTelemetry(): GpuTelemetry {
+    const exactEdgeSegs =
+      this.exactCapacity <= 256 ? EXACT_EDGE_SEGS_PER_AGENT : EXACT_LARGE_EDGE_SEGS_PER_AGENT;
     const exactBytes =
       this.computeMode === "exact"
-        ? this.exactCapacity * this.exactCapacity * 4 * 2 +
+        ? (this.ellABuf?.size ?? 0) +
+          (this.ellBBuf?.size ?? 0) +
+          EXACT_HASH_BUF_U32S * 4 +
           this.exactCapacity *
             (EXACT_OVERRIDE_BYTES +
               EXACT_PRE_BYTES +
               EXACT_TELEM_BYTES +
               EXACT_TRAIL_STRIDE_VEC2 * 8 +
               4 +
-              EXACT_EDGE_SEGS_PER_AGENT * 2 * EDGE_VERT_FLOATS * 4)
+              exactEdgeSegs * 2 * EDGE_VERT_FLOATS * 4)
         : 0;
     const vramBytes =
       this.agentsABuf.size * 2 +
@@ -4556,8 +4739,8 @@ export class WebGpuLevel1cEngine {
     this.ellABuf?.destroy();
     this.ellBBuf?.destroy();
     this.exactOverridesBuf?.destroy();
-    this.densePreBuf?.destroy();
-    this.denseTelemBuf?.destroy();
+    this.densePreTelemBuf?.destroy();
+    this.denseHashBuf?.destroy();
     this.denseTrailsBuf?.destroy();
     this.denseFieldWorkBuf?.destroy();
     this.denseSelMaskBuf?.destroy();

@@ -35,9 +35,9 @@ export const AGENT_STRIDE_FLOATS = 16;
 export const SIM_UNIFORM_BYTES = 240;
 export const SIM_UNIFORM_FLOATS = 60;
 
-/** Bytes in `RenderUniforms` (`5 x vec4` = 80 bytes, 16-byte aligned). */
-export const RENDER_UNIFORM_BYTES = 80;
-export const RENDER_UNIFORM_FLOATS = 20;
+/** Bytes in `RenderUniforms` (`7 x vec4` = 112 bytes, 16-byte aligned). */
+export const RENDER_UNIFORM_BYTES = 112;
+export const RENDER_UNIFORM_FLOATS = 28;
 
 /** Bitflags packed into `SimUniforms.u0.z`. */
 export const SIM_FLAG_LOOP_ENABLED = 1 << 0;
@@ -1227,6 +1227,8 @@ struct RenderUniforms {
   r2: vec4<f32>, // baseRadiusPx, agentCountF, terrainModeF, time
   r3: vec4<f32>, // padLeft, padTop, baseCx, baseCy (CSS px)
   r4: vec4<f32>, // fieldDimF, exactModeF, apexIdF, hierarchyAsymF
+  r5: vec4<f32>, // patchState (0=off, 1=active, 2=selected), patchX, patchY, patchRadius
+  r6: vec4<f32>, // patchBx, patchBy, pad0, pad1
 };
 `;
 
@@ -1272,6 +1274,23 @@ fn sampleFieldRender(uv: vec2<f32>, fDim: u32) -> vec4<f32> {
   return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
+fn moteHashU32(xIn: u32) -> u32 {
+  var x = xIn;
+  x = ((x >> 16u) ^ x) * 0x45d9f3bu;
+  x = ((x >> 16u) ^ x) * 0x45d9f3bu;
+  x = (x >> 16u) ^ x;
+  return x;
+}
+
+fn moteHashF(cx: i32, cy: i32, salt: u32) -> f32 {
+  let h = moteHashU32(
+    bitcast<u32>(cx) * 374761393u +
+    bitcast<u32>(cy) * 668265263u +
+    salt * 1442695041u
+  );
+  return f32(h & 0x00ffffffu) / 16777216.0;
+}
+
 @fragment
 fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let dpr = max(ren.r1.y, 1.0);
@@ -1299,6 +1318,28 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let gy = abs(((sy - baseCy) - 44.0 * floor((sy - baseCy) / 44.0)) - 22.0);
   if (gx < 0.75 && gy < 0.75) {
     col = mix(col, vec3<f32>(0.647, 0.765, 1.0), 0.065);
+  }
+
+  // Procedural drifting bioluminescent micro-motes (O(1) tiled hash per pixel)
+  if (sx >= ren.r3.x && sy >= ren.r3.y) {
+    let time = ren.r2.w;
+    let mxCell = i32(floor((sx - baseCx) / 140.0));
+    let myCell = i32(floor((sy - baseCy) / 140.0));
+    let h0 = moteHashF(mxCell, myCell, 1u);
+    let h1 = moteHashF(mxCell, myCell, 2u);
+    let h2 = moteHashF(mxCell, myCell, 3u);
+    let h3 = moteHashF(mxCell, myCell, 4u);
+    let h4 = moteHashF(mxCell, myCell, 5u);
+    let h5 = moteHashF(mxCell, myCell, 6u);
+    let h6 = moteHashF(mxCell, myCell, 7u);
+    let mPosX = baseCx + f32(mxCell) * 140.0 + 20.0 + h0 * 100.0 + sin(time * 0.14 + h2 * 6.2831853) * 14.0;
+    let mPosY = baseCy + f32(myCell) * 140.0 + 20.0 + h1 * 100.0 + cos(time * 0.11 + h3 * 6.2831853) * 11.0;
+    let mRad = 0.9 + h4 * 0.9;
+    let mAlpha = 0.04 + (0.5 + 0.5 * sin(time * 0.55 + h5 * 6.2831853)) * 0.07;
+    let mDist = length(vec2<f32>(sx - mPosX, sy - mPosY));
+    let mGlow = (1.0 - smoothstep(0.0, mRad + 1.2, mDist)) * mAlpha;
+    let mCol = mix(vec3<f32>(0.78, 0.824, 0.996), vec3<f32>(0.647, 0.953, 0.988), step(0.8, h6));
+    col = col + mCol * mGlow;
   }
 
   // Draw mutable spatial field, optional pocket/basin rings, and arena ring in space view
@@ -1352,6 +1393,33 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let rDist = abs(length(vec2<f32>(wx, wy)) - arenaR) * worldScale;
     let ringAlpha = 1.0 - smoothstep(0.4, 1.6, rDist);
     col = mix(col, vec3<f32>(0.580, 0.639, 0.722), ringAlpha * 0.24);
+
+    // GPU Reality Evidence Patch
+    if (ren.r5.x > 0.5) {
+      let pPos = ren.r5.yz;
+      let pRad = max(0.05, ren.r5.w);
+      let pCol = beliefColor(ren.r6.xy);
+      let dPatchW = length(vec2<f32>(wx, wy) - pPos);
+      let dPatchPx = dPatchW * worldScale;
+
+      let washR = max(170.0, pRad * worldScale * 2.2);
+      let tWash = clamp(1.0 - dPatchPx / washR, 0.0, 1.0);
+      col = col + mix(vec3<f32>(0.886, 0.910, 0.941) * 0.05, pCol * 0.14, tWash * tWash) * tWash;
+
+      let ringD = abs(dPatchPx - pRad * worldScale);
+      let pAng = atan2(wy - pPos.y, wx - pPos.x);
+      let dash = step(0.0, sin(pAng * max(12.0, floor(pRad * worldScale * 0.38))));
+      let isPatchSel = ren.r5.x > 1.5;
+      let reachW = select(1.2, 1.8, isPatchSel);
+      let reachA = (1.0 - smoothstep(0.0, reachW + 0.8, ringD)) * dash * select(0.52, 0.95, isPatchSel);
+      let reachCol = select(vec3<f32>(0.886, 0.910, 0.941), vec3<f32>(1.0, 1.0, 1.0), isPatchSel);
+      col = mix(col, reachCol, reachA);
+
+      let orbA = 1.0 - smoothstep(8.0, 9.2, dPatchPx);
+      let borderA = 1.0 - smoothstep(0.4, 1.8, abs(dPatchPx - 8.5));
+      col = mix(col, pCol, orbA);
+      col = mix(col, vec3<f32>(0.973, 0.980, 0.988), borderA);
+    }
   }
 
   return vec4<f32>(col, 1.0);

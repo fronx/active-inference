@@ -25,10 +25,20 @@ import {
   DENSE_WG_SIZE,
   EXACT_DENSE_WGSL_SHADERS,
   EXACT_EDGE_SEGS_PER_AGENT,
+  EXACT_ELL_DELTA_STRIDE_FLOATS,
+  EXACT_ELL_MAX_UPDATES,
+  EXACT_HASH_BUF_U32S,
+  EXACT_HASH_DIM,
+  EXACT_HASH_META_U32S,
+  EXACT_HASH_SLOTS,
+  EXACT_LARGE_EDGE_SEGS_PER_AGENT,
   EXACT_OVERRIDE_BYTES,
   EXACT_OVERRIDE_FLOATS,
   EXACT_PRE_BYTES,
   EXACT_PRE_FLOATS,
+  EXACT_PRETELEM_PRE_OFFSET_VEC4,
+  EXACT_PRETELEM_VEC4S_PRE,
+  EXACT_PRETELEM_VEC4S_TELEM,
   EXACT_TELEM_BYTES,
   EXACT_TELEM_FLOATS,
   EXACT_TRAIL_LEN,
@@ -326,9 +336,9 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     }
   });
 
-  it("validates all 5 Exact-Dense WGSL shaders, alignment constants, storage binding limits, and reserved keywords", () => {
-    expect(RENDER_UNIFORM_BYTES).toBe(80);
-    expect(RENDER_UNIFORM_FLOATS).toBe(20);
+  it("validates all 10 Exact-Dense WGSL shaders, alignment constants, storage binding limits, and reserved keywords", () => {
+    expect(RENDER_UNIFORM_BYTES).toBe(112);
+    expect(RENDER_UNIFORM_FLOATS).toBe(28);
     expect(EXACT_OVERRIDE_BYTES % 16).toBe(0);
     expect(EXACT_OVERRIDE_BYTES).toBe(EXACT_OVERRIDE_FLOATS * 4);
     expect(EXACT_PRE_BYTES % 16).toBe(0);
@@ -337,11 +347,26 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(EXACT_TELEM_BYTES).toBe(EXACT_TELEM_FLOATS * 4);
     expect(EXACT_TRAIL_STRIDE_VEC2).toBe(EXACT_TRAIL_LEN + 1);
     expect(EXACT_EDGE_SEGS_PER_AGENT).toBe(24);
+    expect(EXACT_LARGE_EDGE_SEGS_PER_AGENT).toBe(10);
+    expect(EXACT_HASH_DIM).toBe(10);
+    expect(EXACT_HASH_SLOTS).toBe(128);
+    expect(EXACT_HASH_META_U32S).toBe(512);
+    expect(EXACT_HASH_BUF_U32S).toBe(512 + MAX_EXACT_AGENTS);
+    expect(EXACT_PRETELEM_PRE_OFFSET_VEC4).toBe(0);
+    expect(EXACT_PRETELEM_VEC4S_PRE).toBe(2);
+    expect(EXACT_PRETELEM_VEC4S_TELEM).toBe(6);
+    expect(EXACT_ELL_MAX_UPDATES).toBe(96);
+    expect(EXACT_ELL_DELTA_STRIDE_FLOATS).toBe(2 + 96 * 2);
     expect(MAX_EXACT_AGENTS).toBe(1280);
     expect(DENSE_WG_SIZE).toBe(64);
     expect(MAX_EXTERNAL_GPU_AGENTS).toBe(1280);
     expect(MAX_EXTERNAL_GPU_EDGE_VERTS).toBe(24_576);
 
+    expect(EXACT_DENSE_WGSL_SHADERS.denseHashClear).toContain("fn dense_hash_clear(");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseHashCount).toContain("fn dense_hash_count(");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseHashScan).toContain("fn dense_hash_scan(");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseHashScatter).toContain("fn dense_hash_scatter(");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseScatterEll).toContain("fn dense_scatter_ell(");
     expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).toContain("fn dense_prepass(");
     expect(EXACT_DENSE_WGSL_SHADERS.denseSplatField).toContain("fn dense_splat_field(");
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("fn dense_step_agents(");
@@ -447,10 +472,19 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
       "pockets_and_basins",
       1.2,
       { fieldDim: 32, exactMode: true, apexId: 7, hierarchyAsym: 0.65 },
+      { active: true, x: 1.5, y: -0.75, radius: 1.2, bx: -0.8, by: 0.25, selected: true },
     );
     expect(ren[16]).toBe(32);
     expect(ren[17]).toBe(1);
     expect(ren[18]).toBe(7);
     expect(ren[19]).toBeCloseTo(0.65, 5);
+    expect(ren[20]).toBe(2);
+    expect(ren[21]).toBeCloseTo(1.5, 5);
+    expect(ren[22]).toBeCloseTo(-0.75, 5);
+    expect(ren[23]).toBeCloseTo(1.2, 5);
+    expect(ren[24]).toBeCloseTo(-0.8, 5);
+    expect(ren[25]).toBeCloseTo(0.25, 5);
+    expect(ren[26]).toBe(0);
+    expect(ren[27]).toBe(0);
   });
 });

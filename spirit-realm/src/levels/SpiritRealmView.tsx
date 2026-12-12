@@ -46,6 +46,7 @@ import {
   RightLensDock,
   SelectionDock,
   TimelineDock,
+  formatStopwatch,
   type AifRole,
   type ContextMenuPos,
   type DockSliderSummary,
@@ -248,12 +249,22 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   speedRef.current = speed;
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
+  const openSectionsRef = useRef(openSections);
+  openSectionsRef.current = openSections;
+  const loopOpenRef = useRef(loopOpen);
+  loopOpenRef.current = loopOpen;
+  const explainKeyRef = useRef(explainKey);
+  explainKeyRef.current = explainKey;
   const showForcesRef = useRef(openSections.forces);
   showForcesRef.current = openSections.forces;
   const showErrorsRef = useRef(openSections.errors);
   showErrorsRef.current = openSections.errors;
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
+  const timeValRef = useRef<HTMLSpanElement | null>(null);
+  const fpsValRef = useRef<HTMLSpanElement | null>(null);
+  const lastTimeLabelRef = useRef<string>("");
+  const lastSnapUiTsRef = useRef<number>(0);
 
   const canvasDrawRef = useRef<((snap: RealmSnapshot) => void) | null>(null);
   const pipDrawRef = useRef<((snap: RealmSnapshot) => void) | null>(null);
@@ -327,6 +338,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         gpuComputeModeRef.current = "exact";
         setGpuComputeMode("exact");
         setWebGpuReady(true);
+        setGpuFps(engine.getTelemetry().fps);
         const fid =
           selectedIdsRef.current.length > 0
             ? selectedIdsRef.current[selectedIdsRef.current.length - 1]!
@@ -342,6 +354,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         gpuComputeModeRef.current = "cpu";
         setGpuComputeMode("cpu");
         setWebGpuReady(false);
+        setGpuFps(null);
       });
 
     return () => {
@@ -351,6 +364,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       gpuComputeModeRef.current = "cpu";
       setGpuComputeMode("cpu");
       setWebGpuReady(false);
+      setGpuFps(null);
     };
   }, [webGpuAvailable]);
 
@@ -417,8 +431,19 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
     let lastTs = performance.now();
     let lastRenderTs = lastTs;
     let lastUiTs = lastTs;
+    lastSnapUiTsRef.current = lastTs;
     let fpsWindowStart = lastTs;
     let rafFrames = 0;
+
+    const updateStopwatch = (t: number) => {
+      const label = formatStopwatch(t);
+      if (label !== lastTimeLabelRef.current) {
+        lastTimeLabelRef.current = label;
+        if (timeValRef.current) {
+          timeValRef.current.textContent = label;
+        }
+      }
+    };
 
     const frame = (now: number) => {
       if (document.hidden) {
@@ -439,7 +464,17 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       rafFrames += 1;
 
       const dtSim = elapsed * BASE_TIME_SCALE * speedRef.current;
-      const shouldCommitUi = now - lastUiTs >= 84;
+      const shouldDrawPip = now - lastUiTs >= 84;
+      const needsFastReactUi =
+        openSectionsRef.current.mind ||
+        openSectionsRef.current.forces ||
+        openSectionsRef.current.errors ||
+        openSectionsRef.current.bowls ||
+        selectedIdsRef.current.length > 0 ||
+        loopOpenRef.current ||
+        explainKeyRef.current !== null;
+      const uiPeriodMs = needsFastReactUi ? 84 : 500;
+      const shouldCommitSnapUi = now - lastSnapUiTsRef.current >= uiPeriodMs;
       const shouldUpdateFps = now - fpsWindowStart >= 500;
       const gpuEngine = gpuEngineRef.current;
 
@@ -447,21 +482,28 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         const honestFps = Math.round((rafFrames * 1000) / Math.max(1, now - fpsWindowStart));
         rafFrames = 0;
         fpsWindowStart = now;
-        if (mode !== "cpu") {
-          setGpuFps(honestFps);
+        if (mode !== "cpu" && fpsValRef.current) {
+          fpsValRef.current.textContent = `${honestFps} FPS`;
         }
       }
 
       if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
+        const wasGliding = ctrl.isGliding();
         ctrl.advanceGlideOnly(dtSim, elapsed);
         gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
         gpuEngine.step(dtSim);
         const snap = gpuEngine.buildSubsampleSnapshot();
         canvasDrawRef.current?.(snap);
-        if (shouldCommitUi) {
+        updateStopwatch(snap.t);
+        if (shouldDrawPip) {
           lastUiTs = now;
           pipDrawRef.current?.(snap);
+        }
+        if (shouldCommitSnapUi) {
+          lastSnapUiTsRef.current = now;
           setSnapshot(snap);
+          if (wasGliding) setControls(ctrl.getControls());
+        } else if (wasGliding && !ctrl.isGliding()) {
           setControls(ctrl.getControls());
         }
         rafId = window.requestAnimationFrame(frame);
@@ -469,6 +511,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       }
 
       if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+        const wasGliding = ctrl.isGliding();
         const res = ctrl.advanceGlideOnly(dtSim, elapsed);
         gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
         gpuEngine.step(dtSim);
@@ -476,9 +519,11 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           selectedIdsRef.current.length > 0
             ? selectedIdsRef.current[selectedIdsRef.current.length - 1]!
             : null;
-        const snap = gpuEngine.buildExactSnapshot(fid, showForcesRef.current || shouldCommitUi);
+        const snap = gpuEngine.buildExactSnapshot(fid, showForcesRef.current || shouldCommitSnapUi);
         canvasDrawRef.current?.(snap);
-        if (projectionRef.current !== "space" || shouldCommitUi) {
+        updateStopwatch(snap.t);
+        if (projectionRef.current !== "space" || shouldDrawPip) {
+          if (shouldDrawPip) lastUiTs = now;
           pipDrawRef.current?.(snap);
         }
         if (res.glideCompletedAgentId !== undefined) {
@@ -503,31 +548,37 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           }
           setSelectedIds([focusId]);
         }
-        if (shouldCommitUi) {
-          lastUiTs = now;
+        if (shouldCommitSnapUi) {
+          lastSnapUiTsRef.current = now;
           setSnapshot(snap);
+          if (wasGliding) setControls(ctrl.getControls());
+        } else if (wasGliding && !ctrl.isGliding()) {
           setControls(ctrl.getControls());
         }
         rafId = window.requestAnimationFrame(frame);
         return;
       }
 
+      const wasGliding = ctrl.isGliding();
       const res = ctrl.step(dtSim, elapsed);
       const fid =
         selectedIdsRef.current.length > 0
           ? selectedIdsRef.current[selectedIdsRef.current.length - 1]!
           : null;
-      const snap = ctrl.buildSnapshot(fid, showForcesRef.current || shouldCommitUi);
+      const snap = ctrl.buildSnapshot(fid, showForcesRef.current || shouldCommitSnapUi);
       canvasDrawRef.current?.(snap);
       pipDrawRef.current?.(snap);
+      updateStopwatch(snap.t);
 
       if (res.glideCompletedAgentId !== undefined) {
         setSelectedIds([res.glideCompletedAgentId]);
       }
 
-      if (shouldCommitUi) {
-        lastUiTs = now;
+      if (shouldCommitSnapUi) {
+        lastSnapUiTsRef.current = now;
         setSnapshot(snap);
+        if (wasGliding) setControls(ctrl.getControls());
+      } else if (wasGliding && !ctrl.isGliding()) {
         setControls(ctrl.getControls());
       }
       rafId = window.requestAnimationFrame(frame);
@@ -1193,7 +1244,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
                 GPU
               </span>
               {gpuFps !== null && (
-                <span className="sr-gpu-fps" title="Live WebGPU frame rate">
+                <span ref={fpsValRef} className="sr-gpu-fps" title="Live WebGPU frame rate">
                   {gpuFps} FPS
                 </span>
               )}
@@ -1951,6 +2002,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           playing={playing}
           speed={speed}
           simTime={snapshot.t}
+          timeRef={timeValRef}
           onTogglePlay={() => setPlaying((p) => !p)}
           onStep={handleStep}
           onReset={handleReset}

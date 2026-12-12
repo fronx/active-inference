@@ -19,6 +19,9 @@ import {
   Level1cDidacticController,
   agentOverridesFromDidactic,
   confidenceToSigma2,
+  createCultGroupSpecs,
+  createMainstreamGroupSpecs,
+  createOutsiderSpec,
   describeLevel1cHover,
   didacticControlsToLevel1cPatch,
   didacticFromAgent,
@@ -27,7 +30,11 @@ import {
   type DidacticExplainKey,
   type DidacticPresetId,
 } from "../models/level1cDidacticAdapter.js";
-import type { Level1cAgentOverrides } from "../models/level1cModel.js";
+import type {
+  Level1cAgentOverrides,
+  Level1cParams,
+  Level1cSpawnAgentSpec,
+} from "../models/level1cModel.js";
 import {
   ComposableLoop,
   ContextMenu,
@@ -85,26 +92,92 @@ const SLIDER_OVERRIDE_KEYS: Record<
   agencyDrive: ["ePref"],
 };
 
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function didacticFieldFromOverrides(
+  ov: Partial<Level1cAgentOverrides>,
+  params: Level1cParams,
+  key: OverridableSliderKey,
+): number {
+  switch (key) {
+    case "realityExposure":
+      return clamp01(((ov.g0 ?? params.g0) - 0.18) / 0.72);
+    case "disagreementSensitivity":
+      return clamp01(((ov.piBms ?? params.piBms) - 1.2) / 9.8);
+    case "certaintyDeference": {
+      const sigSoc = Math.max(0.008, Math.min(2.2, ov.sigmaSoc2 ?? params.sigmaSoc2));
+      return clamp01(Math.log(sigSoc / 2.2) / Math.log(0.008 / 2.2));
+    }
+    case "conformityPressure":
+      return clamp01(((ov.piConformity ?? params.piConformity) - 0.15) / 5.35);
+    case "agencyDrive":
+      return clamp01(((ov.ePref ?? params.ePref) - 0.2) / 0.68);
+  }
+}
+
+function buildExactOutsiderSpec(
+  wx: number,
+  wy: number,
+  agents: readonly RealmAgent[],
+  spawnIdx: number,
+): Level1cSpawnAgentSpec {
+  const base = createOutsiderSpec(wx, wy, undefined, spawnIdx);
+  if (agents.length === 0) return base;
+  let meanBx = 0;
+  let meanBy = 0;
+  for (const a of agents) {
+    meanBx += a.bx;
+    meanBy += a.by;
+  }
+  meanBx /= agents.length;
+  meanBy /= agents.length;
+  const len = Math.hypot(meanBx, meanBy);
+  if (len <= 0.12) return base;
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  const consAng = Math.atan2(meanBy, meanBx);
+  let ang = consAng + Math.PI + spawnIdx * goldenAngle;
+  if (len > 0.35 && spawnIdx > 0) {
+    const diff = Math.atan2(Math.sin(ang - consAng), Math.cos(ang - consAng));
+    if (Math.abs(diff) < 0.75) {
+      ang += diff >= 0 ? 0.85 : -0.85;
+    }
+  }
+  const mag = Math.max(0.6, Math.hypot(base.bx, base.by));
+  const bx = Math.cos(ang + (Math.random() - 0.5) * 0.36) * mag;
+  const by = Math.sin(ang + (Math.random() - 0.5) * 0.36) * mag;
+  return { ...base, bx, by, sx: bx, sy: by };
+}
+
 function summarizeDidacticField(
   targets: readonly RealmAgent[],
   ctrl: Level1cDidacticController,
   key: OverridableSliderKey,
   globalControls: DidacticControls,
+  gpuComputeMode: "cpu" | "exact" | "swarm",
+  gpuEngine: WebGpuLevel1cEngine | null,
 ): DockSliderSummary {
   const keys = SLIDER_OVERRIDE_KEYS[key];
+  const useExact = gpuComputeMode === "exact" && gpuEngine && gpuEngine.isReady();
+  let isCustom = false;
   const vals = targets.map((t) => {
+    if (useExact) {
+      const rec = gpuEngine.getExactAgentOverrideRecord(t.id);
+      if (!rec) return globalControls[key];
+      const hasOv = keys.some((k) => rec.overrides[k] !== undefined);
+      if (!hasOv) return globalControls[key];
+      isCustom = true;
+      return didacticFieldFromOverrides(rec.overrides, ctrl.model.state.params, key);
+    }
     const raw = ctrl.model.state.agents[t.id];
     if (!raw) return globalControls[key];
     const hasOv = keys.some((k) => raw.overrides[k] !== undefined);
+    if (hasOv) isCustom = true;
     return hasOv ? didacticFromAgent(raw)[key] : globalControls[key];
   });
   const avg = vals.reduce((s, v) => s + v, 0) / Math.max(1, vals.length);
   const spread = vals.length > 1 ? Math.max(...vals) - Math.min(...vals) : 0;
-  const isCustom = targets.some((t) => {
-    const ov = ctrl.model.state.agents[t.id]?.overrides;
-    if (!ov) return false;
-    return keys.some((k) => ov[k] !== undefined);
-  });
   return { avg, isCustom, isMixed: spread > 0.08 };
 }
 
@@ -148,15 +221,20 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
 
   const webGpuAvailable = useMemo(() => isWebGpuSupported(), []);
   const [webGpuReady, setWebGpuReady] = useState(false);
-  const [gpuCount, setGpuCount] = useState<number | null>(null);
+  const [gpuComputeMode, setGpuComputeMode] = useState<"cpu" | "exact" | "swarm">("cpu");
+  const [activePopTier, setActivePopTier] = useState<number>(24);
   const [gpuFps, setGpuFps] = useState<number | null>(null);
   const gpuEngineRef = useRef<WebGpuLevel1cEngine | null>(null);
   const gpuCanvasElRef = useRef<HTMLCanvasElement | null>(null);
   const gpuInitSeqRef = useRef(0);
-  const gpuCountRef = useRef<number | null>(null);
-  gpuCountRef.current = gpuCount;
+  const gpuComputeModeRef = useRef<"cpu" | "exact" | "swarm">("cpu");
+  gpuComputeModeRef.current = gpuComputeMode;
+  const activePopTierRef = useRef<number>(24);
+  activePopTierRef.current = activePopTier;
   const activePresetRef = useRef<DidacticPresetId | null>(activePreset);
   activePresetRef.current = activePreset;
+  const pendingFocusRoleRef = useRef<"apex" | "exposed" | null>(null);
+  const exactOutsiderIdxRef = useRef<number>(0);
 
   const primarySelectedId =
     selectedIds.length > 0 ? selectedIds[selectedIds.length - 1]! : null;
@@ -172,6 +250,10 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   selectedIdsRef.current = selectedIds;
   const showForcesRef = useRef(openSections.forces);
   showForcesRef.current = openSections.forces;
+  const showErrorsRef = useRef(openSections.errors);
+  showErrorsRef.current = openSections.errors;
+  const projectionRef = useRef(projection);
+  projectionRef.current = projection;
 
   const canvasDrawRef = useRef<((snap: RealmSnapshot) => void) | null>(null);
   const pipDrawRef = useRef<((snap: RealmSnapshot) => void) | null>(null);
@@ -237,15 +319,28 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         }
         gpuEngineRef.current?.dispose();
         gpuEngineRef.current = engine;
+        engine.enterExactFromModel(
+          ctrlRef.current!.model,
+          activePresetRef.current ?? "flock",
+        );
+        engine.setExactSelection(selectedIdsRef.current, showErrorsRef.current);
+        gpuComputeModeRef.current = "exact";
+        setGpuComputeMode("exact");
         setWebGpuReady(true);
         const fid =
           selectedIdsRef.current.length > 0
             ? selectedIdsRef.current[selectedIdsRef.current.length - 1]!
             : null;
-        canvasDrawRef.current?.(ctrlRef.current!.buildSnapshot(fid));
+        const snap = engine.buildExactSnapshot(fid, showForcesRef.current);
+        setSnapshot(snap);
+        setControls(ctrlRef.current!.getControls());
+        canvasDrawRef.current?.(snap);
+        pipDrawRef.current?.(snap);
       })
       .catch(() => {
         if (gpuInitSeqRef.current !== seq) return;
+        gpuComputeModeRef.current = "cpu";
+        setGpuComputeMode("cpu");
         setWebGpuReady(false);
       });
 
@@ -253,15 +348,34 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       gpuInitSeqRef.current += 1;
       gpuEngineRef.current?.dispose();
       gpuEngineRef.current = null;
+      gpuComputeModeRef.current = "cpu";
+      setGpuComputeMode("cpu");
       setWebGpuReady(false);
     };
   }, [webGpuAvailable]);
 
+  useEffect(() => {
+    const gpuEngine = gpuEngineRef.current;
+    if (gpuComputeMode === "exact" && gpuEngine && gpuEngine.isReady()) {
+      gpuEngine.setExactSelection(selectedIds, openSections.errors);
+      if (!playingRef.current) {
+        const fid = selectedIds.length > 0 ? selectedIds[selectedIds.length - 1]! : null;
+        const snap = gpuEngine.buildExactSnapshot(fid, showForcesRef.current);
+        setSnapshot(snap);
+        canvasDrawRef.current?.(snap);
+      }
+    }
+  }, [gpuComputeMode, selectedIds, openSections.errors]);
+
   const commitFrame = useCallback(
     (focalOverride?: number | null) => {
       const gpuEngine = gpuEngineRef.current;
-      if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
-        gpuEngine.setParams(ctrlRef.current!.model.state.params, ctrlRef.current!.model.isLoopEnabled());
+      const mode = gpuComputeModeRef.current;
+      if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
+        gpuEngine.setParams(
+          ctrlRef.current!.model.state.params,
+          ctrlRef.current!.model.isLoopEnabled(),
+        );
         const snap = gpuEngine.buildSubsampleSnapshot();
         setSnapshot(snap);
         setControls(ctrlRef.current!.getControls());
@@ -275,6 +389,18 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           : selectedIdsRef.current.length > 0
             ? selectedIdsRef.current[selectedIdsRef.current.length - 1]!
             : null;
+      if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+        gpuEngine.setParams(
+          ctrlRef.current!.model.state.params,
+          ctrlRef.current!.model.isLoopEnabled(),
+        );
+        const snap = gpuEngine.buildExactSnapshot(fid, showForcesRef.current);
+        setSnapshot(snap);
+        setControls(ctrlRef.current!.getControls());
+        canvasDrawRef.current?.(snap);
+        pipDrawRef.current?.(snap);
+        return;
+      }
       const snap = ctrlRef.current!.buildSnapshot(fid);
       setSnapshot(snap);
       setControls(ctrlRef.current!.getControls());
@@ -309,8 +435,9 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       const dtSim = elapsed * BASE_TIME_SCALE * speedRef.current;
       const shouldCommitUi = now - lastUiTs >= 84;
       const gpuEngine = gpuEngineRef.current;
+      const mode = gpuComputeModeRef.current;
 
-      if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
+      if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
         ctrl.advanceGlideOnly(dtSim, elapsed);
         gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
         gpuEngine.step(dtSim);
@@ -319,6 +446,51 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         if (shouldCommitUi) {
           lastUiTs = now;
           pipDrawRef.current?.(snap);
+          setSnapshot(snap);
+          setControls(ctrl.getControls());
+          setGpuFps(gpuEngine.getTelemetry().fps);
+        }
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
+
+      if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+        const res = ctrl.advanceGlideOnly(dtSim, elapsed);
+        gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+        gpuEngine.step(dtSim);
+        const fid =
+          selectedIdsRef.current.length > 0
+            ? selectedIdsRef.current[selectedIdsRef.current.length - 1]!
+            : null;
+        const snap = gpuEngine.buildExactSnapshot(fid, showForcesRef.current || shouldCommitUi);
+        canvasDrawRef.current?.(snap);
+        if (projectionRef.current !== "space" || shouldCommitUi) {
+          pipDrawRef.current?.(snap);
+        }
+        if (res.glideCompletedAgentId !== undefined) {
+          const role = pendingFocusRoleRef.current;
+          pendingFocusRoleRef.current = null;
+          let focusId = res.glideCompletedAgentId;
+          if (snap.agents.length > 0) {
+            if (role === "apex") {
+              focusId = snap.metrics.apexId;
+            } else if (role === "exposed") {
+              let bestScore = -Infinity;
+              for (const a of snap.agents) {
+                const sc = a.geomExposure + a.maskGap * 1.4;
+                if (sc > bestScore) {
+                  bestScore = sc;
+                  focusId = a.id;
+                }
+              }
+            } else if (focusId >= snap.agents.length) {
+              focusId = snap.metrics.apexId;
+            }
+          }
+          setSelectedIds([focusId]);
+        }
+        if (shouldCommitUi) {
+          lastUiTs = now;
           setSnapshot(snap);
           setControls(ctrl.getControls());
           setGpuFps(gpuEngine.getTelemetry().fps);
@@ -393,6 +565,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
 
   const handleChangeControls = useCallback(
     (patch: Partial<DidacticControls>) => {
+      pendingFocusRoleRef.current = null;
       setActivePreset(null);
       ctrl.setControls(patch, true);
       setControls(ctrl.getControls());
@@ -406,20 +579,59 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
     (id: string) => {
       const pid = id as DidacticPresetId;
       const curSel = selectedIdsRef.current;
-      if (curSel.length > 0 && gpuCountRef.current === null) {
-        if (ctrl.applyPresetToSelection(pid, curSel)) {
-          commitFrame();
-          setPlaying(true);
+      const mode = gpuComputeModeRef.current;
+      const gpuEngine = gpuEngineRef.current;
+      pendingFocusRoleRef.current = null;
+
+      if (curSel.length > 0) {
+        if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+          if (gpuEngine.applyPresetToExactSelection(pid, curSel)) {
+            commitFrame();
+            setPlaying(true);
+          }
+          return;
         }
-        return;
+        if (mode === "cpu") {
+          if (ctrl.applyPresetToSelection(pid, curSel)) {
+            commitFrame();
+            setPlaying(true);
+          }
+          return;
+        }
       }
+
       setActivePreset(pid);
       setSelectedIds([]);
       setSelectedEntity(null);
       setContextMenu(null);
+
+      if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+        if (pid === "cult_vs_mainstream") {
+          ctrl.applyPreset(pid);
+          if (activePopTierRef.current <= 160) {
+            setActivePopTier(ctrl.model.state.agents.length);
+            gpuEngine.enterExactFromModel(ctrl.model, pid);
+          } else {
+            gpuEngine.enterExactPopulation(
+              activePopTierRef.current,
+              pid,
+              ctrl.model.state.params,
+            );
+          }
+          gpuEngine.setExactSelection([], showErrorsRef.current);
+          gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+        } else {
+          ctrl.startPresetGlide(pid);
+          gpuEngine.clearExactGroupOverrides();
+          gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+        }
+        commitFrame(null);
+        setPlaying(true);
+        return;
+      }
+
       ctrl.startPresetGlide(pid);
-      const gpuEngine = gpuEngineRef.current;
-      if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
+      if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
         if (pid === "cult_vs_mainstream") {
           gpuEngine.resetPreset(pid, ctrl.model.state.params);
         } else {
@@ -435,77 +647,132 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
 
   const handleChangePopulation = useCallback(
     (nAgents: number) => {
+      pendingFocusRoleRef.current = null;
       setSelectedIds([]);
       setSelectedEntity(null);
       setContextMenu(null);
-
-      if (nAgents < 1000 || !webGpuAvailable) {
-        gpuCountRef.current = null;
-        setGpuCount(null);
-        setGpuFps(null);
-        ctrl.setPopulation(nAgents);
-        commitFrame(null);
-        setPlaying(true);
-        return;
-      }
+      setActivePopTier(nAgents);
 
       const presetForGpu: DidacticPresetId = activePresetRef.current ?? "flock";
-      gpuCountRef.current = nAgents;
-      setGpuCount(nAgents);
-      setProjection("space");
-
       const existing = gpuEngineRef.current;
-      if (existing && existing.isReady()) {
-        existing.resizePopulation(nAgents, presetForGpu, ctrl.model.state.params);
+
+      if (nAgents <= 1000 && existing && existing.isReady()) {
+        if (nAgents <= 160) {
+          ctrl.setPopulation(nAgents);
+          existing.enterExactFromModel(ctrl.model, presetForGpu);
+        } else {
+          existing.enterExactPopulation(nAgents, presetForGpu, ctrl.model.state.params);
+        }
+        existing.setExactSelection([], showErrorsRef.current);
         existing.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+        gpuComputeModeRef.current = "exact";
+        setGpuComputeMode("exact");
+        setGpuFps(existing.getTelemetry().fps);
         commitFrame(null);
         setPlaying(true);
         return;
       }
 
-      const seq = ++gpuInitSeqRef.current;
-      const canvas = gpuCanvasElRef.current;
-      if (!canvas) {
-        gpuCountRef.current = null;
-        setGpuCount(null);
+      if (nAgents >= 10_000 && webGpuAvailable) {
+        gpuComputeModeRef.current = "swarm";
+        setGpuComputeMode("swarm");
+        setProjection("space");
+
+        if (existing && existing.isReady()) {
+          existing.resizePopulation(nAgents, presetForGpu, ctrl.model.state.params);
+          existing.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+          commitFrame(null);
+          setPlaying(true);
+          return;
+        }
+
+        const seq = ++gpuInitSeqRef.current;
+        const canvas = gpuCanvasElRef.current;
+        if (!canvas) {
+          gpuComputeModeRef.current = "cpu";
+          setGpuComputeMode("cpu");
+          setGpuFps(null);
+          const cpuCount = Math.min(1000, nAgents);
+          setActivePopTier(cpuCount);
+          ctrl.setPopulation(cpuCount);
+          commitFrame(null);
+          return;
+        }
+
+        void WebGpuLevel1cEngine.create(
+          canvas,
+          nAgents,
+          presetForGpu,
+          ctrl.model.state.params,
+          42,
+        )
+          .then((engine) => {
+            if (gpuInitSeqRef.current !== seq) {
+              engine.dispose();
+              return;
+            }
+            gpuEngineRef.current?.dispose();
+            gpuEngineRef.current = engine;
+            setWebGpuReady(true);
+            engine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+            setGpuFps(engine.getTelemetry().fps);
+            commitFrame(null);
+            setPlaying(true);
+          })
+          .catch(() => {
+            if (gpuInitSeqRef.current !== seq) return;
+            gpuComputeModeRef.current = "cpu";
+            setGpuComputeMode("cpu");
+            setGpuFps(null);
+            const cpuCount = Math.min(1000, nAgents);
+            setActivePopTier(cpuCount);
+            ctrl.setPopulation(cpuCount);
+            commitFrame(null);
+          });
         return;
       }
 
-      void WebGpuLevel1cEngine.create(
-        canvas,
-        nAgents,
-        presetForGpu,
-        ctrl.model.state.params,
-        42,
-      )
-        .then((engine) => {
-          if (gpuInitSeqRef.current !== seq) {
-            engine.dispose();
-            return;
-          }
-          gpuEngineRef.current?.dispose();
-          gpuEngineRef.current = engine;
-          setWebGpuReady(true);
-          engine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
-          setGpuFps(engine.getTelemetry().fps);
-          commitFrame(null);
-          setPlaying(true);
-        })
-        .catch(() => {
-          if (gpuInitSeqRef.current !== seq) return;
-          gpuCountRef.current = null;
-          setGpuCount(null);
-          setGpuFps(null);
-        });
+      const cpuCount = Math.min(1000, nAgents);
+      setActivePopTier(cpuCount);
+      gpuComputeModeRef.current = "cpu";
+      setGpuComputeMode("cpu");
+      setGpuFps(null);
+      ctrl.setPopulation(cpuCount);
+      commitFrame(null);
+      setPlaying(true);
     },
     [ctrl, commitFrame, webGpuAvailable],
   );
 
   const handleReset = useCallback(() => {
+    pendingFocusRoleRef.current = null;
     ctrl.reset();
     const gpuEngine = gpuEngineRef.current;
-    if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
-      gpuEngine.resetPreset(activePresetRef.current ?? "flock", ctrl.model.state.params);
+    const mode = gpuComputeModeRef.current;
+    const presetId = activePresetRef.current ?? "flock";
+    if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+      if (activePopTierRef.current <= 160) {
+        if (
+          activePopTierRef.current > 24 &&
+          presetId !== "cult_vs_mainstream" &&
+          ctrl.model.state.agents.length !== activePopTierRef.current
+        ) {
+          ctrl.setPopulation(activePopTierRef.current);
+        } else {
+          setActivePopTier(ctrl.model.state.agents.length);
+        }
+        gpuEngine.enterExactFromModel(ctrl.model, presetId);
+      } else {
+        gpuEngine.enterExactPopulation(
+          activePopTierRef.current,
+          presetId,
+          ctrl.model.state.params,
+        );
+      }
+      gpuEngine.setExactSelection([], showErrorsRef.current);
+      gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+    } else if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
+      gpuEngine.resetPreset(presetId, ctrl.model.state.params);
       gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
     }
     setSelectedIds([]);
@@ -518,7 +785,8 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   const handleStep = useCallback(() => {
     setPlaying(false);
     const gpuEngine = gpuEngineRef.current;
-    if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
+    const mode = gpuComputeModeRef.current;
+    if ((mode === "swarm" || mode === "exact") && gpuEngine && gpuEngine.isReady()) {
       ctrl.advanceGlideOnly(0.03 * BASE_TIME_SCALE, 0);
       gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
       gpuEngine.step(0.03 * BASE_TIME_SCALE);
@@ -564,6 +832,12 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
 
   const handleDragBelief = useCallback(
     (agentId: number | null, bx?: number, by?: number) => {
+      const gpuEngine = gpuEngineRef.current;
+      if (gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()) {
+        gpuEngine.setExactPinnedBelief(agentId, bx, by);
+        commitFrame(agentId);
+        return;
+      }
       ctrl.model.setPinnedBelief(agentId, bx, by);
       commitFrame(agentId);
     },
@@ -572,6 +846,16 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
 
   const handleDragConfidence = useCallback(
     (ids: number[] | null, conf?: number) => {
+      const gpuEngine = gpuEngineRef.current;
+      if (gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()) {
+        if (!ids || conf === undefined) {
+          gpuEngine.setExactDraggedConfidence(null);
+        } else {
+          gpuEngine.setExactDraggedConfidence(ids, confidenceToSigma2(conf));
+        }
+        commitFrame();
+        return;
+      }
       if (!ids || conf === undefined) {
         ctrl.model.setDraggedConfidence(null);
       } else {
@@ -584,6 +868,16 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
 
   const handlePinConfidence = useCallback(
     (ids: number[], pinned: boolean, conf?: number) => {
+      const gpuEngine = gpuEngineRef.current;
+      if (gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()) {
+        gpuEngine.setExactPinnedConfidence(
+          ids,
+          pinned,
+          conf !== undefined ? confidenceToSigma2(conf) : undefined,
+        );
+        commitFrame();
+        return;
+      }
       ctrl.model.setPinnedConfidence(
         ids,
         pinned,
@@ -604,9 +898,23 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         return;
       }
       setPaintActive(false);
+      const gpuEngine = gpuEngineRef.current;
+      const mode = gpuComputeModeRef.current;
       if (kind === "outsider") {
-        const gpuEngine = gpuEngineRef.current;
-        if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
+        if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+          const arenaR = gpuEngine.getGeometry().arenaRadius;
+          const x = wx ?? arenaR * 0.65;
+          const y = wy ?? 0.0;
+          const curSnap = gpuEngine.buildExactSnapshot(null, false);
+          const spec = buildExactOutsiderSpec(x, y, curSnap.agents, exactOutsiderIdxRef.current++);
+          const added = gpuEngine.spawnExactAgents([spec]);
+          if (added.length > 0) setSelectedIds(added);
+          setSelectedEntity(null);
+          commitFrame(added[0] ?? null);
+          setPlaying(true);
+          return;
+        }
+        if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
           const arenaR = gpuEngine.getGeometry().arenaRadius;
           const x = wx ?? arenaR * 0.55;
           const y = wy ?? 0.0;
@@ -632,9 +940,8 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           setSelectedEntity({ kind: "reality" });
           return;
         }
-        const gpuEngine = gpuEngineRef.current;
         const activeArenaR =
-          gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()
+          mode !== "cpu" && gpuEngine && gpuEngine.isReady()
             ? gpuEngine.getGeometry().arenaRadius
             : ctrl.model.state.params.arenaRadius;
         const x = wx ?? activeArenaR * 0.45;
@@ -643,7 +950,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           patchActive: true,
           patchX: x,
           patchY: y,
-          patchRadius: gpuCountRef.current !== null ? activeArenaR * 0.22 : 0.22,
+          patchRadius: mode !== "cpu" ? activeArenaR * 0.22 : 0.22,
           patchStrength: 3.4,
           patchBx: -0.82,
           patchBy: 0.2,
@@ -660,7 +967,38 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
     (kind: string) => {
       if (kind !== "wedge" && kind !== "expose_apex") return;
       const gpuEngine = gpuEngineRef.current;
-      if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
+      const mode = gpuComputeModeRef.current;
+      if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+        let apexId: number | undefined;
+        if (kind === "expose_apex") {
+          const apex = gpuEngine.getExactApexInfo();
+          const r = gpuEngine.getGeometry().arenaRadius;
+          const bLen = apex ? Math.hypot(apex.bx, apex.by) : 0;
+          const patchBx = apex && bLen > 0.1 ? -(apex.bx / bLen) * 0.88 : -0.88;
+          const patchBy = apex && bLen > 0.1 ? -(apex.by / bLen) * 0.88 : 0.0;
+          ctrl.model.setParamsInPlace({
+            patchActive: true,
+            patchX: apex ? apex.x : 0,
+            patchY: apex ? apex.y : 0,
+            patchRadius: activePopTierRef.current <= 160 ? 0.22 : r * 0.24,
+            patchStrength: 3.4,
+            patchBx,
+            patchBy,
+          });
+          if (apex) {
+            apexId = apex.id;
+            setSelectedIds([apex.id]);
+          }
+          setSelectedEntity({ kind: "reality" });
+        }
+        gpuEngine.triggerEvent(kind);
+        gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+        gpuEngine.step(0);
+        commitFrame(apexId);
+        setPlaying(true);
+        return;
+      }
+      if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
         if (kind === "expose_apex") {
           const r = gpuEngine.getGeometry().arenaRadius;
           ctrl.model.setParamsInPlace({
@@ -693,9 +1031,50 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   const handleTryScenario = useCallback(
     (k: DidacticExplainKey) => {
       const sc = DIDACTIC_SCENARIOS[k];
+      const prevPreset = activePresetRef.current;
+      const presetChanged = Boolean(sc.presetId && sc.presetId !== prevPreset);
       if (sc.clearSelection) setSelectedIds([]);
       if (sc.presetId) setActivePreset(sc.presetId);
       else setActivePreset(null);
+      pendingFocusRoleRef.current = sc.focusRole ?? null;
+
+      const gpuEngine = gpuEngineRef.current;
+      if (gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()) {
+        if (presetChanged && sc.presetId) {
+          if (activePopTierRef.current <= 160) {
+            ctrl.applyPreset(sc.presetId);
+            if (
+              activePopTierRef.current > 24 &&
+              sc.presetId !== "cult_vs_mainstream" &&
+              ctrl.model.state.agents.length !== activePopTierRef.current
+            ) {
+              ctrl.setPopulation(activePopTierRef.current);
+            } else {
+              setActivePopTier(ctrl.model.state.agents.length);
+            }
+            ctrl.startScenarioGlide(sc);
+            gpuEngine.enterExactFromModel(ctrl.model, sc.presetId);
+          } else {
+            ctrl.startScenarioGlide(sc);
+            gpuEngine.enterExactPopulation(
+              activePopTierRef.current,
+              sc.presetId,
+              ctrl.model.state.params,
+            );
+          }
+          gpuEngine.setExactSelection(
+            sc.clearSelection ? [] : selectedIdsRef.current,
+            showErrorsRef.current,
+          );
+        } else {
+          ctrl.startScenarioGlide(sc);
+        }
+        gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+        commitFrame(sc.clearSelection ? null : undefined);
+        setPlaying(true);
+        return;
+      }
+
       ctrl.startScenarioGlide(sc);
       commitFrame(sc.clearSelection ? null : undefined);
       setPlaying(true);
@@ -719,13 +1098,22 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   });
 
   const overrideNoteFor = (sliderKey: OverridableSliderKey) => {
-    const rawAgents = ctrl.model.state.agents;
-    const total = rawAgents.length;
     const keys = SLIDER_OVERRIDE_KEYS[sliderKey];
+    const gpuEngine = gpuEngineRef.current;
+    const isExact = gpuComputeMode === "exact" && gpuEngine && gpuEngine.isReady();
     let count = 0;
-    for (const a of rawAgents) {
-      if (keys.some((k) => a.overrides[k] !== undefined)) {
-        count++;
+    let total = 0;
+    if (isExact) {
+      const res = gpuEngine.getExactOverrideCountForKeys(keys);
+      count = res.customCount;
+      total = res.totalCount;
+    } else {
+      const rawAgents = ctrl.model.state.agents;
+      total = rawAgents.length;
+      for (const a of rawAgents) {
+        if (keys.some((k) => a.overrides[k] !== undefined)) {
+          count++;
+        }
       }
     }
     if (count === 0) return undefined;
@@ -735,8 +1123,13 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       onApplyAll: () => {
         const clearPatch: Partial<Record<keyof Level1cAgentOverrides, null>> = {};
         for (const k of keys) clearPatch[k] = null;
-        const allIds = ctrl.model.state.agents.map((a) => a.id);
-        ctrl.model.setAgentOverrides(allIds, clearPatch);
+        if (isExact) {
+          const allIds = snapshot.agents.map((a) => a.id);
+          gpuEngine.setExactAgentOverrides(allIds, clearPatch);
+        } else {
+          const allIds = ctrl.model.state.agents.map((a) => a.id);
+          ctrl.model.setAgentOverrides(allIds, clearPatch);
+        }
         handleChangeControls({ [sliderKey]: controls[sliderKey] });
       },
     };
@@ -767,25 +1160,26 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   );
 
   const renderPopulationRow = (disabled = false) => {
-    const activePop = gpuCount ?? snapshot.metrics.aliveCount;
+    const activePop = activePopTier;
     const gpuTiers = webGpuAvailable ? SWARM_POP_TIERS : ([1000] as const);
+    const gpuActive = gpuComputeMode !== "cpu" && webGpuReady;
     return (
       <div className={`sr-terrain-row${disabled ? " disabled" : ""}`}>
         <span className="sr-nodes-label-group">
           <span className="sr-terrain-label">Nodes</span>
-          {webGpuReady || gpuCount !== null ? (
+          {gpuActive ? (
             <>
               <span
                 className="sr-gpu-badge"
                 title={
-                  gpuCount !== null
-                    ? "WebGPU Compute + Morphing-Mind Render active"
-                    : "Unified WebGPU Morphing-Mind Renderer active"
+                  gpuComputeMode === "swarm"
+                    ? "WebGPU Swarm Compute + Morphing-Mind Render active"
+                    : "WebGPU Exact-Dense Physics + Morphing-Mind Render active"
                 }
               >
                 GPU
               </span>
-              {gpuCount !== null && gpuFps !== null && (
+              {gpuFps !== null && (
                 <span className="sr-gpu-fps" title="Live WebGPU frame rate">
                   {gpuFps} FPS
                 </span>
@@ -928,7 +1322,22 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           tone: "accent",
           onSelect: () => {
             const gpuEngine = gpuEngineRef.current;
-            if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
+            const mode = gpuComputeModeRef.current;
+            if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+              const curSnap = gpuEngine.buildExactSnapshot(null, false);
+              const spec = buildExactOutsiderSpec(
+                wx,
+                wy,
+                curSnap.agents,
+                exactOutsiderIdxRef.current++,
+              );
+              const added = gpuEngine.spawnExactAgents([spec]);
+              if (added.length > 0) setSelectedIds(added);
+              commitFrame(added[0] ?? null);
+              setPlaying(true);
+              return;
+            }
+            if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
               gpuEngine.dropOutsiders(wx, wy, 64);
               commitFrame(null);
               setPlaying(true);
@@ -945,7 +1354,11 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           label: "Place a cult group here",
           badge: "+8",
           onSelect: () => {
-            const added = ctrl.spawnCultGroupAt(wx, wy, 8);
+            const gpuEngine = gpuEngineRef.current;
+            const added =
+              gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()
+                ? gpuEngine.spawnExactAgents(createCultGroupSpecs(wx, wy, 8))
+                : ctrl.spawnCultGroupAt(wx, wy, 8);
             if (added.length > 0) setSelectedIds(added);
             commitFrame(added[0] ?? null);
             setPlaying(true);
@@ -956,7 +1369,11 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           label: "Place a mainstream group here",
           badge: "+8",
           onSelect: () => {
-            const added = ctrl.spawnMainstreamGroupAt(wx, wy, 8);
+            const gpuEngine = gpuEngineRef.current;
+            const added =
+              gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()
+                ? gpuEngine.spawnExactAgents(createMainstreamGroupSpecs(wx, wy, 8))
+                : ctrl.spawnMainstreamGroupAt(wx, wy, 8);
             if (added.length > 0) setSelectedIds(added);
             commitFrame(added[0] ?? null);
             setPlaying(true);
@@ -995,7 +1412,12 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         label: "Reset all custom settings",
         tone: "danger",
         onSelect: () => {
-          ctrl.model.resetAllOverrides();
+          const gpuEngine = gpuEngineRef.current;
+          if (gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()) {
+            gpuEngine.resetAllExactOverrides();
+          } else {
+            ctrl.model.resetAllOverrides();
+          }
           commitFrame();
         },
       });
@@ -1003,92 +1425,108 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
     return list;
   })();
 
+  const applyAgentOverrides = (
+    ids: readonly number[],
+    patch: Partial<Record<keyof Level1cAgentOverrides, number | null>>,
+  ) => {
+    const gpuEngine = gpuEngineRef.current;
+    if (gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()) {
+      gpuEngine.setExactAgentOverrides(ids, patch);
+    } else {
+      ctrl.model.setAgentOverrides(ids, patch);
+    }
+    commitFrame();
+  };
+
   const buildOverrideSliders = (targets: readonly RealmAgent[]): SelectionOverrideSliderSpec[] => {
     const ids = targets.map((t) => t.id);
+    const gpuEngine = gpuEngineRef.current;
     return [
       {
         key: "realityExposure",
         label: "Contact with outside reality",
         leftHint: "Sheltered",
         rightHint: "Fully exposed",
-        summary: summarizeDidacticField(targets, ctrl, "realityExposure", controls),
-        onChange: (v) => {
-          ctrl.model.setAgentOverrides(ids, agentOverridesFromDidactic({ realityExposure: v }));
-          commitFrame();
-        },
-        onReset: () => {
-          ctrl.model.setAgentOverrides(ids, agentOverridesFromDidactic({ realityExposure: null }));
-          commitFrame();
-        },
+        summary: summarizeDidacticField(
+          targets,
+          ctrl,
+          "realityExposure",
+          controls,
+          gpuComputeMode,
+          gpuEngine,
+        ),
+        onChange: (v) => applyAgentOverrides(ids, agentOverridesFromDidactic({ realityExposure: v })),
+        onReset: () => applyAgentOverrides(ids, agentOverridesFromDidactic({ realityExposure: null })),
       },
       {
         key: "disagreementSensitivity",
         label: "Sensitivity to disagreement",
         leftHint: "Thick-skinned",
         rightHint: "Thin-skinned",
-        summary: summarizeDidacticField(targets, ctrl, "disagreementSensitivity", controls),
-        onChange: (v) => {
-          ctrl.model.setAgentOverrides(
-            ids,
-            agentOverridesFromDidactic({ disagreementSensitivity: v }),
-          );
-          commitFrame();
-        },
-        onReset: () => {
-          ctrl.model.setAgentOverrides(
-            ids,
-            agentOverridesFromDidactic({ disagreementSensitivity: null }),
-          );
-          commitFrame();
-        },
+        summary: summarizeDidacticField(
+          targets,
+          ctrl,
+          "disagreementSensitivity",
+          controls,
+          gpuComputeMode,
+          gpuEngine,
+        ),
+        onChange: (v) =>
+          applyAgentOverrides(ids, agentOverridesFromDidactic({ disagreementSensitivity: v })),
+        onReset: () =>
+          applyAgentOverrides(ids, agentOverridesFromDidactic({ disagreementSensitivity: null })),
       },
       {
         key: "certaintyDeference",
         label: "Defer to the certain",
         leftHint: "Everyone equal",
         rightHint: "Follow the surest",
-        summary: summarizeDidacticField(targets, ctrl, "certaintyDeference", controls),
-        onChange: (v) => {
-          ctrl.model.setAgentOverrides(ids, agentOverridesFromDidactic({ certaintyDeference: v }));
-          commitFrame();
-        },
-        onReset: () => {
-          ctrl.model.setAgentOverrides(ids, agentOverridesFromDidactic({ certaintyDeference: null }));
-          commitFrame();
-        },
+        summary: summarizeDidacticField(
+          targets,
+          ctrl,
+          "certaintyDeference",
+          controls,
+          gpuComputeMode,
+          gpuEngine,
+        ),
+        onChange: (v) =>
+          applyAgentOverrides(ids, agentOverridesFromDidactic({ certaintyDeference: v })),
+        onReset: () =>
+          applyAgentOverrides(ids, agentOverridesFromDidactic({ certaintyDeference: null })),
       },
       {
         key: "conformityPressure",
         label: "Pressure to fit in",
         leftHint: "Say what you think",
         rightHint: "Hide behind a mask",
-        summary: summarizeDidacticField(targets, ctrl, "conformityPressure", controls),
-        onChange: (v) => {
-          ctrl.model.setAgentOverrides(ids, agentOverridesFromDidactic({ conformityPressure: v }));
-          commitFrame();
-        },
-        onReset: () => {
-          ctrl.model.setAgentOverrides(
-            ids,
-            agentOverridesFromDidactic({ conformityPressure: null }),
-          );
-          commitFrame();
-        },
+        summary: summarizeDidacticField(
+          targets,
+          ctrl,
+          "conformityPressure",
+          controls,
+          gpuComputeMode,
+          gpuEngine,
+        ),
+        onChange: (v) =>
+          applyAgentOverrides(ids, agentOverridesFromDidactic({ conformityPressure: v })),
+        onReset: () =>
+          applyAgentOverrides(ids, agentOverridesFromDidactic({ conformityPressure: null })),
       },
       {
         key: "agencyDrive",
         label: "Need for agency",
         leftHint: "Just fit in",
         rightHint: "Make a mark",
-        summary: summarizeDidacticField(targets, ctrl, "agencyDrive", controls),
-        onChange: (v) => {
-          ctrl.model.setAgentOverrides(ids, agentOverridesFromDidactic({ agencyDrive: v }));
-          commitFrame();
-        },
-        onReset: () => {
-          ctrl.model.setAgentOverrides(ids, agentOverridesFromDidactic({ agencyDrive: null }));
-          commitFrame();
-        },
+        summary: summarizeDidacticField(
+          targets,
+          ctrl,
+          "agencyDrive",
+          controls,
+          gpuComputeMode,
+          gpuEngine,
+        ),
+        onChange: (v) => applyAgentOverrides(ids, agentOverridesFromDidactic({ agencyDrive: v })),
+        onReset: () => applyAgentOverrides(ids, agentOverridesFromDidactic({ agencyDrive: null })),
       },
     ];
   };
@@ -1102,7 +1540,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       : [],
   );
 
-  const populationCount = gpuCount ?? snapshot.metrics.aliveCount;
+  const populationCount = gpuComputeMode === "swarm" ? activePopTier : snapshot.metrics.aliveCount;
   const customAgentCount = snapshot.agents.reduce(
     (sum, a) => sum + (a.alive && a.hasCustomOverrides ? 1 : 0),
     0,
@@ -1209,9 +1647,29 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   ];
 
   const handleResetModel = () => {
+    pendingFocusRoleRef.current = null;
     ctrl.applyPreset("hierarchy");
     const gpuEngine = gpuEngineRef.current;
-    if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
+    const mode = gpuComputeModeRef.current;
+    if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
+      if (activePopTierRef.current <= 160) {
+        if (
+          activePopTierRef.current > 24 &&
+          ctrl.model.state.agents.length !== activePopTierRef.current
+        ) {
+          ctrl.setPopulation(activePopTierRef.current);
+        }
+        gpuEngine.enterExactFromModel(ctrl.model, "hierarchy");
+      } else {
+        gpuEngine.enterExactPopulation(
+          activePopTierRef.current,
+          "hierarchy",
+          ctrl.model.state.params,
+        );
+      }
+      gpuEngine.setExactSelection([], showErrorsRef.current);
+      gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+    } else if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
       gpuEngine.resetPreset("hierarchy", ctrl.model.state.params);
       gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
     }
@@ -1398,7 +1856,8 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         paintRadius={paintRadius}
         paintBx={paintBx}
         paintBy={paintBy}
-        gpuMode={gpuCount !== null}
+        gpuMode={gpuComputeMode === "swarm"}
+        exactGpuMode={gpuComputeMode === "exact"}
         webGpuReady={webGpuReady}
         onGpuCanvasMount={handleGpuCanvasMount}
         onRenderGpu={handleRenderGpu}
@@ -1418,7 +1877,11 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         onDragBelief={handleDragBelief}
         onPaintWorld={(wx, wy) => {
           const gpuEngine = gpuEngineRef.current;
-          if (gpuCountRef.current !== null && gpuEngine && gpuEngine.isReady()) {
+          if (
+            (gpuComputeModeRef.current === "exact" || gpuComputeModeRef.current === "swarm") &&
+            gpuEngine &&
+            gpuEngine.isReady()
+          ) {
             gpuEngine.applyPaintBrush(wx, wy, paintRadius, paintBx, paintBy, paintStrength);
             if (!playingRef.current) {
               gpuEngine.step(0);
@@ -1531,7 +1994,12 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         sigma2ToConfidence={sigma2ToConfidence}
         confidenceToSigma2={confidenceToSigma2}
         onClearSelection={() => {
-          ctrl.model.setDraggedConfidence(null);
+          const gpuEngine = gpuEngineRef.current;
+          if (gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()) {
+            gpuEngine.setExactDraggedConfidence(null);
+          } else {
+            ctrl.model.setDraggedConfidence(null);
+          }
           setSelectedIds([]);
           setSelectedEntity(null);
           setPaintActive(false);
@@ -1539,11 +2007,16 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         }}
         onSelectIds={(ids) => handleSelectMany(ids, false)}
         onFlipBelief={(ids) => {
-          ctrl.model.flipAgentBeliefs(ids);
+          const gpuEngine = gpuEngineRef.current;
+          if (gpuComputeModeRef.current === "exact" && gpuEngine && gpuEngine.isReady()) {
+            gpuEngine.flipExactAgentBeliefs(ids);
+          } else {
+            ctrl.model.flipAgentBeliefs(ids);
+          }
           commitFrame();
         }}
-        onResetOverrides={(ids) => {
-          ctrl.model.setAgentOverrides(
+        onResetOverrides={(ids) =>
+          applyAgentOverrides(
             ids,
             agentOverridesFromDidactic({
               realityExposure: null,
@@ -1552,9 +2025,8 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
               conformityPressure: null,
               agencyDrive: null,
             }),
-          );
-          commitFrame();
-        }}
+          )
+        }
         onDragConfidence={handleDragConfidence}
         onPinConfidence={handlePinConfidence}
         realityProps={{

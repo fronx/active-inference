@@ -22,6 +22,20 @@ import {
 } from "../models/level1cDidacticAdapter.js";
 import { DEFAULT_LEVEL1C_PARAMS, type Level1cParams } from "../models/level1cModel.js";
 import {
+  DENSE_WG_SIZE,
+  EXACT_DENSE_WGSL_SHADERS,
+  EXACT_EDGE_SEGS_PER_AGENT,
+  EXACT_OVERRIDE_BYTES,
+  EXACT_OVERRIDE_FLOATS,
+  EXACT_PRE_BYTES,
+  EXACT_PRE_FLOATS,
+  EXACT_TELEM_BYTES,
+  EXACT_TELEM_FLOATS,
+  EXACT_TRAIL_LEN,
+  EXACT_TRAIL_STRIDE_VEC2,
+  MAX_EXACT_AGENTS,
+} from "./exactDenseShaders.js";
+import {
   AGENT_STRIDE_BYTES,
   AGENT_STRIDE_FLOATS,
   FIELD_ATOMIC_SCALE,
@@ -36,16 +50,21 @@ import {
   RENDER_UNIFORM_FLOATS,
   SIM_FLAG_COMM_CUT,
   SIM_FLAG_ENV_SMOOTH,
+  SIM_FLAG_ERRORS_ON,
   SIM_FLAG_LOOP_ENABLED,
   SIM_FLAG_PAINT_ACTIVE,
   SIM_FLAG_PATCH_ACTIVE,
+  SIM_FLAG_RECORD_TRAIL,
   SIM_UNIFORM_BYTES,
   SIM_UNIFORM_FLOATS,
   SUBSAMPLE_COUNT,
   WG_SIZE,
 } from "./level1cShaders.js";
 import {
+  MAX_EXTERNAL_GPU_AGENTS,
+  MAX_EXTERNAL_GPU_EDGE_VERTS,
   buildInitialAgentsBuffer,
+  computeExactGpuGeometry,
   computeGpuScaleGeometry,
   cpuReferenceTwoLevelPrefixSum,
   packRenderUniforms,
@@ -305,5 +324,133 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
         expect(sigma2).toBeLessThanOrEqual(0.9);
       }
     }
+  });
+
+  it("validates all 5 Exact-Dense WGSL shaders, alignment constants, storage binding limits, and reserved keywords", () => {
+    expect(RENDER_UNIFORM_BYTES).toBe(80);
+    expect(RENDER_UNIFORM_FLOATS).toBe(20);
+    expect(EXACT_OVERRIDE_BYTES % 16).toBe(0);
+    expect(EXACT_OVERRIDE_BYTES).toBe(EXACT_OVERRIDE_FLOATS * 4);
+    expect(EXACT_PRE_BYTES % 16).toBe(0);
+    expect(EXACT_PRE_BYTES).toBe(EXACT_PRE_FLOATS * 4);
+    expect(EXACT_TELEM_BYTES % 16).toBe(0);
+    expect(EXACT_TELEM_BYTES).toBe(EXACT_TELEM_FLOATS * 4);
+    expect(EXACT_TRAIL_STRIDE_VEC2).toBe(EXACT_TRAIL_LEN + 1);
+    expect(EXACT_EDGE_SEGS_PER_AGENT).toBe(24);
+    expect(MAX_EXACT_AGENTS).toBe(1280);
+    expect(DENSE_WG_SIZE).toBe(64);
+    expect(MAX_EXTERNAL_GPU_AGENTS).toBe(1280);
+    expect(MAX_EXTERNAL_GPU_EDGE_VERTS).toBe(24_576);
+
+    expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).toContain("fn dense_prepass(");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseSplatField).toContain("fn dense_splat_field(");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("fn dense_step_agents(");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseAdvanceField).toContain("fn dense_advance_field(");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseBuildEdges).toContain("fn dense_build_edges(");
+
+    // Strip comments before checking WGSL reserved keyword identifiers & braces
+    for (const [name, src] of Object.entries(EXACT_DENSE_WGSL_SHADERS)) {
+      const noComments = src.replace(/\/\/[^\n]*/g, "");
+      const opens = (noComments.match(/\{/g) ?? []).length;
+      const closes = (noComments.match(/\}/g) ?? []).length;
+      expect(opens, `${name} must have balanced braces`).toBe(closes);
+      expect(noComments, `${name} must not declare module-scope const arrays`).not.toMatch(
+        /\bconst\s+[A-Z0-9_]+\s*:\s*array</,
+      );
+      expect(noComments, `${name} must not use WGSL reserved identifier 'meta'`).not.toMatch(/\bmeta\b/);
+      expect(noComments, `${name} must not use WGSL reserved identifier 'override'`).not.toMatch(
+        /\boverride\b/,
+      );
+
+      // WebGPU baseline maxStorageBuffersPerShaderStage = 8
+      const storageCount = (noComments.match(/var<storage,/g) ?? []).length;
+      expect(storageCount, `${name} must use <= 8 storage buffers`).toBeGreaterThan(0);
+      expect(storageCount, `${name} must use <= 8 storage buffers`).toBeLessThanOrEqual(8);
+    }
+  });
+
+  it("computes exact-dense geometry invariants across 24, 100, and 1000 agents and packs exact uniforms", () => {
+    const g24 = computeExactGpuGeometry(24);
+    expect(g24.count).toBe(24);
+    expect(g24.arenaRadius).toBe(0.98);
+    expect(g24.gridHalfExtent).toBeCloseTo(1.15, 5);
+    expect(g24.fieldDim).toBe(16);
+    expect(g24.bodyRadius).toBe(0.145);
+    expect(g24.spaceRadius).toBe(0.27);
+    expect(g24.senseRadius).toBe(0.36);
+    expect(g24.worldRadius).toBe(0.22);
+    expect(g24.velScale).toBe(1.0);
+    expect(g24.bodyRadius).toBeLessThan(g24.meanSpacing);
+
+    const g100 = computeExactGpuGeometry(100);
+    expect(g100.count).toBe(100);
+    expect(g100.arenaRadius).toBeGreaterThan(g24.arenaRadius);
+    expect(g100.fieldDim).toBe(32);
+    expect(g100.bodyRadius).toBe(0.145);
+    expect(g100.velScale).toBe(1.0);
+    expect(g100.bodyRadius).toBeLessThan(g100.meanSpacing);
+
+    const g1000 = computeExactGpuGeometry(1000);
+    expect(g1000.count).toBe(1000);
+    expect(g1000.arenaRadius).toBe(4.5);
+    expect(g1000.fieldDim).toBe(32);
+    expect(g1000.bodyRadius).toBe(0.105);
+    expect(g1000.spaceRadius).toBe(0.195);
+    expect(g1000.senseRadius).toBe(0.3);
+    expect(g1000.worldRadius).toBe(0.38);
+    expect(g1000.velScale).toBeCloseTo(Math.pow(4.5, 0.55), 5);
+    expect(g1000.bodyRadius).toBeLessThan(g1000.meanSpacing);
+
+    // Exact SimUniforms + RenderUniforms packing
+    const raw = new ArrayBuffer(SIM_UNIFORM_BYTES);
+    const f32 = new Float32Array(raw);
+    const u32 = new Uint32Array(raw);
+    packSimUniforms(f32, u32, {
+      params: { ...DEFAULT_LEVEL1C_PARAMS, terrainMode: "pockets_and_basins" },
+      geom: g1000,
+      count: 1000,
+      stepIdx: 5,
+      dt: 0.016,
+      time: 1.2,
+      loopEnabled: true,
+      grainPhase1: 0.5,
+      grainPhase2: 1.1,
+      grainPhase3: 2.3,
+      exactMode: true,
+      exactFieldDim: g1000.fieldDim,
+      exactEllStride: 1280,
+      recordTrail: true,
+      errorsOn: true,
+    });
+    expect(u32[2]! & SIM_FLAG_RECORD_TRAIL).toBe(SIM_FLAG_RECORD_TRAIL);
+    expect(u32[2]! & SIM_FLAG_ERRORS_ON).toBe(SIM_FLAG_ERRORS_ON);
+    expect(u32[3]! & 0xff).toBe(1);
+    expect((u32[3]! >>> 8) & 0xff).toBe(32);
+    expect((u32[3]! >>> 16) & 0xffff).toBe(1280);
+
+    const ren = new Float32Array(RENDER_UNIFORM_FLOATS);
+    packRenderUniforms(
+      ren,
+      {
+        viewportW: 1280,
+        viewportH: 720,
+        vpCx: 640,
+        vpCy: 360,
+        worldScale: 90,
+        dpr: 2,
+        padLeft: 344,
+        padTop: 96,
+        baseCx: 640,
+        baseCy: 360,
+      },
+      g1000,
+      "pockets_and_basins",
+      1.2,
+      { fieldDim: 32, exactMode: true, apexId: 7, hierarchyAsym: 0.65 },
+    );
+    expect(ren[16]).toBe(32);
+    expect(ren[17]).toBe(1);
+    expect(ren[18]).toBe(7);
+    expect(ren[19]).toBeCloseTo(0.65, 5);
   });
 });

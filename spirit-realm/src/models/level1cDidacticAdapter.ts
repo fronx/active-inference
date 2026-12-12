@@ -305,6 +305,7 @@ export function createOutsiderSpec(
   wy: number,
   model?: Level1cModel,
   diversityIndex?: number,
+  rng: () => number = Math.random,
 ): Level1cSpawnAgentSpec {
   const arch = getAgentArchetype("outsider");
   let meanBx = 0;
@@ -320,12 +321,13 @@ export function createOutsiderSpec(
   const len = Math.hypot(meanBx, meanBy);
   const idx = diversityIndex ?? outsiderSpawnCounter++;
   // First outsider directly opposes a tight consensus; rapid subsequent clicks sweep across
-  // the pluralistic 2D outside world via the golden angle so every outsider brings a distinct view/color.
+  // the pluralistic 2D outside world via the golden angle + organic jitter so every outsider
+  // brings a distinct view/color.
   const baseAng =
     len > 0.12
       ? Math.atan2(meanBy, meanBx) + Math.PI
       : Math.atan2(arch?.belief?.[1] ?? 0.28, arch?.belief?.[0] ?? -0.82);
-  let ang = baseAng + idx * GOLDEN_ANGLE;
+  let ang = baseAng + idx * GOLDEN_ANGLE + (rng() - 0.5) * 0.36;
   if (len > 0.35 && idx > 0) {
     // Keep outside-world arrivals noticeably distinct from a tight consensus core (> 42° away)
     const consAng = Math.atan2(meanBy, meanBx);
@@ -334,22 +336,61 @@ export function createOutsiderSpec(
       ang += diff >= 0 ? 0.85 : -0.85;
     }
   }
-  const mag = 0.82 + 0.08 * ((idx % 3) / 2);
+  const mag = 0.62 + 0.32 * rng();
   const bx = Math.cos(ang) * mag;
   const by = Math.sin(ang) * mag;
+
+  // Independence spectrum: weighted toward non-assimilating mavericks while spanning [0, 1]
+  // down to sociable/joiner-leaning newcomers.
+  const indep = clamp(Math.pow(clamp(rng(), 0, 1), 0.72), 0, 1);
+  const c0 = clamp((1 - indep) * 0.75 + rng() * 0.30, 0.04, 1.05);
+  const piSelf = clamp(0.25 + indep * 1.65 + rng() * 0.70, 0.25, 2.60);
+
+  const realityExposure = clamp(0.12 + rng() * 0.86, 0.12, 0.98);
+  const disagreementSensitivity = clamp(0.05 + rng() * 0.90, 0.05, 0.95);
+  const certaintyDeference = clamp(rng() * (1.15 - 0.8 * indep), 0, 0.92);
+  const conformityPressure = clamp(rng() * (1.10 - 0.75 * indep), 0, 0.88);
+  const agencyDrive = clamp(0.15 + rng() * 0.80, 0.15, 0.95);
+
+  const traitPatch = didacticControlsToLevel1cPatch({
+    realityExposure,
+    disagreementSensitivity,
+    certaintyDeference,
+    conformityPressure,
+    agencyDrive,
+  });
+  const g0 = traitPatch.g0 ?? 0.5;
+  const gateLogit = clamp(Math.log(g0 / (1 - g0)), -3.0, 3.2);
+  const sigma2 = clamp(confidenceToSigma2(rng()), 0.022, 0.68);
+  const vAng = rng() * Math.PI * 2;
+  const vSpd = 0.05 + 0.14 * rng();
+
+  const overrides: Level1cAgentOverrides = {
+    g0,
+    piBms: traitPatch.piBms ?? 5.5,
+    eOut: traitPatch.eOut ?? 0.48,
+    sigmaSoc2: traitPatch.sigmaSoc2 ?? 0.5,
+    igWeight: traitPatch.igWeight ?? 0.6,
+    piConformity: traitPatch.piConformity ?? 1.2,
+    piAuth: traitPatch.piAuth ?? 1.1,
+    ePref: traitPatch.ePref ?? 0.54,
+    c0,
+    piSelf,
+  };
+
   return {
     x: wx,
     y: wy,
-    vx: 0,
-    vy: 0,
+    vx: Math.cos(vAng) * vSpd,
+    vy: Math.sin(vAng) * vSpd,
     bx,
     by,
     sx: bx,
     sy: by,
-    sigma2: arch?.sigma2 ?? 0.055,
-    gateLogit: arch?.gateLogit ?? 1.75,
+    sigma2,
+    gateLogit,
     groupTag: arch?.groupTag ?? "outsider",
-    overrides: arch?.overrides ? { ...(arch.overrides as Partial<Level1cAgentOverrides>) } : undefined,
+    overrides,
   };
 }
 

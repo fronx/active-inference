@@ -6,13 +6,14 @@ import {
   DIDACTIC_SCENARIOS,
   Level1cDidacticController,
   confidenceToSigma2,
+  createOutsiderSpec,
   describeLevel1cHover,
   didacticControlsToLevel1cPatch,
   level1cParamsToDidacticControls,
   sigma2ToConfidence,
   type DidacticControls,
 } from "../models/level1cDidacticAdapter.js";
-import { DEFAULT_LEVEL1C_PARAMS } from "../models/level1cModel.js";
+import { DEFAULT_LEVEL1C_PARAMS, type Level1cAgentOverrides } from "../models/level1cModel.js";
 import { expandNamedLayout, getAgentArchetype } from "../models/level1cLayoutLoader.js";
 
 function collectSourceFiles(dir: string): string[] {
@@ -251,5 +252,90 @@ describe("Shared UI library & Level 1c didactic adapter", () => {
     expect(snap1k.soa).toBeDefined();
     expect(snap1k.soa!.count).toBe(1000);
     expect(snap1k.soa!.grid?.gridN).toBe(48);
+  });
+
+  it("spawns diverse outsiders spanning all 10 trait overrides, certainty, velocity, and anti-assimilation spectrum", () => {
+    const mulberry32 = (seed: number): (() => number) => {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const rng = mulberry32(20261212);
+    const specs = Array.from({ length: 30 }, (_, idx) =>
+      createOutsiderSpec(0.3, -0.2, undefined, idx, rng),
+    );
+
+    const overrideKeys: ReadonlyArray<keyof Level1cAgentOverrides> = [
+      "g0",
+      "piBms",
+      "eOut",
+      "sigmaSoc2",
+      "igWeight",
+      "piConformity",
+      "piAuth",
+      "ePref",
+      "c0",
+      "piSelf",
+    ];
+
+    for (const sp of specs) {
+      expect(sp.x).toBeCloseTo(0.3, 6);
+      expect(sp.y).toBeCloseTo(-0.2, 6);
+      expect(sp.groupTag).toBe("outsider");
+      expect(sp.overrides).toBeDefined();
+      for (const k of overrideKeys) {
+        const val = sp.overrides![k];
+        expect(typeof val).toBe("number");
+        expect(Number.isFinite(val)).toBe(true);
+      }
+      expect(sp.sigma2).toBeGreaterThanOrEqual(0.022);
+      expect(sp.sigma2).toBeLessThanOrEqual(0.68);
+      const g0 = sp.overrides!.g0!;
+      const expectedGateLogit = Math.max(-3.0, Math.min(3.2, Math.log(g0 / (1 - g0))));
+      expect(sp.gateLogit).toBeCloseTo(expectedGateLogit, 6);
+
+      const vSpd = Math.hypot(sp.vx ?? 0, sp.vy ?? 0);
+      expect(vSpd).toBeGreaterThanOrEqual(0.05 - 1e-6);
+      expect(vSpd).toBeLessThanOrEqual(0.19 + 1e-6);
+
+      const bMag = Math.hypot(sp.bx, sp.by);
+      expect(bMag).toBeGreaterThanOrEqual(0.62 - 1e-6);
+      expect(bMag).toBeLessThanOrEqual(0.94 + 1e-6);
+    }
+
+    const spreadOf = (vals: number[]): number => Math.max(...vals) - Math.min(...vals);
+
+    expect(spreadOf(specs.map((s) => s.overrides!.g0!))).toBeGreaterThan(0.35);
+    expect(spreadOf(specs.map((s) => s.overrides!.piBms!))).toBeGreaterThan(5.0);
+    expect(spreadOf(specs.map((s) => s.overrides!.eOut!))).toBeGreaterThan(0.45);
+    expect(spreadOf(specs.map((s) => s.overrides!.sigmaSoc2!))).toBeGreaterThan(1.0);
+    expect(spreadOf(specs.map((s) => s.overrides!.igWeight!))).toBeGreaterThan(0.5);
+    expect(spreadOf(specs.map((s) => s.overrides!.piConformity!))).toBeGreaterThan(2.0);
+    expect(spreadOf(specs.map((s) => s.overrides!.piAuth!))).toBeGreaterThan(0.4);
+    expect(spreadOf(specs.map((s) => s.overrides!.ePref!))).toBeGreaterThan(0.3);
+    expect(spreadOf(specs.map((s) => s.overrides!.c0!))).toBeGreaterThan(0.5);
+    expect(spreadOf(specs.map((s) => s.overrides!.piSelf!))).toBeGreaterThan(1.2);
+
+    expect(spreadOf(specs.map((s) => s.sigma2!))).toBeGreaterThan(0.35);
+    expect(spreadOf(specs.map((s) => s.gateLogit!))).toBeGreaterThan(1.5);
+    expect(spreadOf(specs.map((s) => s.vx!))).toBeGreaterThan(0.15);
+    expect(spreadOf(specs.map((s) => s.vy!))).toBeGreaterThan(0.15);
+    expect(spreadOf(specs.map((s) => Math.hypot(s.bx, s.by)))).toBeGreaterThan(0.15);
+    expect(Math.min(...specs.map((s) => s.bx))).toBeLessThan(-0.3);
+    expect(Math.max(...specs.map((s) => s.bx))).toBeGreaterThan(0.3);
+    expect(Math.min(...specs.map((s) => s.by))).toBeLessThan(-0.3);
+    expect(Math.max(...specs.map((s) => s.by))).toBeGreaterThan(0.3);
+
+    const antiAssimilating = specs.filter(
+      (s) => s.overrides!.c0! < 0.35 && s.overrides!.piSelf! > 1.0,
+    );
+    const joinerLeaning = specs.filter((s) => s.overrides!.c0! > 0.6);
+    expect(antiAssimilating.length).toBeGreaterThanOrEqual(8);
+    expect(joinerLeaning.length).toBeGreaterThanOrEqual(3);
   });
 });

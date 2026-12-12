@@ -14,10 +14,52 @@
  * Layer boundary: ZERO imports from `../engine/*`.
  */
 
-import type { DidacticPresetId } from "../models/level1cDidacticAdapter.js";
-import type { Level1cParams } from "../models/level1cModel.js";
+import {
+  DIDACTIC_PRESETS,
+  agentOverridesFromDidactic,
+  level1cParamsToDidacticControls,
+  sigma2ToConfidence,
+  type DidacticPresetId,
+} from "../models/level1cDidacticAdapter.js";
+import { getAgentArchetype } from "../models/level1cLayoutLoader.js";
+import {
+  DEFAULT_LEVEL1C_PARAMS,
+  hasCustomLevel1cOverrides,
+  level1cEnvBaselineAt,
+  level1cLambdaAt,
+  recommendedArenaRadius,
+  type Level1cAgentOverrides,
+  type Level1cModel,
+  type Level1cParams,
+  type Level1cSpawnAgentSpec,
+} from "../models/level1cModel.js";
 import { clamp } from "../ui/colorMap.js";
-import type { RealmAgent, RealmSnapshot } from "../ui/realmTypes.js";
+import type {
+  RealmAgent,
+  RealmCluster,
+  RealmEdge,
+  RealmErrorItem,
+  RealmForceItem,
+  RealmSnapshot,
+} from "../ui/realmTypes.js";
+import {
+  DENSE_ADVANCE_FIELD_WGSL,
+  DENSE_BUILD_EDGES_WGSL,
+  DENSE_PREPASS_WGSL,
+  DENSE_SPLAT_FIELD_WGSL,
+  DENSE_STEP_AGENTS_WGSL,
+  DENSE_WG_SIZE,
+  EXACT_EDGE_SEGS_PER_AGENT,
+  EXACT_OVERRIDE_BYTES,
+  EXACT_OVERRIDE_FLOATS,
+  EXACT_PRE_BYTES,
+  EXACT_TELEM_BYTES,
+  EXACT_TELEM_FLOATS,
+  EXACT_TRAIL_LEN,
+  EXACT_TRAIL_STRIDE_VEC2,
+  MAX_EXACT_AGENTS,
+  OVERRIDE_UNSET,
+} from "./exactDenseShaders.js";
 import {
   AGENT_STRIDE_BYTES,
   AGENT_STRIDE_FLOATS,
@@ -41,11 +83,13 @@ import {
   SIM_FLAG_CLEAR_GROUPS,
   SIM_FLAG_COMM_CUT,
   SIM_FLAG_ENV_SMOOTH,
+  SIM_FLAG_ERRORS_ON,
   SIM_FLAG_EVENT_EXPOSE,
   SIM_FLAG_EVENT_WEDGE,
   SIM_FLAG_LOOP_ENABLED,
   SIM_FLAG_PAINT_ACTIVE,
   SIM_FLAG_PATCH_ACTIVE,
+  SIM_FLAG_RECORD_TRAIL,
   SIM_UNIFORM_BYTES,
   STEP_AGENTS_WGSL,
   STEP_WORLD_FIELD_WGSL,
@@ -123,9 +167,26 @@ export interface GpuExternalFrameInput {
   readonly time: number;
 }
 
-export const MAX_EXTERNAL_GPU_AGENTS = 512;
-export const MAX_EXTERNAL_GPU_EDGE_VERTS = 16_384;
+export interface ExactGpuGeometry extends GpuScaleGeometry {
+  readonly fieldDim: number;
+}
+
+export const MAX_EXTERNAL_GPU_AGENTS = 1280;
+export const MAX_EXTERNAL_GPU_EDGE_VERTS = 24_576;
 export const EDGE_VERT_FLOATS = 8;
+
+const EXACT_OVERRIDE_KEYS: readonly (keyof Level1cAgentOverrides)[] = [
+  "piBms",
+  "c0",
+  "eOut",
+  "sigmaSoc2",
+  "igWeight",
+  "piConformity",
+  "piAuth",
+  "piSelf",
+  "g0",
+  "ePref",
+];
 
 export interface GpuTelemetry {
   readonly count: number;
@@ -151,10 +212,82 @@ export interface PackSimUniformsInput {
   readonly eventWedge?: boolean;
   readonly eventExpose?: boolean;
   readonly clearGroups?: boolean;
+  readonly exactMode?: boolean;
+  readonly exactFieldDim?: number;
+  readonly exactEllStride?: number;
+  readonly recordTrail?: boolean;
+  readonly errorsOn?: boolean;
 }
 
 function safeNum(v: number, fallback: number): number {
   return Number.isFinite(v) ? v : fallback;
+}
+
+/**
+ * Compute exact-dense geometry for `N = 2 .. MAX_EXACT_AGENTS` (`1280`) matching
+ * Level 1c `N = 24`, `N = 100`, and `N = 1000` physics parameters and field resolutions.
+ */
+export function computeExactGpuGeometry(
+  count: number,
+  params?: Partial<Level1cParams>,
+): ExactGpuGeometry {
+  const n = Math.max(2, Math.min(MAX_EXACT_AGENTS, Math.round(count)));
+  let arenaRadius: number;
+  let bodyRadius: number;
+  let spaceRadius: number;
+  let senseRadius: number;
+  let worldRadius: number;
+  let fieldDim: number;
+  let velScale: number;
+
+  if (n <= 24) {
+    arenaRadius = params?.arenaRadius ?? 0.98;
+    bodyRadius = 0.145;
+    spaceRadius = 0.27;
+    senseRadius = 0.36;
+    worldRadius = 0.22;
+    fieldDim = 16;
+    velScale = 1.0;
+  } else if (n <= 160) {
+    arenaRadius = params?.arenaRadius ?? recommendedArenaRadius(n, 0.145);
+    bodyRadius = 0.145;
+    spaceRadius = 0.27;
+    senseRadius = 0.36;
+    worldRadius = 0.22;
+    fieldDim = 32;
+    velScale = 1.0;
+  } else {
+    arenaRadius = 4.5;
+    bodyRadius = 0.105;
+    spaceRadius = 0.195;
+    senseRadius = 0.3;
+    worldRadius = 0.38;
+    fieldDim = 32;
+    velScale = Math.pow(4.5, 0.55);
+  }
+
+  const gridHalfExtent = arenaRadius <= 0.98 ? 1.15 : Math.max(1.15, arenaRadius * 1.17347);
+  const hashCellWidth = (2.0 * gridHalfExtent) / fieldDim;
+  const meanSpacing = arenaRadius * Math.sqrt(Math.PI / n);
+  const occupiedCells = Math.PI * Math.pow(arenaRadius / hashCellWidth, 2);
+  const avgAgentsPerHashCell = n / Math.max(1, occupiedCells);
+
+  return {
+    count: n,
+    hashDim: fieldDim,
+    arenaRadius,
+    gridHalfExtent,
+    hashCellWidth,
+    meanSpacing,
+    bodyRadius,
+    spaceRadius,
+    senseRadius,
+    worldRadius,
+    velScale,
+    fieldSplatNorm: 1.0,
+    avgAgentsPerHashCell,
+    fieldDim,
+  };
 }
 
 /**
@@ -217,14 +350,22 @@ export function packSimUniforms(
   if (input.eventWedge) flags |= SIM_FLAG_EVENT_WEDGE;
   if (input.eventExpose) flags |= SIM_FLAG_EVENT_EXPOSE;
   if (input.clearGroups) flags |= SIM_FLAG_CLEAR_GROUPS;
+  if (input.recordTrail) flags |= SIM_FLAG_RECORD_TRAIL;
+  if (input.errorsOn) flags |= SIM_FLAG_ERRORS_ON;
 
-  // Slot 0 (u0: vec4<u32>) — pack terrainMode in low 16 bits and active hashDim in high 16 bits
+  // Slot 0 (u0: vec4<u32>)
   const terrainCode = P.terrainMode === "pockets_and_basins" ? 1 : 0;
-  const hDim = clamp(Math.round(G.hashDim || HASH_DIM), 16, HASH_DIM);
   outU32[0] = input.count >>> 0;
   outU32[1] = input.stepIdx >>> 0;
   outU32[2] = flags >>> 0;
-  outU32[3] = ((terrainCode & 0xffff) | ((hDim & 0xffff) << 16)) >>> 0;
+  if (input.exactMode) {
+    const fDim = clamp(Math.round(input.exactFieldDim ?? 16), 8, FIELD_DIM);
+    const ellStride = clamp(Math.round(input.exactEllStride ?? 256), 1, 0xffff);
+    outU32[3] = ((terrainCode & 0xff) | ((fDim & 0xff) << 8) | ((ellStride & 0xffff) << 16)) >>> 0;
+  } else {
+    const hDim = clamp(Math.round(G.hashDim || HASH_DIM), 16, HASH_DIM);
+    outU32[3] = ((terrainCode & 0xffff) | ((hDim & 0xffff) << 16)) >>> 0;
+  }
 
   // Slot 1 (f0)
   outF32[4] = safeNum(input.dt, 0.016);
@@ -314,8 +455,15 @@ export function packSimUniforms(
   outF32[59] = safeNum(input.paint?.by ?? 0, 0);
 }
 
+export interface RenderUniformExactOptions {
+  readonly fieldDim: number;
+  readonly exactMode: boolean;
+  readonly apexId: number;
+  readonly hierarchyAsym: number;
+}
+
 /**
- * Pack `RenderUniforms` (exact 64 bytes = 4 x vec4, 16-byte aligned).
+ * Pack `RenderUniforms` (exact 80 bytes = 5 x vec4, 16-byte aligned).
  */
 export function packRenderUniforms(
   outF32: Float32Array,
@@ -323,9 +471,16 @@ export function packRenderUniforms(
   geom: GpuScaleGeometry,
   terrainMode: "uniform" | "pockets_and_basins",
   time: number,
+  exact?: RenderUniformExactOptions,
 ): void {
+  const isExact = Boolean(exact?.exactMode);
+  const zoomScaleR = clamp(Math.sqrt(Math.max(1e-4, safeNum(cam.worldScale, 30)) / 360), 0.72, 1.35);
   const bodyPx = geom.bodyRadius * cam.worldScale;
-  const baseRadiusPx = clamp(Math.max(1.25, bodyPx * 0.62), 1.25, 9.5);
+  const baseRadiusPx = isExact
+    ? geom.count <= 160
+      ? 9.4 * zoomScaleR
+      : clamp(Math.max(2.6, bodyPx * 0.78), 2.6, 8.8)
+    : clamp(Math.max(1.25, bodyPx * 0.62), 1.25, 9.5);
 
   outF32[0] = Math.max(1, safeNum(cam.viewportW, 1200));
   outF32[1] = Math.max(1, safeNum(cam.viewportH, 760));
@@ -346,6 +501,11 @@ export function packRenderUniforms(
   outF32[13] = safeNum(cam.padTop, 96);
   outF32[14] = safeNum(cam.baseCx, 600);
   outF32[15] = safeNum(cam.baseCy, 380);
+
+  outF32[16] = isExact ? clamp(Math.round(exact?.fieldDim ?? 16), 8, FIELD_DIM) : FIELD_DIM;
+  outF32[17] = isExact ? 1.0 : 0.0;
+  outF32[18] = isExact ? safeNum(exact?.apexId ?? -1, -1) : -1.0;
+  outF32[19] = isExact ? clamp(safeNum(exact?.hierarchyAsym ?? 0, 0), 0, 1) : 0.0;
 }
 
 /**
@@ -634,6 +794,66 @@ function buildInitialFieldBuffer(
   return out;
 }
 
+/** Build initial exact-mode `fieldDim x fieldDim` field buffer (`vec4(zx, zy, lam, alpha)`). */
+function buildInitialExactFieldBuffer(
+  params: Level1cParams,
+  geom: GpuScaleGeometry,
+  fieldDim: number,
+  phase1: number,
+  phase2: number,
+  phase3: number,
+): Float32Array {
+  const cells = fieldDim * fieldDim;
+  const out = new Float32Array(cells * 4);
+  const halfExt = geom.gridHalfExtent;
+  const delta = (2 * halfExt) / fieldDim;
+  const localParams: Level1cParams = { ...params, arenaRadius: geom.arenaRadius };
+
+  for (let gy = 0; gy < fieldDim; gy++) {
+    const cy = -halfExt + (gy + 0.5) * delta;
+    for (let gx = 0; gx < fieldDim; gx++) {
+      const cx = -halfExt + (gx + 0.5) * delta;
+      const g = gy * fieldDim + gx;
+      const [ex, ey] = level1cEnvBaselineAt(localParams, cx, cy, 0, phase1, phase2, phase3);
+      out[g * 4] = ex;
+      out[g * 4 + 1] = ey;
+      out[g * 4 + 2] = Math.max(0.05, level1cLambdaAt(localParams, cx, cy));
+      out[g * 4 + 3] = 0.0;
+    }
+  }
+  return out;
+}
+
+function encodeGroupTag(tag: string | null): number {
+  if (tag === "cult") return 1.0;
+  if (tag === "mainstream") return 2.0;
+  if (tag === "outsider") return 3.0;
+  return 0.0;
+}
+
+function decodeGroupTag(codeF32: number): string | null {
+  const code = Math.round(codeF32);
+  if (code === 1) return "cult";
+  if (code === 2) return "mainstream";
+  if (code === 3) return "outsider";
+  return null;
+}
+
+function exactSigmoid(x: number): number {
+  const xc = clamp(x, -16, 16);
+  return 1 / (1 + Math.exp(-xc));
+}
+
+function exactLogit(p: number): number {
+  const pc = clamp(p, 1e-6, 1 - 1e-6);
+  return Math.log(pc / (1 - pc));
+}
+
+function exactBayesianInfoGain2D(sigI2: number, sigJ2: number, sigSoc2: number): number {
+  const denom = Math.max(sigJ2 + Math.max(sigSoc2, 1e-4), 1e-5);
+  return Math.log(1 + Math.max(sigI2, 1e-5) / denom);
+}
+
 export class WebGpuLevel1cEngine {
   private readonly device: GPUDevice;
   private readonly ctx: GPUCanvasContext;
@@ -649,6 +869,11 @@ export class WebGpuLevel1cEngine {
   private readonly stepFieldPipeline: GPUComputePipeline;
   private readonly stepAgentsPipeline: GPUComputePipeline;
   private readonly subsamplePipeline: GPUComputePipeline;
+  private readonly densePrepassPipeline: GPUComputePipeline;
+  private readonly denseSplatFieldPipeline: GPUComputePipeline;
+  private readonly denseStepAgentsPipeline: GPUComputePipeline;
+  private readonly denseAdvanceFieldPipeline: GPUComputePipeline;
+  private readonly denseBuildEdgesPipeline: GPUComputePipeline;
   private readonly renderFieldPipeline: GPURenderPipeline;
   private readonly renderEdgesPipeline: GPURenderPipeline;
   private readonly renderAgentsPipeline: GPURenderPipeline;
@@ -685,10 +910,62 @@ export class WebGpuLevel1cEngine {
   private stepAgentsBG: GPUBindGroup;
   private subsampleBG: GPUBindGroup;
   private renderFieldBG: GPUBindGroup;
-  private renderAgentsBG: GPUBindGroup;
+  private renderAgentsBGPair: [GPUBindGroup, GPUBindGroup];
   private extRenderFieldBG: GPUBindGroup;
   private extRenderEdgesBG: GPUBindGroup;
   private extRenderAgentsBG: GPUBindGroup;
+
+  // Lazy Exact-Dense GPU buffers & ping-pong bind groups
+  private computeMode: "exact" | "swarm" = "swarm";
+  private exactCapacity = 0;
+  private exactFieldDim = 16;
+  private exactEllStride = 256;
+  private exactParity: 0 | 1 = 0;
+  private exactErrorsOn = false;
+  private lastExactTrailT = -1;
+  private latestApexId = 0;
+  private latestHierarchyAsym = 0;
+
+  private ellABuf: GPUBuffer | null = null;
+  private ellBBuf: GPUBuffer | null = null;
+  private exactOverridesBuf: GPUBuffer | null = null;
+  private densePreBuf: GPUBuffer | null = null;
+  private denseTelemBuf: GPUBuffer | null = null;
+  private denseTrailsBuf: GPUBuffer | null = null;
+  private denseFieldWorkBuf: GPUBuffer | null = null;
+  private denseSelMaskBuf: GPUBuffer | null = null;
+  private denseEdgesBuf: GPUBuffer | null = null;
+  private exactReadAgentsBuf: GPUBuffer | null = null;
+  private exactReadTelemBuf: GPUBuffer | null = null;
+  private exactReadFieldBuf: GPUBuffer | null = null;
+
+  private densePrepassBG: [GPUBindGroup, GPUBindGroup] | null = null;
+  private denseSplatBG: [GPUBindGroup, GPUBindGroup] | null = null;
+  private denseStepAgentsBG: [GPUBindGroup, GPUBindGroup] | null = null;
+  private denseAdvanceFieldBG: GPUBindGroup | null = null;
+  private denseBuildEdgesBG: [GPUBindGroup, GPUBindGroup] | null = null;
+  private exactRenderEdgesBG: GPUBindGroup | null = null;
+
+  // CPU mirror state for Exact-Dense mode
+  private exactMapPending = false;
+  private exactReadSeq = 0;
+  private latestExactAgents = new Float32Array(0);
+  private latestExactTelem = new Float32Array(0);
+  private exactOverridesCpu = new Float32Array(0);
+  private exactSelMaskCpu = new Uint32Array(0);
+  private exactOverridesList: Partial<Level1cAgentOverrides>[] = [];
+  private exactGroupTags: (string | null)[] = [];
+  private exactPinnedSigma2: (number | null)[] = [];
+  private exactPinnedBeliefId: number | null = null;
+  private exactDraggedIds: Set<number> | null = null;
+  private exactDraggedSigma2: number | null = null;
+  private exactFieldZx = new Float32Array(FIELD_CELLS);
+  private exactFieldZy = new Float32Array(FIELD_CELLS);
+  private exactFieldLam = new Float32Array(FIELD_CELLS).fill(1);
+  private exactFieldAlpha = new Float32Array(FIELD_CELLS);
+  private exactCpuTrailX: number[][] = [];
+  private exactCpuTrailY: number[][] = [];
+  private lastExactCpuTrailT = -1;
 
   // CPU-side reusable scratch arrays (zero per-frame GC!)
   private readonly simUniformRaw = new ArrayBuffer(SIM_UNIFORM_BYTES);
@@ -796,6 +1073,16 @@ export class WebGpuLevel1cEngine {
     this.stepFieldPipeline = mkCompute("step_world_field", STEP_WORLD_FIELD_WGSL, "step_world_field");
     this.stepAgentsPipeline = mkCompute("step_agents", STEP_AGENTS_WGSL, "step_agents");
     this.subsamplePipeline = mkCompute("extract_subsample", EXTRACT_SUBSAMPLE_WGSL, "extract_subsample");
+
+    this.densePrepassPipeline = mkCompute("dense_prepass", DENSE_PREPASS_WGSL, "dense_prepass");
+    this.denseSplatFieldPipeline = mkCompute("dense_splat_field", DENSE_SPLAT_FIELD_WGSL, "dense_splat_field");
+    this.denseStepAgentsPipeline = mkCompute("dense_step_agents", DENSE_STEP_AGENTS_WGSL, "dense_step_agents");
+    this.denseAdvanceFieldPipeline = mkCompute(
+      "dense_advance_field",
+      DENSE_ADVANCE_FIELD_WGSL,
+      "dense_advance_field",
+    );
+    this.denseBuildEdgesPipeline = mkCompute("dense_build_edges", DENSE_BUILD_EDGES_WGSL, "dense_build_edges");
 
     const fieldRenderMod = device.createShaderModule({
       label: "render_field",
@@ -908,7 +1195,7 @@ export class WebGpuLevel1cEngine {
     this.fieldStateBuf = device.createBuffer({
       label: "fieldState",
       size: FIELD_CELLS * 16,
-      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
     });
     this.fieldGridCBuf = device.createBuffer({
       label: "fieldGridC",
@@ -949,12 +1236,12 @@ export class WebGpuLevel1cEngine {
     this.agentsABuf = device.createBuffer({
       label: "agentsA",
       size: agentBytes,
-      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
     });
     this.agentsBBuf = device.createBuffer({
       label: "agentsB",
       size: agentBytes,
-      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
     });
 
     // Static bind groups (independent of agent buffers)
@@ -1030,7 +1317,10 @@ export class WebGpuLevel1cEngine {
     this.scatterSortBG = this.buildScatterSortBG();
     this.stepAgentsBG = this.buildStepAgentsBG();
     this.subsampleBG = this.buildSubsampleBG();
-    this.renderAgentsBG = this.buildRenderAgentsBG();
+    this.renderAgentsBGPair = [
+      this.buildRenderAgentsBGFor(this.agentsABuf),
+      this.buildRenderAgentsBGFor(this.agentsBBuf),
+    ];
 
     this.uploadInitialState();
   }
@@ -1135,12 +1425,258 @@ export class WebGpuLevel1cEngine {
     });
   }
 
-  private buildRenderAgentsBG(): GPUBindGroup {
+  private buildRenderAgentsBGFor(agentsBuf: GPUBuffer): GPUBindGroup {
     return this.device.createBindGroup({
       layout: this.renderAgentsPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.renderUniformBuf } },
-        { binding: 1, resource: { buffer: this.agentsABuf } },
+        { binding: 1, resource: { buffer: agentsBuf } },
+      ],
+    });
+  }
+
+  private exactActiveAgentsBuf(): GPUBuffer {
+    return this.exactParity === 0 ? this.agentsABuf : this.agentsBBuf;
+  }
+
+  private exactActiveEllBuf(): GPUBuffer {
+    return (this.exactParity === 0 ? this.ellABuf : this.ellBBuf)!;
+  }
+
+  private ensureExactCapacity(needed: number): void {
+    const targetCap = needed <= 160 ? 256 : MAX_EXACT_AGENTS;
+    const minAgentBytes = targetCap * AGENT_STRIDE_BYTES;
+
+    if (!this.denseFieldWorkBuf) {
+      this.denseFieldWorkBuf = this.device.createBuffer({
+        label: "denseFieldWork",
+        size: FIELD_CELLS * 16,
+        usage: GPU_BUFFER_USAGE.STORAGE,
+      });
+    }
+    if (!this.exactReadAgentsBuf) {
+      this.exactReadAgentsBuf = this.device.createBuffer({
+        label: "exactReadAgents",
+        size: MAX_EXACT_AGENTS * AGENT_STRIDE_BYTES,
+        usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST,
+      });
+    }
+    if (!this.exactReadTelemBuf) {
+      this.exactReadTelemBuf = this.device.createBuffer({
+        label: "exactReadTelem",
+        size: MAX_EXACT_AGENTS * EXACT_TELEM_BYTES,
+        usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST,
+      });
+    }
+    if (!this.exactReadFieldBuf) {
+      this.exactReadFieldBuf = this.device.createBuffer({
+        label: "exactReadField",
+        size: FIELD_CELLS * 16,
+        usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST,
+      });
+    }
+
+    const needResizeAgents = this.agentsABuf.size < minAgentBytes || this.agentsBBuf.size < minAgentBytes;
+    if (needResizeAgents) {
+      const oldA = this.agentsABuf;
+      const oldB = this.agentsBBuf;
+      this.agentsABuf = this.device.createBuffer({
+        label: "agentsA",
+        size: minAgentBytes,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
+      });
+      this.agentsBBuf = this.device.createBuffer({
+        label: "agentsB",
+        size: minAgentBytes,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
+      });
+      this.countSplatBG = this.buildCountSplatBG();
+      this.scatterSortBG = this.buildScatterSortBG();
+      this.stepAgentsBG = this.buildStepAgentsBG();
+      this.subsampleBG = this.buildSubsampleBG();
+      this.renderAgentsBGPair = [
+        this.buildRenderAgentsBGFor(this.agentsABuf),
+        this.buildRenderAgentsBGFor(this.agentsBBuf),
+      ];
+      oldA.destroy();
+      oldB.destroy();
+    }
+
+    if (this.exactCapacity < targetCap || this.ellABuf === null) {
+      this.ellABuf?.destroy();
+      this.ellBBuf?.destroy();
+      this.exactOverridesBuf?.destroy();
+      this.densePreBuf?.destroy();
+      this.denseTelemBuf?.destroy();
+      this.denseTrailsBuf?.destroy();
+      this.denseSelMaskBuf?.destroy();
+      this.denseEdgesBuf?.destroy();
+
+      this.exactCapacity = targetCap;
+      this.exactEllStride = targetCap;
+
+      this.ellABuf = this.device.createBuffer({
+        label: "ellA",
+        size: targetCap * targetCap * 4,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
+      });
+      this.ellBBuf = this.device.createBuffer({
+        label: "ellB",
+        size: targetCap * targetCap * 4,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
+      });
+      this.exactOverridesBuf = this.device.createBuffer({
+        label: "exactOverrides",
+        size: targetCap * EXACT_OVERRIDE_BYTES,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+      });
+      this.densePreBuf = this.device.createBuffer({
+        label: "densePre",
+        size: targetCap * EXACT_PRE_BYTES,
+        usage: GPU_BUFFER_USAGE.STORAGE,
+      });
+      this.denseTelemBuf = this.device.createBuffer({
+        label: "denseTelem",
+        size: targetCap * EXACT_TELEM_BYTES,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
+      });
+      this.denseTrailsBuf = this.device.createBuffer({
+        label: "denseTrails",
+        size: targetCap * EXACT_TRAIL_STRIDE_VEC2 * 8,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+      });
+      this.denseSelMaskBuf = this.device.createBuffer({
+        label: "denseSelMask",
+        size: targetCap * 4,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+      });
+      this.denseEdgesBuf = this.device.createBuffer({
+        label: "denseEdges",
+        size: targetCap * EXACT_EDGE_SEGS_PER_AGENT * 2 * EDGE_VERT_FLOATS * 4,
+        usage: GPU_BUFFER_USAGE.STORAGE,
+      });
+
+      const nextAgents = new Float32Array(targetCap * AGENT_STRIDE_FLOATS);
+      if (this.latestExactAgents.length > 0) {
+        nextAgents.set(this.latestExactAgents.subarray(0, Math.min(this.latestExactAgents.length, nextAgents.length)));
+      }
+      this.latestExactAgents = nextAgents;
+
+      const nextTelem = new Float32Array(targetCap * EXACT_TELEM_FLOATS);
+      if (this.latestExactTelem.length > 0) {
+        nextTelem.set(this.latestExactTelem.subarray(0, Math.min(this.latestExactTelem.length, nextTelem.length)));
+      }
+      this.latestExactTelem = nextTelem;
+
+      const nextOv = new Float32Array(targetCap * EXACT_OVERRIDE_FLOATS);
+      if (this.exactOverridesCpu.length > 0) {
+        nextOv.set(this.exactOverridesCpu.subarray(0, Math.min(this.exactOverridesCpu.length, nextOv.length)));
+      }
+      this.exactOverridesCpu = nextOv;
+
+      const nextSel = new Uint32Array(targetCap);
+      if (this.exactSelMaskCpu.length > 0) {
+        nextSel.set(this.exactSelMaskCpu.subarray(0, Math.min(this.exactSelMaskCpu.length, nextSel.length)));
+      }
+      this.exactSelMaskCpu = nextSel;
+
+      this.rebuildExactBindGroups();
+    } else if (needResizeAgents) {
+      this.rebuildExactBindGroups();
+    }
+  }
+
+  private rebuildExactBindGroups(): void {
+    if (
+      !this.ellABuf ||
+      !this.ellBBuf ||
+      !this.exactOverridesBuf ||
+      !this.densePreBuf ||
+      !this.denseTelemBuf ||
+      !this.denseTrailsBuf ||
+      !this.denseFieldWorkBuf ||
+      !this.denseSelMaskBuf ||
+      !this.denseEdgesBuf
+    ) {
+      return;
+    }
+
+    const agentsPair: [GPUBuffer, GPUBuffer] = [this.agentsABuf, this.agentsBBuf];
+    const ellPair: [GPUBuffer, GPUBuffer] = [this.ellABuf, this.ellBBuf];
+
+    const mkPrepass = (p: 0 | 1): GPUBindGroup =>
+      this.device.createBindGroup({
+        layout: this.densePrepassPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.simUniformBuf } },
+          { binding: 1, resource: { buffer: agentsPair[p] } },
+          { binding: 2, resource: { buffer: ellPair[p] } },
+          { binding: 3, resource: { buffer: this.exactOverridesBuf! } },
+          { binding: 4, resource: { buffer: this.densePreBuf! } },
+        ],
+      });
+    this.densePrepassBG = [mkPrepass(0), mkPrepass(1)];
+
+    const mkSplat = (p: 0 | 1): GPUBindGroup =>
+      this.device.createBindGroup({
+        layout: this.denseSplatFieldPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.simUniformBuf } },
+          { binding: 1, resource: { buffer: agentsPair[p] } },
+          { binding: 2, resource: { buffer: this.densePreBuf! } },
+          { binding: 3, resource: { buffer: this.fieldStateBuf } },
+          { binding: 4, resource: { buffer: this.denseFieldWorkBuf! } },
+        ],
+      });
+    this.denseSplatBG = [mkSplat(0), mkSplat(1)];
+
+    const mkStep = (p: 0 | 1): GPUBindGroup => {
+      const q: 0 | 1 = p === 0 ? 1 : 0;
+      return this.device.createBindGroup({
+        layout: this.denseStepAgentsPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.simUniformBuf } },
+          { binding: 1, resource: { buffer: agentsPair[p] } },
+          { binding: 2, resource: { buffer: agentsPair[q] } },
+          { binding: 3, resource: { buffer: ellPair[p] } },
+          { binding: 4, resource: { buffer: ellPair[q] } },
+          { binding: 5, resource: { buffer: this.exactOverridesBuf! } },
+          { binding: 6, resource: { buffer: this.densePreBuf! } },
+          { binding: 7, resource: { buffer: this.fieldStateBuf } },
+          { binding: 8, resource: { buffer: this.denseTelemBuf! } },
+        ],
+      });
+    };
+    this.denseStepAgentsBG = [mkStep(0), mkStep(1)];
+
+    this.denseAdvanceFieldBG = this.device.createBindGroup({
+      layout: this.denseAdvanceFieldPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.simUniformBuf } },
+        { binding: 1, resource: { buffer: this.fieldStateBuf } },
+        { binding: 2, resource: { buffer: this.denseFieldWorkBuf } },
+      ],
+    });
+
+    const mkEdges = (p: 0 | 1): GPUBindGroup =>
+      this.device.createBindGroup({
+        layout: this.denseBuildEdgesPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.simUniformBuf } },
+          { binding: 1, resource: { buffer: agentsPair[p] } },
+          { binding: 2, resource: { buffer: this.denseTelemBuf! } },
+          { binding: 3, resource: { buffer: this.denseSelMaskBuf! } },
+          { binding: 4, resource: { buffer: this.denseTrailsBuf! } },
+          { binding: 5, resource: { buffer: this.denseEdgesBuf! } },
+        ],
+      });
+    this.denseBuildEdgesBG = [mkEdges(0), mkEdges(1)];
+
+    this.exactRenderEdgesBG = this.device.createBindGroup({
+      layout: this.renderEdgesPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.renderUniformBuf } },
+        { binding: 1, resource: { buffer: this.denseEdgesBuf } },
       ],
     });
   }
@@ -1198,39 +1734,55 @@ export class WebGpuLevel1cEngine {
     return !this.disposed && !this.deviceLost;
   }
 
+  public getComputeMode(): "exact" | "swarm" {
+    return this.computeMode;
+  }
+
+  public isExactMode(): boolean {
+    return this.computeMode === "exact";
+  }
+
   public resizePopulation(
     newCount: number,
     presetId: DidacticPresetId,
     params: Level1cParams,
   ): void {
     if (this.disposed || this.deviceLost) return;
+    this.computeMode = "swarm";
+    this.exactReadSeq += 1;
     const nextGeom = computeGpuScaleGeometry(newCount);
     this.presetId = presetId;
     this.params = { ...params };
     this.geom = nextGeom;
 
-    if (nextGeom.count !== this.count) {
+    const agentBytes = nextGeom.count * AGENT_STRIDE_BYTES;
+    if (nextGeom.count !== this.count || this.agentsABuf.size !== agentBytes) {
       this.count = nextGeom.count;
       const oldA = this.agentsABuf;
       const oldB = this.agentsBBuf;
-      const agentBytes = this.count * AGENT_STRIDE_BYTES;
 
       this.agentsABuf = this.device.createBuffer({
         label: "agentsA",
         size: agentBytes,
-        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
       });
       this.agentsBBuf = this.device.createBuffer({
         label: "agentsB",
         size: agentBytes,
-        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC,
       });
 
       this.countSplatBG = this.buildCountSplatBG();
       this.scatterSortBG = this.buildScatterSortBG();
       this.stepAgentsBG = this.buildStepAgentsBG();
       this.subsampleBG = this.buildSubsampleBG();
-      this.renderAgentsBG = this.buildRenderAgentsBG();
+      this.renderAgentsBGPair = [
+        this.buildRenderAgentsBGFor(this.agentsABuf),
+        this.buildRenderAgentsBGFor(this.agentsBBuf),
+      ];
+      if (this.ellABuf !== null) {
+        this.rebuildExactBindGroups();
+      }
 
       oldA.destroy();
       oldB.destroy();
@@ -1241,14 +1793,23 @@ export class WebGpuLevel1cEngine {
 
   public resetPreset(presetId: DidacticPresetId, params: Level1cParams): void {
     if (this.disposed || this.deviceLost) return;
+    if (this.computeMode === "exact") {
+      this.enterExactPopulation(this.count, presetId, params);
+      return;
+    }
     this.presetId = presetId;
     this.params = { ...params };
     this.uploadInitialState();
   }
 
   public setParams(params: Level1cParams, loopEnabled: boolean): void {
+    const wasCut = this.params.commCut;
     this.params = { ...params };
     this.loopEnabled = loopEnabled;
+    if (this.computeMode === "exact" && wasCut && !params.commCut && this.ellABuf) {
+      this.reinitExactEllFromCpu();
+      this.refreshExactEdges();
+    }
   }
 
   public queueClearGroupTags(): void {
@@ -1277,7 +1838,7 @@ export class WebGpuLevel1cEngine {
   }
 
   /**
-   * Drop a tight cluster of sure-footed opposing Outsider agents directly into GPU memory
+   * Drop a diverse cluster of opposing Outsider agents directly into GPU memory
    * via a tiny partial `queue.writeBuffer` upload (zero full-buffer stall).
    */
   public dropOutsiders(wx: number, wy: number, clusterSize = 64): void {
@@ -1287,27 +1848,36 @@ export class WebGpuLevel1cEngine {
     const golden = Math.PI * (3 - Math.sqrt(5));
     const baseAng = Math.PI + this.outsiderDiversityIdx * golden;
     this.outsiderDiversityIdx += 1;
-    const bx = Math.cos(baseAng) * 0.88;
-    const by = Math.sin(baseAng) * 0.88;
     const spread = Math.max(this.geom.bodyRadius * 2.2, this.geom.arenaRadius * 0.035);
+    const vScale = Math.max(1.0, this.geom.velScale);
 
     for (let k = 0; k < nDrop; k++) {
       const off = k * AGENT_STRIDE_FLOATS;
       const a = k * golden;
       const r = spread * Math.sqrt((k + 0.5) / nDrop);
+      const ang = baseAng + (Math.random() - 0.5) * 0.55;
+      const bMag = 0.62 + 0.32 * Math.random();
+      const bx = Math.cos(ang) * bMag;
+      const by = Math.sin(ang) * bMag;
+      const vAng = Math.random() * Math.PI * 2;
+      const vSpd = (0.05 + 0.14 * Math.random()) * vScale;
+      // Vary certainty (0.025..0.65) and sensory openness gateLogit (-0.8..2.2) across the cluster
+      const sig2 = clamp(0.025 * Math.exp(Math.random() * Math.log(0.65 / 0.025)), 0.022, 0.68);
+      const gateLogit = clamp(-0.8 + Math.random() * 3.0, -3.0, 3.2);
+
       buf[off] = clamp(wx + Math.cos(a) * r, -this.geom.arenaRadius * 0.96, this.geom.arenaRadius * 0.96);
       buf[off + 1] = clamp(wy + Math.sin(a) * r, -this.geom.arenaRadius * 0.96, this.geom.arenaRadius * 0.96);
-      buf[off + 2] = 0;
-      buf[off + 3] = 0;
+      buf[off + 2] = Math.cos(vAng) * vSpd;
+      buf[off + 3] = Math.sin(vAng) * vSpd;
       buf[off + 4] = bx;
       buf[off + 5] = by;
       buf[off + 6] = bx;
       buf[off + 7] = by;
       buf[off + 8] = bx;
       buf[off + 9] = by;
-      buf[off + 10] = 0.045; // sure-footed low sigma2
-      buf[off + 11] = 1.75; // wide-open gate
-      buf[off + 12] = 0.65;
+      buf[off + 10] = sig2;
+      buf[off + 11] = gateLogit;
+      buf[off + 12] = 0.45 + 0.4 * Math.random();
       buf[off + 13] = 0.0;
       buf[off + 14] = 0.92;
       buf[off + 15] = 3.0; // outsider tag
@@ -1315,7 +1885,1096 @@ export class WebGpuLevel1cEngine {
 
     const startIdx = this.outsiderCursor % Math.max(1, this.count - nDrop + 1);
     this.outsiderCursor = (this.outsiderCursor + nDrop) % this.count;
-    this.device.queue.writeBuffer(this.agentsABuf, startIdx * AGENT_STRIDE_BYTES, buf);
+    const targetBuf = this.computeMode === "exact" ? this.exactActiveAgentsBuf() : this.agentsABuf;
+    this.device.queue.writeBuffer(targetBuf, startIdx * AGENT_STRIDE_BYTES, buf);
+  }
+
+  private packAgentOverrideAt(id: number): void {
+    const off = id * EXACT_OVERRIDE_FLOATS;
+    const ov = this.exactOverridesList[id] ?? {};
+    const out = this.exactOverridesCpu;
+    out[off] = ov.piBms ?? OVERRIDE_UNSET;
+    out[off + 1] = ov.c0 ?? OVERRIDE_UNSET;
+    out[off + 2] = ov.eOut ?? OVERRIDE_UNSET;
+    out[off + 3] = ov.sigmaSoc2 ?? OVERRIDE_UNSET;
+    out[off + 4] = ov.igWeight ?? OVERRIDE_UNSET;
+    out[off + 5] = ov.piConformity ?? OVERRIDE_UNSET;
+    out[off + 6] = ov.piAuth ?? OVERRIDE_UNSET;
+    out[off + 7] = ov.piSelf ?? OVERRIDE_UNSET;
+    out[off + 8] = ov.g0 ?? OVERRIDE_UNSET;
+    out[off + 9] = ov.ePref ?? OVERRIDE_UNSET;
+
+    const dragSig = this.exactDraggedIds?.has(id) ? this.exactDraggedSigma2 : null;
+    const pinSig = dragSig ?? this.exactPinnedSigma2[id] ?? null;
+    out[off + 10] = pinSig !== null && pinSig > 0 ? clamp(pinSig, 0.015, 0.9) : -1.0;
+
+    const beliefPinned = this.exactPinnedBeliefId === id;
+    const hasCustom = hasCustomLevel1cOverrides({ overrides: ov });
+    out[off + 11] = (beliefPinned ? 1 : 0) | (hasCustom ? 2 : 0);
+
+    const aOff = id * AGENT_STRIDE_FLOATS;
+    out[off + 12] = beliefPinned ? (this.latestExactAgents[aOff + 4] ?? 0) : 0;
+    out[off + 13] = beliefPinned ? (this.latestExactAgents[aOff + 5] ?? 0) : 0;
+    out[off + 14] = 0;
+    out[off + 15] = 0;
+  }
+
+  private uploadOverrideRange(minId: number, maxId: number): void {
+    if (!this.exactOverridesBuf || maxId < minId) return;
+    const startFloats = minId * EXACT_OVERRIDE_FLOATS;
+    const endFloats = (maxId + 1) * EXACT_OVERRIDE_FLOATS;
+    this.device.queue.writeBuffer(
+      this.exactOverridesBuf,
+      startFloats * 4,
+      this.exactOverridesCpu,
+      startFloats,
+      endFloats - startFloats,
+    );
+  }
+
+  private reinitExactEllFromCpu(): void {
+    if (!this.ellABuf || !this.ellBBuf) return;
+    const n = this.count;
+    const stride = this.exactEllStride;
+    const ellBuf = new Float32Array(n * stride);
+    const inv2Rs2 = 0.5 / Math.max(1e-8, this.geom.senseRadius * this.geom.senseRadius);
+    const P = this.params;
+
+    for (let i = 0; i < n; i++) {
+      const aOff = i * AGENT_STRIDE_FLOATS;
+      const ax = this.latestExactAgents[aOff] ?? 0;
+      const ay = this.latestExactAgents[aOff + 1] ?? 0;
+      const bx = this.latestExactAgents[aOff + 4] ?? 0;
+      const by = this.latestExactAgents[aOff + 5] ?? 0;
+      const sigI2 = clamp(this.latestExactAgents[aOff + 10] ?? 0.25, 0.015, 0.9);
+      const ovI = this.exactOverridesList[i] ?? {};
+      const piBms = ovI.piBms ?? P.piBms;
+      const c0 = ovI.c0 ?? P.c0;
+      const igW = ovI.igWeight ?? P.igWeight;
+      const sigSoc2 = Math.max(1e-4, ovI.sigmaSoc2 ?? P.sigmaSoc2);
+      const row = i * stride;
+      for (let j = 0; j < n; j++) {
+        if (i === j) {
+          ellBuf[row + j] = 0;
+          continue;
+        }
+        if (P.commCut) {
+          ellBuf[row + j] = -12;
+          continue;
+        }
+        const bOff = j * AGENT_STRIDE_FLOATS;
+        const dx = ax - (this.latestExactAgents[bOff] ?? 0);
+        const dy = ay - (this.latestExactAgents[bOff + 1] ?? 0);
+        const sxJ = this.latestExactAgents[bOff + 6] ?? 0;
+        const syJ = this.latestExactAgents[bOff + 7] ?? 0;
+        const sigJ2 = clamp(this.latestExactAgents[bOff + 10] ?? 0.25, 0.015, 0.9);
+        const K = Math.exp(-(dx * dx + dy * dy) * inv2Rs2);
+        const errB = 0.5 * piBms * ((bx - sxJ) ** 2 + (by - syJ) ** 2);
+        const igIJ = exactBayesianInfoGain2D(sigI2, sigJ2, sigSoc2);
+        const igJI = exactBayesianInfoGain2D(sigJ2, sigI2, sigSoc2);
+        const ellPrior = clamp(-0.15 + igW * (igIJ - igJI), -5.5, 5.5);
+        ellBuf[row + j] = clamp(ellPrior + K * (c0 - errB), -5.5, 5.5);
+      }
+    }
+    this.device.queue.writeBuffer(this.exactActiveEllBuf(), 0, ellBuf);
+  }
+
+  private seedExactTelemFromCpu(ellFlat: Float32Array | null, ellRowStride: number): void {
+    const n = this.count;
+    const P = this.params;
+    const inv2Rs2 = 0.5 / Math.max(1e-8, this.geom.senseRadius * this.geom.senseRadius);
+
+    for (let i = 0; i < n; i++) {
+      const aOff = i * AGENT_STRIDE_FLOATS;
+      const tOff = i * EXACT_TELEM_FLOATS;
+      const ax = this.latestExactAgents[aOff] ?? 0;
+      const ay = this.latestExactAgents[aOff + 1] ?? 0;
+      const bx = this.latestExactAgents[aOff + 4] ?? 0;
+      const by = this.latestExactAgents[aOff + 5] ?? 0;
+      const sigI2 = clamp(this.latestExactAgents[aOff + 10] ?? 0.25, 0.015, 0.9);
+      const localZ = this.sampleExactCpuField(ax, ay);
+
+      let inTrustSum = 0;
+      let outTrustSum = 0;
+      let kSum = 0;
+      let peerGapNum = 0;
+      let peerGapDen = 0;
+      let parentId = -1;
+      let bestParentW = 0.24;
+      let bestParentEffW = 0;
+      const topIds = [-1, -1, -1, -1];
+      const topWs = [0, 0, 0, 0];
+      const topEffs = [0, 0, 0, 0];
+
+      if (ellFlat && !P.commCut && n <= 256) {
+        const rowI = i * ellRowStride;
+        for (let j = 0; j < n; j++) {
+          if (j === i) continue;
+          const bOff = j * AGENT_STRIDE_FLOATS;
+          const dx = ax - (this.latestExactAgents[bOff] ?? 0);
+          const dy = ay - (this.latestExactAgents[bOff + 1] ?? 0);
+          const K = Math.exp(-(dx * dx + dy * dy) * inv2Rs2);
+          const w = clamp(exactSigmoid(ellFlat[rowI + j] ?? -0.15), 1e-7, 1 - 1e-7);
+          const wji = clamp(exactSigmoid(ellFlat[j * ellRowStride + i] ?? -0.15), 1e-7, 1 - 1e-7);
+          const sxJ = this.latestExactAgents[bOff + 6] ?? 0;
+          const syJ = this.latestExactAgents[bOff + 7] ?? 0;
+          const sigJ2 = clamp(this.latestExactAgents[bOff + 10] ?? 0.25, 0.015, 0.9);
+
+          outTrustSum += w * K;
+          inTrustSum += wji * K;
+          kSum += K;
+          if (K >= 0.135) {
+            peerGapNum += K * Math.hypot(bx - sxJ, by - syJ);
+            peerGapDen += K;
+          }
+          if (w > bestParentW && sigJ2 < sigI2 * 0.94) {
+            bestParentW = w;
+            bestParentEffW = w * K;
+            parentId = j;
+          }
+          const effW = w * K;
+          if (w >= 0.14 && effW > topEffs[3]!) {
+            let insId = j;
+            let insW = w;
+            let insEff = effW;
+            for (let s = 0; s < 4; s++) {
+              if (insEff > topEffs[s]!) {
+                const tmpId = topIds[s]!;
+                const tmpW = topWs[s]!;
+                const tmpEff = topEffs[s]!;
+                topIds[s] = insId;
+                topWs[s] = insW;
+                topEffs[s] = insEff;
+                insId = tmpId;
+                insW = tmpW;
+                insEff = tmpEff;
+              }
+            }
+          }
+        }
+      }
+
+      const emp = this.latestExactAgents[aOff + 12] ?? 0.42;
+      this.latestExactTelem[tOff] = emp * 0.5;
+      this.latestExactTelem[tOff + 1] = emp * 0.5;
+      this.latestExactTelem[tOff + 2] = 0;
+      this.latestExactTelem[tOff + 3] = 1.0;
+      this.latestExactTelem[tOff + 4] = (bx - localZ.zx) ** 2 + (by - localZ.zy) ** 2;
+      this.latestExactTelem[tOff + 5] = kSum > 0.05 ? inTrustSum / kSum : 0;
+      this.latestExactTelem[tOff + 6] = kSum > 0.05 ? outTrustSum / kSum : 0;
+      this.latestExactTelem[tOff + 7] = parentId;
+      this.latestExactTelem[tOff + 8] = localZ.zx;
+      this.latestExactTelem[tOff + 9] = localZ.zy;
+      this.latestExactTelem[tOff + 10] = parentId >= 0 ? bestParentW : 0;
+      this.latestExactTelem[tOff + 11] = parentId >= 0 ? bestParentEffW : 0;
+      this.latestExactTelem[tOff + 12] = 0;
+      this.latestExactTelem[tOff + 13] = 0;
+      this.latestExactTelem[tOff + 14] = peerGapDen > 1e-6 ? clamp(peerGapNum / peerGapDen, 0, 1.5) : 0;
+      this.latestExactTelem[tOff + 15] = Math.hypot(localZ.zx - bx, localZ.zy - by);
+      this.latestExactTelem[tOff + 16] = topIds[0]!;
+      this.latestExactTelem[tOff + 17] = topWs[0]!;
+      this.latestExactTelem[tOff + 18] = topIds[1]!;
+      this.latestExactTelem[tOff + 19] = topWs[1]!;
+      this.latestExactTelem[tOff + 20] = topIds[2]!;
+      this.latestExactTelem[tOff + 21] = topWs[2]!;
+      this.latestExactTelem[tOff + 22] = topIds[3]!;
+      this.latestExactTelem[tOff + 23] = topWs[3]!;
+    }
+  }
+
+  private sampleExactCpuField(x: number, y: number): { zx: number; zy: number } {
+    const P = this.params;
+    const fDim = this.exactFieldDim;
+    const halfExt = this.geom.gridHalfExtent;
+    const delta = (2 * halfExt) / Math.max(2, fDim);
+    const fx = clamp((x + halfExt) / delta - 0.5, 0, fDim - 1);
+    const fy = clamp((y + halfExt) / delta - 0.5, 0, fDim - 1);
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    const x1 = Math.min(fDim - 1, x0 + 1);
+    const y1 = Math.min(fDim - 1, y0 + 1);
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const i00 = y0 * fDim + x0;
+    const i10 = y0 * fDim + x1;
+    const i01 = y1 * fDim + x0;
+    const i11 = y1 * fDim + x1;
+    const w00 = (1 - tx) * (1 - ty);
+    const w10 = tx * (1 - ty);
+    const w01 = (1 - tx) * ty;
+    const w11 = tx * ty;
+    let zx =
+      w00 * (this.exactFieldZx[i00] ?? 0) +
+      w10 * (this.exactFieldZx[i10] ?? 0) +
+      w01 * (this.exactFieldZx[i01] ?? 0) +
+      w11 * (this.exactFieldZx[i11] ?? 0);
+    let zy =
+      w00 * (this.exactFieldZy[i00] ?? 0) +
+      w10 * (this.exactFieldZy[i10] ?? 0) +
+      w01 * (this.exactFieldZy[i01] ?? 0) +
+      w11 * (this.exactFieldZy[i11] ?? 0);
+    if (P.patchActive) {
+      const dxP = x - P.patchX;
+      const dyP = y - P.patchY;
+      const pRad = Math.max(0.05, P.patchRadius);
+      const kP = Math.exp(-(dxP * dxP + dyP * dyP) / (2 * pRad * pRad));
+      const mix = clamp((P.patchStrength * kP) / (Math.max(0.2, P.piWorld) + P.patchStrength * kP), 0, 1);
+      zx = zx + mix * (P.patchBx - zx);
+      zy = zy + mix * (P.patchBy - zy);
+    }
+    return { zx, zy };
+  }
+
+  private resetExactCpuTrails(): void {
+    const n = this.count;
+    if (n > 160) {
+      this.exactCpuTrailX = [];
+      this.exactCpuTrailY = [];
+      this.lastExactCpuTrailT = -1;
+      return;
+    }
+    this.exactCpuTrailX = new Array(n);
+    this.exactCpuTrailY = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const off = i * AGENT_STRIDE_FLOATS;
+      this.exactCpuTrailX[i] = [this.latestExactAgents[off] ?? 0];
+      this.exactCpuTrailY[i] = [this.latestExactAgents[off + 1] ?? 0];
+    }
+    this.lastExactCpuTrailT = this.simTime;
+  }
+
+  private updateExactCpuTrails(): void {
+    if (this.count > 160) return;
+    if (this.simTime - this.lastExactCpuTrailT < 0.06 && this.lastExactCpuTrailT >= 0) return;
+    this.lastExactCpuTrailT = this.simTime;
+    while (this.exactCpuTrailX.length < this.count) {
+      this.exactCpuTrailX.push([]);
+      this.exactCpuTrailY.push([]);
+    }
+    for (let i = 0; i < this.count; i++) {
+      const off = i * AGENT_STRIDE_FLOATS;
+      const tx = this.exactCpuTrailX[i]!;
+      const ty = this.exactCpuTrailY[i]!;
+      tx.push(this.latestExactAgents[off] ?? 0);
+      ty.push(this.latestExactAgents[off + 1] ?? 0);
+      if (tx.length > EXACT_TRAIL_LEN) {
+        tx.shift();
+        ty.shift();
+      }
+    }
+  }
+
+  private refreshExactEdges(): void {
+    if (
+      this.disposed ||
+      this.deviceLost ||
+      this.computeMode !== "exact" ||
+      !this.denseBuildEdgesBG ||
+      this.count <= 0
+    ) {
+      return;
+    }
+    packSimUniforms(this.simUniformF32, this.simUniformU32, {
+      params: this.params,
+      geom: this.geom,
+      count: this.count,
+      stepIdx: this.stepIdx,
+      dt: 0,
+      time: this.simTime,
+      loopEnabled: this.loopEnabled,
+      grainPhase1: this.grainPhase1,
+      grainPhase2: this.grainPhase2,
+      grainPhase3: this.grainPhase3,
+      exactMode: true,
+      exactFieldDim: this.exactFieldDim,
+      exactEllStride: this.exactEllStride,
+      recordTrail: false,
+      errorsOn: this.exactErrorsOn,
+    });
+    this.device.queue.writeBuffer(this.simUniformBuf, 0, this.simUniformRaw);
+    const enc = this.device.createCommandEncoder({ label: "exact_refresh_edges" });
+    const pass = enc.beginComputePass({ label: "dense_build_edges" });
+    pass.setPipeline(this.denseBuildEdgesPipeline);
+    pass.setBindGroup(0, this.denseBuildEdgesBG[this.exactParity]!);
+    pass.dispatchWorkgroups(Math.max(1, Math.ceil(this.count / DENSE_WG_SIZE)));
+    pass.end();
+    this.device.queue.submit([enc.finish()]);
+  }
+
+  public enterExactFromModel(model: Level1cModel, presetId: DidacticPresetId): void {
+    if (this.disposed || this.deviceLost) return;
+    const st = model.state;
+    const P = st.params;
+    const agents = st.agents;
+    const n = Math.max(1, Math.min(agents.length, MAX_EXACT_AGENTS));
+
+    this.computeMode = "exact";
+    const exactGeom = computeExactGpuGeometry(n, P);
+    this.geom = exactGeom;
+    this.count = n;
+    this.presetId = presetId;
+    this.params = {
+      ...P,
+      nAgents: n,
+      arenaRadius: this.geom.arenaRadius,
+      bodyRadius: this.geom.bodyRadius,
+      senseRadius: this.geom.senseRadius,
+      worldRadius: this.geom.worldRadius,
+    };
+    this.loopEnabled = model.isLoopEnabled();
+    this.simTime = st.time;
+    this.stepIdx = st.stepCount;
+    this.grainPhase1 = st.grainPhase1;
+    this.grainPhase2 = st.grainPhase2;
+    this.grainPhase3 = st.grainPhase3;
+    this.exactFieldDim = exactGeom.fieldDim;
+    this.exactParity = 0;
+    this.exactReadSeq += 1;
+    this.lastExactTrailT = st.time;
+    this.pendingPaint = null;
+    this.pendingWedge = false;
+    this.pendingExpose = false;
+    this.pendingClearGroups = false;
+    this.exactDraggedIds = null;
+    this.exactDraggedSigma2 = null;
+
+    this.ensureExactCapacity(n);
+
+    this.exactOverridesList = new Array(n);
+    this.exactGroupTags = new Array(n);
+    this.exactPinnedSigma2 = new Array(n);
+    this.exactPinnedBeliefId = model.getPinnedBeliefId();
+
+    const agentsUpload = new Float32Array(n * AGENT_STRIDE_FLOATS);
+    const trailsUpload = new Float32Array(n * EXACT_TRAIL_STRIDE_VEC2 * 2);
+
+    for (let i = 0; i < n; i++) {
+      const a = agents[i]!;
+      const off = i * AGENT_STRIDE_FLOATS;
+      agentsUpload[off] = a.x;
+      agentsUpload[off + 1] = a.y;
+      agentsUpload[off + 2] = a.vx;
+      agentsUpload[off + 3] = a.vy;
+      agentsUpload[off + 4] = a.bx;
+      agentsUpload[off + 5] = a.by;
+      agentsUpload[off + 6] = a.sx;
+      agentsUpload[off + 7] = a.sy;
+      agentsUpload[off + 8] = a.b0x;
+      agentsUpload[off + 9] = a.b0y;
+      agentsUpload[off + 10] = a.sigma2;
+      agentsUpload[off + 11] = a.gateLogit;
+      agentsUpload[off + 12] = a.empowerment;
+      agentsUpload[off + 13] = a.maskGap;
+      agentsUpload[off + 14] = a.geomExposure;
+      agentsUpload[off + 15] = encodeGroupTag(a.groupTag);
+
+      this.exactOverridesList[i] = { ...a.overrides };
+      this.exactGroupTags[i] = a.groupTag;
+      this.exactPinnedSigma2[i] = a.pinnedSigma2;
+
+      const tOff = i * EXACT_TRAIL_STRIDE_VEC2 * 2;
+      trailsUpload[tOff] = 1.0;
+      trailsUpload[tOff + 1] = 0.0;
+      trailsUpload[tOff + 2] = a.x;
+      trailsUpload[tOff + 3] = a.y;
+    }
+
+    this.latestExactAgents.set(agentsUpload);
+    for (let i = 0; i < n; i++) {
+      this.packAgentOverrideAt(i);
+    }
+
+    // Copy / resample field into exactFieldDim x exactFieldDim
+    const srcField = st.field;
+    const srcN = srcField.gridN;
+    const dstN = this.exactFieldDim;
+    const dstCells = dstN * dstN;
+    const fieldUpload = new Float32Array(dstCells * 4);
+    for (let gy = 0; gy < dstN; gy++) {
+      const sy = Math.min(srcN - 1, Math.floor(((gy + 0.5) / dstN) * srcN));
+      for (let gx = 0; gx < dstN; gx++) {
+        const sx = Math.min(srcN - 1, Math.floor(((gx + 0.5) / dstN) * srcN));
+        const si = sy * srcN + sx;
+        const di = gy * dstN + gx;
+        const zx = srcField.zx[si] ?? 0;
+        const zy = srcField.zy[si] ?? 0;
+        const lam = Math.max(0.05, srcField.lambda[si] ?? P.lambdaBase);
+        const cg = srcField.gridC[si] ?? 0;
+        const alpha = clamp(cg / Math.max(lam + cg, 1e-6), 0, 1);
+        fieldUpload[di * 4] = zx;
+        fieldUpload[di * 4 + 1] = zy;
+        fieldUpload[di * 4 + 2] = lam;
+        fieldUpload[di * 4 + 3] = alpha;
+        this.exactFieldZx[di] = zx;
+        this.exactFieldZy[di] = zy;
+        this.exactFieldLam[di] = lam;
+        this.exactFieldAlpha[di] = alpha;
+      }
+    }
+
+    // Copy dense ell (or seed from sparseChannel)
+    const ellStride = this.exactEllStride;
+    const ellUpload = new Float32Array(n * ellStride);
+    if (st.ell && st.ell.length >= n * n) {
+      for (let i = 0; i < n; i++) {
+        const srcRow = i * n;
+        const dstRow = i * ellStride;
+        for (let j = 0; j < n; j++) {
+          ellUpload[dstRow + j] = P.commCut && i !== j ? -12.0 : (st.ell[srcRow + j] ?? -0.15);
+        }
+      }
+    } else {
+      const defaultEll = P.commCut ? -12.0 : -0.15;
+      for (let i = 0; i < n; i++) {
+        const dstRow = i * ellStride;
+        for (let j = 0; j < n; j++) {
+          ellUpload[dstRow + j] = i === j ? 0.0 : defaultEll;
+        }
+      }
+      if (st.sparseChannel && !P.commCut) {
+        const sp = st.sparseChannel;
+        const cap = sp.slotCapacity;
+        for (let i = 0; i < n; i++) {
+          const base = i * cap;
+          const dstRow = i * ellStride;
+          for (let s = 0; s < cap; s++) {
+            const j = sp.slotPeer[base + s]!;
+            if (j >= 0 && j < n && j !== i) {
+              ellUpload[dstRow + j] = exactLogit(sp.slotW[base + s] ?? 0.45);
+            }
+          }
+        }
+      }
+    }
+
+    this.exactSelMaskCpu.fill(0, 0, n);
+    this.device.queue.writeBuffer(this.agentsABuf, 0, agentsUpload);
+    this.device.queue.writeBuffer(this.ellABuf!, 0, ellUpload);
+    this.device.queue.writeBuffer(
+      this.exactOverridesBuf!,
+      0,
+      this.exactOverridesCpu,
+      0,
+      n * EXACT_OVERRIDE_FLOATS,
+    );
+    this.device.queue.writeBuffer(this.fieldStateBuf, 0, fieldUpload);
+    this.device.queue.writeBuffer(this.denseTrailsBuf!, 0, trailsUpload);
+    this.device.queue.writeBuffer(this.denseSelMaskBuf!, 0, this.exactSelMaskCpu, 0, n);
+
+    this.seedExactTelemFromCpu(ellUpload, ellStride);
+    this.resetExactCpuTrails();
+    this.refreshExactEdges();
+  }
+
+  public enterExactPopulation(count: number, presetId: DidacticPresetId, params: Level1cParams): void {
+    if (this.disposed || this.deviceLost) return;
+    const n = Math.max(2, Math.min(MAX_EXACT_AGENTS, Math.round(count)));
+
+    this.computeMode = "exact";
+    const exactGeom = computeExactGpuGeometry(n, n <= 24 ? params : undefined);
+    this.geom = exactGeom;
+    this.count = n;
+    this.presetId = presetId;
+    this.params = {
+      ...params,
+      nAgents: n,
+      arenaRadius: this.geom.arenaRadius,
+      bodyRadius: this.geom.bodyRadius,
+      senseRadius: this.geom.senseRadius,
+      worldRadius: this.geom.worldRadius,
+    };
+    this.exactFieldDim = exactGeom.fieldDim;
+    this.exactParity = 0;
+    this.exactReadSeq += 1;
+    this.simTime = 0;
+    this.stepIdx = 0;
+    this.lastExactTrailT = -1;
+    this.pendingPaint = null;
+    this.pendingWedge = false;
+    this.pendingExpose = false;
+    this.pendingClearGroups = false;
+    this.exactPinnedBeliefId = null;
+    this.exactDraggedIds = null;
+    this.exactDraggedSigma2 = null;
+
+    this.ensureExactCapacity(n);
+
+    const agentsUpload = buildInitialAgentsBuffer(n, presetId, this.params, this.geom, this.seed);
+    this.latestExactAgents.set(agentsUpload);
+
+    this.exactOverridesList = new Array(n);
+    this.exactGroupTags = new Array(n);
+    this.exactPinnedSigma2 = new Array(n);
+    const cultArchetypeOvr = getAgentArchetype("cult")?.overrides ?? {};
+    const mainArchetypeOvr = getAgentArchetype("mainstream")?.overrides ?? {};
+    const trailsUpload = new Float32Array(n * EXACT_TRAIL_STRIDE_VEC2 * 2);
+
+    for (let i = 0; i < n; i++) {
+      const off = i * AGENT_STRIDE_FLOATS;
+      const tag = decodeGroupTag(agentsUpload[off + 15] ?? 0);
+      this.exactGroupTags[i] = tag;
+      this.exactPinnedSigma2[i] = null;
+      if (tag === "cult") {
+        this.exactOverridesList[i] = { ...(cultArchetypeOvr as Partial<Level1cAgentOverrides>) };
+      } else if (tag === "mainstream") {
+        this.exactOverridesList[i] = { ...(mainArchetypeOvr as Partial<Level1cAgentOverrides>) };
+      } else {
+        this.exactOverridesList[i] = {};
+      }
+      this.packAgentOverrideAt(i);
+
+      const tOff = i * EXACT_TRAIL_STRIDE_VEC2 * 2;
+      trailsUpload[tOff] = 1.0;
+      trailsUpload[tOff + 1] = 0.0;
+      trailsUpload[tOff + 2] = agentsUpload[off] ?? 0;
+      trailsUpload[tOff + 3] = agentsUpload[off + 1] ?? 0;
+    }
+
+    const ellStride = this.exactEllStride;
+    const ellUpload = new Float32Array(n * ellStride);
+    const defaultEll = this.params.commCut ? -12.0 : -0.15;
+    for (let i = 0; i < n; i++) {
+      const row = i * ellStride;
+      for (let j = 0; j < n; j++) {
+        ellUpload[row + j] = i === j ? 0.0 : defaultEll;
+      }
+    }
+
+    const fieldUpload = buildInitialExactFieldBuffer(
+      this.params,
+      this.geom,
+      this.exactFieldDim,
+      this.grainPhase1,
+      this.grainPhase2,
+      this.grainPhase3,
+    );
+    const dstCells = this.exactFieldDim * this.exactFieldDim;
+    for (let g = 0; g < dstCells; g++) {
+      this.exactFieldZx[g] = fieldUpload[g * 4]!;
+      this.exactFieldZy[g] = fieldUpload[g * 4 + 1]!;
+      this.exactFieldLam[g] = fieldUpload[g * 4 + 2]!;
+      this.exactFieldAlpha[g] = fieldUpload[g * 4 + 3]!;
+    }
+
+    this.exactSelMaskCpu.fill(0, 0, n);
+    this.device.queue.writeBuffer(this.agentsABuf, 0, agentsUpload);
+    this.device.queue.writeBuffer(this.ellABuf!, 0, ellUpload);
+    this.device.queue.writeBuffer(
+      this.exactOverridesBuf!,
+      0,
+      this.exactOverridesCpu,
+      0,
+      n * EXACT_OVERRIDE_FLOATS,
+    );
+    this.device.queue.writeBuffer(this.fieldStateBuf, 0, fieldUpload);
+    this.device.queue.writeBuffer(this.denseTrailsBuf!, 0, trailsUpload);
+    this.device.queue.writeBuffer(this.denseSelMaskBuf!, 0, this.exactSelMaskCpu, 0, n);
+
+    this.seedExactTelemFromCpu(n <= 256 ? ellUpload : null, ellStride);
+    this.resetExactCpuTrails();
+    this.refreshExactEdges();
+  }
+
+  public setExactSelection(selectedIds: readonly number[], errorsOn: boolean): void {
+    this.exactErrorsOn = errorsOn;
+    if (this.computeMode !== "exact" || !this.denseSelMaskBuf) return;
+    this.exactSelMaskCpu.fill(0, 0, this.count);
+    for (const id of selectedIds) {
+      if (id >= 0 && id < this.count) {
+        this.exactSelMaskCpu[id] = 1;
+      }
+    }
+    this.device.queue.writeBuffer(this.denseSelMaskBuf, 0, this.exactSelMaskCpu, 0, this.count);
+    this.refreshExactEdges();
+  }
+
+  public setExactAgentOverrides(
+    ids: readonly number[],
+    patch: Partial<Record<keyof Level1cAgentOverrides, number | null>>,
+    groupTagUpdate?: string | null,
+  ): void {
+    if (this.computeMode !== "exact") return;
+    let minId = this.count;
+    let maxId = -1;
+    const tagBuf = groupTagUpdate !== undefined ? new Float32Array([encodeGroupTag(groupTagUpdate)]) : null;
+    const activeBuf = this.exactActiveAgentsBuf();
+
+    for (const id of ids) {
+      if (id < 0 || id >= this.count) continue;
+      const ov = this.exactOverridesList[id] ?? {};
+      this.exactOverridesList[id] = ov;
+      for (const k of EXACT_OVERRIDE_KEYS) {
+        if (!(k in patch)) continue;
+        const val = patch[k];
+        if (val === null || val === undefined) {
+          delete ov[k];
+        } else {
+          ov[k] = val;
+        }
+      }
+      if (groupTagUpdate !== undefined) {
+        this.exactGroupTags[id] = groupTagUpdate;
+        this.latestExactAgents[id * AGENT_STRIDE_FLOATS + 15] = tagBuf![0]!;
+        this.device.queue.writeBuffer(activeBuf, (id * AGENT_STRIDE_FLOATS + 15) * 4, tagBuf!);
+      }
+      this.packAgentOverrideAt(id);
+      if (id < minId) minId = id;
+      if (id > maxId) maxId = id;
+    }
+
+    if (maxId >= minId) {
+      this.uploadOverrideRange(minId, maxId);
+    }
+  }
+
+  public resetAllExactOverrides(): void {
+    if (this.computeMode !== "exact" || this.count <= 0) return;
+    for (let i = 0; i < this.count; i++) {
+      this.exactOverridesList[i] = {};
+      this.packAgentOverrideAt(i);
+    }
+    this.uploadOverrideRange(0, this.count - 1);
+  }
+
+  public applyPresetToExactSelection(presetId: DidacticPresetId, ids: readonly number[]): boolean {
+    if (this.computeMode !== "exact") return false;
+    const validIds = ids.filter((id) => id >= 0 && id < this.count);
+    if (validIds.length === 0) return false;
+
+    if (presetId === "cult_vs_mainstream" && validIds.length >= 2) {
+      const cultOvr = (getAgentArchetype("cult")?.overrides ?? {}) as Partial<
+        Record<keyof Level1cAgentOverrides, number | null>
+      >;
+      const mainOvr = (getAgentArchetype("mainstream")?.overrides ?? {}) as Partial<
+        Record<keyof Level1cAgentOverrides, number | null>
+      >;
+      const split = Math.ceil(validIds.length / 2);
+      const cultIds = validIds.slice(0, split);
+      const mainIds = validIds.slice(split);
+      this.setExactAgentOverrides(cultIds, cultOvr, "cult");
+      this.setExactAgentOverrides(mainIds, mainOvr, "mainstream");
+      this.loopEnabled = true;
+      return true;
+    }
+
+    const effectiveId: DidacticPresetId =
+      presetId === "cult_vs_mainstream" ? "cult" : presetId;
+    const spec = DIDACTIC_PRESETS.find((p) => p.id === effectiveId) ?? DIDACTIC_PRESETS[0]!;
+    const targetParams: Level1cParams = { ...DEFAULT_LEVEL1C_PARAMS, ...spec.params };
+    const targetCtrl = level1cParamsToDidacticControls(targetParams, true);
+    const ovr = agentOverridesFromDidactic({
+      realityExposure: targetCtrl.realityExposure,
+      disagreementSensitivity: targetCtrl.disagreementSensitivity,
+      certaintyDeference: targetCtrl.certaintyDeference,
+      conformityPressure: targetCtrl.conformityPressure,
+      agencyDrive: targetCtrl.agencyDrive,
+    });
+    const nonOutsiderIds: number[] = [];
+    const outsiderIds: number[] = [];
+    for (const id of validIds) {
+      if (this.exactGroupTags[id] === "outsider") outsiderIds.push(id);
+      else nonOutsiderIds.push(id);
+    }
+    if (nonOutsiderIds.length > 0) {
+      this.setExactAgentOverrides(nonOutsiderIds, ovr, effectiveId === "cult" ? "cult" : null);
+    }
+    if (outsiderIds.length > 0) {
+      this.setExactAgentOverrides(outsiderIds, ovr);
+    }
+    this.loopEnabled = true;
+    return true;
+  }
+
+  public clearExactGroupOverrides(): void {
+    if (this.computeMode !== "exact") return;
+    const groupIds: number[] = [];
+    for (let i = 0; i < this.count; i++) {
+      const tag = this.exactGroupTags[i];
+      if (tag === "cult" || tag === "mainstream") {
+        groupIds.push(i);
+      }
+    }
+    if (groupIds.length > 0) {
+      this.setExactAgentOverrides(
+        groupIds,
+        {
+          piBms: null,
+          c0: null,
+          eOut: null,
+          igWeight: null,
+          sigmaSoc2: null,
+          piConformity: null,
+          piAuth: null,
+          g0: null,
+          ePref: null,
+          piSelf: null,
+        },
+        null,
+      );
+    }
+  }
+
+  public setExactPinnedBelief(agentId: number | null, bx?: number, by?: number): void {
+    if (this.computeMode !== "exact") return;
+    const prevPinned = this.exactPinnedBeliefId;
+    if (agentId === null || agentId < 0 || agentId >= this.count) {
+      this.exactPinnedBeliefId = null;
+      if (prevPinned !== null && prevPinned >= 0 && prevPinned < this.count) {
+        this.packAgentOverrideAt(prevPinned);
+        this.uploadOverrideRange(prevPinned, prevPinned);
+      }
+      return;
+    }
+
+    this.exactPinnedBeliefId = agentId;
+    if (prevPinned !== null && prevPinned !== agentId && prevPinned >= 0 && prevPinned < this.count) {
+      this.packAgentOverrideAt(prevPinned);
+      this.uploadOverrideRange(prevPinned, prevPinned);
+    }
+    if (bx !== undefined && by !== undefined) {
+      const cx = clamp(bx, -1.15, 1.15);
+      const cy = clamp(by, -1.15, 1.15);
+      const aOff = agentId * AGENT_STRIDE_FLOATS;
+      this.latestExactAgents[aOff + 4] = cx;
+      this.latestExactAgents[aOff + 5] = cy;
+      this.device.queue.writeBuffer(
+        this.exactActiveAgentsBuf(),
+        (aOff + 4) * 4,
+        new Float32Array([cx, cy]),
+      );
+    }
+    this.packAgentOverrideAt(agentId);
+    this.uploadOverrideRange(agentId, agentId);
+  }
+
+  public setExactDraggedConfidence(ids: readonly number[] | null, sigma2?: number): void {
+    if (this.computeMode !== "exact") return;
+    const prevDragged = this.exactDraggedIds;
+    this.exactDraggedIds = null;
+    this.exactDraggedSigma2 = null;
+
+    if (prevDragged && prevDragged.size > 0) {
+      let minId = this.count;
+      let maxId = -1;
+      for (const id of prevDragged) {
+        if (id >= 0 && id < this.count) {
+          this.packAgentOverrideAt(id);
+          if (id < minId) minId = id;
+          if (id > maxId) maxId = id;
+        }
+      }
+      if (maxId >= minId) this.uploadOverrideRange(minId, maxId);
+    }
+
+    if (!ids || ids.length === 0 || sigma2 === undefined) {
+      return;
+    }
+
+    const clamped = clamp(sigma2, 0.015, 0.9);
+    const idSet = new Set<number>();
+    const activeBuf = this.exactActiveAgentsBuf();
+    const sigBuf = new Float32Array([clamped]);
+    let minId = this.count;
+    let maxId = -1;
+
+    for (const id of ids) {
+      if (id >= 0 && id < this.count) {
+        idSet.add(id);
+        this.latestExactAgents[id * AGENT_STRIDE_FLOATS + 10] = clamped;
+        this.device.queue.writeBuffer(activeBuf, (id * AGENT_STRIDE_FLOATS + 10) * 4, sigBuf);
+      }
+    }
+    this.exactDraggedIds = idSet.size > 0 ? idSet : null;
+    this.exactDraggedSigma2 = idSet.size > 0 ? clamped : null;
+
+    for (const id of idSet) {
+      this.packAgentOverrideAt(id);
+      if (id < minId) minId = id;
+      if (id > maxId) maxId = id;
+    }
+    if (maxId >= minId) this.uploadOverrideRange(minId, maxId);
+  }
+
+  public setExactPinnedConfidence(ids: readonly number[], pinned: boolean, sigma2?: number): void {
+    if (this.computeMode !== "exact") return;
+    const activeBuf = this.exactActiveAgentsBuf();
+    let minId = this.count;
+    let maxId = -1;
+
+    for (const id of ids) {
+      if (id < 0 || id >= this.count) continue;
+      if (!pinned) {
+        this.exactPinnedSigma2[id] = null;
+      } else {
+        const cur = this.latestExactAgents[id * AGENT_STRIDE_FLOATS + 10] ?? 0.25;
+        const val = clamp(sigma2 ?? cur, 0.015, 0.9);
+        this.exactPinnedSigma2[id] = val;
+        this.latestExactAgents[id * AGENT_STRIDE_FLOATS + 10] = val;
+        this.device.queue.writeBuffer(
+          activeBuf,
+          (id * AGENT_STRIDE_FLOATS + 10) * 4,
+          new Float32Array([val]),
+        );
+      }
+      this.packAgentOverrideAt(id);
+      if (id < minId) minId = id;
+      if (id > maxId) maxId = id;
+    }
+    if (maxId >= minId) this.uploadOverrideRange(minId, maxId);
+  }
+
+  public flipExactAgentBeliefs(ids: readonly number[]): void {
+    if (this.computeMode !== "exact") return;
+    const activeBuf = this.exactActiveAgentsBuf();
+    const sixFloats = new Float32Array(6);
+
+    for (const id of ids) {
+      if (id < 0 || id >= this.count) continue;
+      const off = id * AGENT_STRIDE_FLOATS;
+      for (let k = 0; k < 6; k++) {
+        const flipped = -(this.latestExactAgents[off + 4 + k] ?? 0);
+        this.latestExactAgents[off + 4 + k] = flipped;
+        sixFloats[k] = flipped;
+      }
+      this.device.queue.writeBuffer(activeBuf, (off + 4) * 4, sixFloats);
+      if (this.exactPinnedBeliefId === id) {
+        this.packAgentOverrideAt(id);
+        this.uploadOverrideRange(id, id);
+      }
+    }
+  }
+
+  public spawnExactAgents(specs: readonly Level1cSpawnAgentSpec[]): number[] {
+    if (this.disposed || this.deviceLost || this.computeMode !== "exact" || specs.length === 0) {
+      return [];
+    }
+    const prevN = this.count;
+    const available = Math.max(0, MAX_EXACT_AGENTS - prevN);
+    const toAdd = specs.slice(0, available);
+    if (toAdd.length === 0) return [];
+
+    const nextN = prevN + toAdd.length;
+    const prevFieldDim = this.exactFieldDim;
+    const expandedArena =
+      nextN <= 160 ? Math.max(this.geom.arenaRadius, recommendedArenaRadius(nextN, 0.145)) : 4.5;
+    const nextGeom = computeExactGpuGeometry(
+      nextN,
+      nextN <= 160 ? { ...this.params, arenaRadius: expandedArena } : undefined,
+    );
+    this.geom = nextGeom;
+    this.params = {
+      ...this.params,
+      nAgents: nextN,
+      arenaRadius: nextGeom.arenaRadius,
+      bodyRadius: nextGeom.bodyRadius,
+      senseRadius: nextGeom.senseRadius,
+      worldRadius: nextGeom.worldRadius,
+    };
+
+    const grewCapacity = nextN > this.exactCapacity;
+    if (grewCapacity) {
+      this.ensureExactCapacity(nextN);
+      this.exactParity = 0;
+      this.device.queue.writeBuffer(
+        this.agentsABuf,
+        0,
+        this.latestExactAgents,
+        0,
+        prevN * AGENT_STRIDE_FLOATS,
+      );
+      this.device.queue.writeBuffer(
+        this.exactOverridesBuf!,
+        0,
+        this.exactOverridesCpu,
+        0,
+        prevN * EXACT_OVERRIDE_FLOATS,
+      );
+      this.device.queue.writeBuffer(this.denseSelMaskBuf!, 0, this.exactSelMaskCpu, 0, prevN);
+      this.reinitExactEllFromCpu();
+    }
+
+    if (nextGeom.fieldDim !== prevFieldDim) {
+      const dstN = nextGeom.fieldDim;
+      const oldZx = this.exactFieldZx.slice(0, prevFieldDim * prevFieldDim);
+      const oldZy = this.exactFieldZy.slice(0, prevFieldDim * prevFieldDim);
+      const oldLam = this.exactFieldLam.slice(0, prevFieldDim * prevFieldDim);
+      const oldAlpha = this.exactFieldAlpha.slice(0, prevFieldDim * prevFieldDim);
+      const fieldUpload = new Float32Array(dstN * dstN * 4);
+      for (let gy = 0; gy < dstN; gy++) {
+        const sy = Math.min(prevFieldDim - 1, Math.floor(((gy + 0.5) / dstN) * prevFieldDim));
+        for (let gx = 0; gx < dstN; gx++) {
+          const sx = Math.min(prevFieldDim - 1, Math.floor(((gx + 0.5) / dstN) * prevFieldDim));
+          const si = sy * prevFieldDim + sx;
+          const di = gy * dstN + gx;
+          const zx = oldZx[si] ?? 0;
+          const zy = oldZy[si] ?? 0;
+          const lam = oldLam[si] ?? Math.max(0.05, this.params.lambdaBase);
+          const alpha = oldAlpha[si] ?? 0;
+          this.exactFieldZx[di] = zx;
+          this.exactFieldZy[di] = zy;
+          this.exactFieldLam[di] = lam;
+          this.exactFieldAlpha[di] = alpha;
+          fieldUpload[di * 4] = zx;
+          fieldUpload[di * 4 + 1] = zy;
+          fieldUpload[di * 4 + 2] = lam;
+          fieldUpload[di * 4 + 3] = alpha;
+        }
+      }
+      this.exactFieldDim = dstN;
+      this.device.queue.writeBuffer(this.fieldStateBuf, 0, fieldUpload);
+    }
+
+    const P = this.params;
+    const newAgentsBuf = new Float32Array(toAdd.length * AGENT_STRIDE_FLOATS);
+    const newTrailsBuf = new Float32Array(toAdd.length * EXACT_TRAIL_STRIDE_VEC2 * 2);
+    const addedIds: number[] = [];
+
+    for (let k = 0; k < toAdd.length; k++) {
+      const sp = toAdd[k]!;
+      const id = prevN + k;
+      addedIds.push(id);
+      const ov: Partial<Level1cAgentOverrides> = sp.overrides ? { ...sp.overrides } : {};
+      const g0i = clamp(ov.g0 ?? P.g0, 0.04, 0.96);
+      const gateLogit = clamp(sp.gateLogit ?? exactLogit(g0i), -4.5, 4.5);
+      const sig2 = clamp(sp.sigma2 ?? 0.22, 0.015, 0.9);
+      const bx = clamp(sp.bx, -1.15, 1.15);
+      const by = clamp(sp.by, -1.15, 1.15);
+      const sx = clamp(sp.sx ?? bx, -1.15, 1.15);
+      const sy = clamp(sp.sy ?? by, -1.15, 1.15);
+      const b0x = clamp(sp.b0x ?? bx, -1.15, 1.15);
+      const b0y = clamp(sp.b0y ?? by, -1.15, 1.15);
+      const groupTag = sp.groupTag ?? null;
+      const maskGap = clamp(0.5 * Math.hypot(sx - bx, sy - by), 0, 1);
+
+      const off = k * AGENT_STRIDE_FLOATS;
+      newAgentsBuf[off] = sp.x;
+      newAgentsBuf[off + 1] = sp.y;
+      newAgentsBuf[off + 2] = sp.vx ?? 0;
+      newAgentsBuf[off + 3] = sp.vy ?? 0;
+      newAgentsBuf[off + 4] = bx;
+      newAgentsBuf[off + 5] = by;
+      newAgentsBuf[off + 6] = sx;
+      newAgentsBuf[off + 7] = sy;
+      newAgentsBuf[off + 8] = b0x;
+      newAgentsBuf[off + 9] = b0y;
+      newAgentsBuf[off + 10] = sig2;
+      newAgentsBuf[off + 11] = gateLogit;
+      newAgentsBuf[off + 12] = 0.5;
+      newAgentsBuf[off + 13] = maskGap;
+      newAgentsBuf[off + 14] = 0.85;
+      newAgentsBuf[off + 15] = encodeGroupTag(groupTag);
+
+      this.exactOverridesList[id] = ov;
+      this.exactGroupTags[id] = groupTag;
+      this.exactPinnedSigma2[id] = null;
+      this.latestExactAgents.set(
+        newAgentsBuf.subarray(off, off + AGENT_STRIDE_FLOATS),
+        id * AGENT_STRIDE_FLOATS,
+      );
+      this.packAgentOverrideAt(id);
+
+      const tOff = k * EXACT_TRAIL_STRIDE_VEC2 * 2;
+      newTrailsBuf[tOff] = 1.0;
+      newTrailsBuf[tOff + 1] = 0.0;
+      newTrailsBuf[tOff + 2] = sp.x;
+      newTrailsBuf[tOff + 3] = sp.y;
+
+      if (nextN <= 160) {
+        while (this.exactCpuTrailX.length <= id) {
+          this.exactCpuTrailX.push([]);
+          this.exactCpuTrailY.push([]);
+        }
+        this.exactCpuTrailX[id] = [sp.x];
+        this.exactCpuTrailY[id] = [sp.y];
+      }
+    }
+
+    this.count = nextN;
+    this.exactSelMaskCpu.fill(0, prevN, nextN);
+
+    const activeAgents = this.exactActiveAgentsBuf();
+    const activeEll = this.exactActiveEllBuf();
+    this.device.queue.writeBuffer(activeAgents, prevN * AGENT_STRIDE_BYTES, newAgentsBuf);
+    this.uploadOverrideRange(prevN, nextN - 1);
+    this.device.queue.writeBuffer(
+      this.denseTrailsBuf!,
+      prevN * EXACT_TRAIL_STRIDE_VEC2 * 8,
+      newTrailsBuf,
+    );
+    this.device.queue.writeBuffer(
+      this.denseSelMaskBuf!,
+      prevN * 4,
+      this.exactSelMaskCpu,
+      prevN,
+      toAdd.length,
+    );
+
+    const stride = this.exactEllStride;
+    const defaultEll = P.commCut ? -12.0 : -0.15;
+    if (!grewCapacity) {
+      const colPatch = new Float32Array(toAdd.length).fill(defaultEll);
+      for (let i = 0; i < prevN; i++) {
+        this.device.queue.writeBuffer(activeEll, (i * stride + prevN) * 4, colPatch);
+      }
+      const rowsBuf = new Float32Array(toAdd.length * stride);
+      for (let k = 0; k < toAdd.length; k++) {
+        const id = prevN + k;
+        const rOff = k * stride;
+        for (let j = 0; j < nextN; j++) {
+          rowsBuf[rOff + j] = id === j ? 0.0 : defaultEll;
+        }
+      }
+      this.device.queue.writeBuffer(activeEll, prevN * stride * 4, rowsBuf, 0, toAdd.length * stride);
+    }
+
+    this.seedExactTelemFromCpu(null, stride);
+    this.refreshExactEdges();
+    return addedIds;
+  }
+
+  public getExactAgentOverrideRecord(id: number): {
+    readonly overrides: Partial<Level1cAgentOverrides>;
+    readonly groupTag: string | null;
+  } | null {
+    if (this.computeMode !== "exact" || id < 0 || id >= this.count) return null;
+    return {
+      overrides: this.exactOverridesList[id] ?? {},
+      groupTag: this.exactGroupTags[id] ?? null,
+    };
+  }
+
+  public getExactOverrideCountForKeys(keys: readonly (keyof Level1cAgentOverrides)[]): {
+    readonly customCount: number;
+    readonly totalCount: number;
+  } {
+    if (this.computeMode !== "exact") return { customCount: 0, totalCount: 0 };
+    let customCount = 0;
+    for (let i = 0; i < this.count; i++) {
+      const ov = this.exactOverridesList[i];
+      if (ov && keys.some((k) => ov[k] !== undefined)) {
+        customCount += 1;
+      }
+    }
+    return { customCount, totalCount: this.count };
+  }
+
+  public getExactApexInfo(): {
+    readonly id: number;
+    readonly x: number;
+    readonly y: number;
+    readonly bx: number;
+    readonly by: number;
+  } | null {
+    if (this.computeMode !== "exact" || this.count <= 0) return null;
+    const id = clamp(this.latestApexId, 0, this.count - 1);
+    const off = id * AGENT_STRIDE_FLOATS;
+    return {
+      id,
+      x: this.latestExactAgents[off] ?? 0,
+      y: this.latestExactAgents[off + 1] ?? 0,
+      bx: this.latestExactAgents[off + 4] ?? 0,
+      by: this.latestExactAgents[off + 5] ?? 0,
+    };
   }
 
   /**
@@ -1323,6 +2982,10 @@ export class WebGpuLevel1cEngine {
    */
   public step(dt: number): void {
     if (this.disposed || this.deviceLost) return;
+    if (this.computeMode === "exact") {
+      this.stepExact(dt);
+      return;
+    }
     const safeDt = clamp(dt, 0, 0.035);
     const hasAgentEvent = this.pendingWedge || this.pendingExpose || this.pendingClearGroups;
     const hasPendingAction = this.pendingPaint !== null || hasAgentEvent;
@@ -1459,6 +3122,218 @@ export class WebGpuLevel1cEngine {
     this.stepMsEma = this.stepMsEma * 0.9 + elapsedMs * 0.1;
   }
 
+  private stepExact(dt: number): void {
+    if (
+      !this.densePrepassBG ||
+      !this.denseSplatBG ||
+      !this.denseStepAgentsBG ||
+      !this.denseAdvanceFieldBG ||
+      !this.denseBuildEdgesBG
+    ) {
+      return;
+    }
+    const safeDt = clamp(dt, 0, 0.035);
+    const hasAgentEvent = this.pendingWedge || this.pendingExpose || this.pendingClearGroups;
+    const hasPendingAction = this.pendingPaint !== null || hasAgentEvent;
+    if (safeDt <= 0 && !hasPendingAction) return;
+
+    const t0 = performance.now();
+    this.simTime += safeDt;
+    this.stepIdx += 1;
+    this.frameCounter += 1;
+
+    let recordTrail = false;
+    if (safeDt > 0 && (this.simTime - this.lastExactTrailT >= 0.06 || this.lastExactTrailT < 0)) {
+      this.lastExactTrailT = this.simTime;
+      recordTrail = true;
+    }
+
+    packSimUniforms(this.simUniformF32, this.simUniformU32, {
+      params: this.params,
+      geom: this.geom,
+      count: this.count,
+      stepIdx: this.stepIdx,
+      dt: safeDt,
+      time: this.simTime,
+      loopEnabled: this.loopEnabled,
+      grainPhase1: this.grainPhase1,
+      grainPhase2: this.grainPhase2,
+      grainPhase3: this.grainPhase3,
+      paint: this.pendingPaint,
+      eventWedge: this.pendingWedge,
+      eventExpose: this.pendingExpose,
+      clearGroups: this.pendingClearGroups,
+      exactMode: true,
+      exactFieldDim: this.exactFieldDim,
+      exactEllStride: this.exactEllStride,
+      recordTrail,
+      errorsOn: this.exactErrorsOn,
+    });
+    this.pendingPaint = null;
+    this.pendingWedge = false;
+    this.pendingExpose = false;
+    this.pendingClearGroups = false;
+
+    this.device.queue.writeBuffer(this.simUniformBuf, 0, this.simUniformRaw);
+
+    const agentWgs = Math.max(1, Math.ceil(this.count / DENSE_WG_SIZE));
+    const fieldCells = this.exactFieldDim * this.exactFieldDim;
+    const fieldWgs = Math.max(1, Math.ceil(fieldCells / DENSE_WG_SIZE));
+    const p = this.exactParity;
+
+    const enc = this.device.createCommandEncoder({ label: "level1c_exact_step" });
+
+    {
+      const pass = enc.beginComputePass({ label: "dense_prepass" });
+      pass.setPipeline(this.densePrepassPipeline);
+      pass.setBindGroup(0, this.densePrepassBG[p]);
+      pass.dispatchWorkgroups(agentWgs);
+      pass.end();
+    }
+    {
+      const pass = enc.beginComputePass({ label: "dense_splat_field" });
+      pass.setPipeline(this.denseSplatFieldPipeline);
+      pass.setBindGroup(0, this.denseSplatBG[p]);
+      pass.dispatchWorkgroups(fieldWgs);
+      pass.end();
+    }
+    {
+      const pass = enc.beginComputePass({ label: "dense_step_agents" });
+      pass.setPipeline(this.denseStepAgentsPipeline);
+      pass.setBindGroup(0, this.denseStepAgentsBG[p]);
+      pass.dispatchWorkgroups(agentWgs);
+      pass.end();
+    }
+    {
+      const pass = enc.beginComputePass({ label: "dense_advance_field" });
+      pass.setPipeline(this.denseAdvanceFieldPipeline);
+      pass.setBindGroup(0, this.denseAdvanceFieldBG);
+      pass.dispatchWorkgroups(fieldWgs);
+      pass.end();
+    }
+
+    const nextParity: 0 | 1 = p === 0 ? 1 : 0;
+    this.exactParity = nextParity;
+
+    {
+      const pass = enc.beginComputePass({ label: "dense_build_edges" });
+      pass.setPipeline(this.denseBuildEdgesPipeline);
+      pass.setBindGroup(0, this.denseBuildEdgesBG[nextParity]);
+      pass.dispatchWorkgroups(agentWgs);
+      pass.end();
+    }
+
+    const readStride = this.count <= 160 ? 2 : 6;
+    const shouldRead =
+      !this.exactMapPending &&
+      (hasPendingAction || this.frameCounter % readStride === 0);
+    if (
+      shouldRead &&
+      this.exactReadAgentsBuf &&
+      this.exactReadTelemBuf &&
+      this.exactReadFieldBuf &&
+      this.denseTelemBuf
+    ) {
+      const activeAgents = nextParity === 0 ? this.agentsABuf : this.agentsBBuf;
+      enc.copyBufferToBuffer(
+        activeAgents,
+        0,
+        this.exactReadAgentsBuf,
+        0,
+        this.count * AGENT_STRIDE_BYTES,
+      );
+      enc.copyBufferToBuffer(
+        this.denseTelemBuf,
+        0,
+        this.exactReadTelemBuf,
+        0,
+        this.count * EXACT_TELEM_BYTES,
+      );
+      enc.copyBufferToBuffer(this.fieldStateBuf, 0, this.exactReadFieldBuf, 0, fieldCells * 16);
+    }
+
+    this.device.queue.submit([enc.finish()]);
+
+    if (shouldRead && this.exactReadAgentsBuf && this.exactReadTelemBuf && this.exactReadFieldBuf) {
+      const seq = this.exactReadSeq;
+      const snapCount = this.count;
+      const snapFieldCells = fieldCells;
+      const aRead = this.exactReadAgentsBuf;
+      const tRead = this.exactReadTelemBuf;
+      const fRead = this.exactReadFieldBuf;
+      this.exactMapPending = true;
+      void Promise.all([
+        aRead.mapAsync(GPU_MAP_MODE.READ, 0, snapCount * AGENT_STRIDE_BYTES),
+        tRead.mapAsync(GPU_MAP_MODE.READ, 0, snapCount * EXACT_TELEM_BYTES),
+        fRead.mapAsync(GPU_MAP_MODE.READ, 0, snapFieldCells * 16),
+      ])
+        .then(() => {
+          if (
+            this.disposed ||
+            this.deviceLost ||
+            this.exactReadSeq !== seq ||
+            this.computeMode !== "exact"
+          ) {
+            try {
+              aRead.unmap();
+            } catch {
+              // ignore
+            }
+            try {
+              tRead.unmap();
+            } catch {
+              // ignore
+            }
+            try {
+              fRead.unmap();
+            } catch {
+              // ignore
+            }
+            this.exactMapPending = false;
+            return;
+          }
+          const aView = new Float32Array(aRead.getMappedRange(0, snapCount * AGENT_STRIDE_BYTES));
+          const tView = new Float32Array(tRead.getMappedRange(0, snapCount * EXACT_TELEM_BYTES));
+          const fView = new Float32Array(fRead.getMappedRange(0, snapFieldCells * 16));
+          this.latestExactAgents.set(aView.subarray(0, snapCount * AGENT_STRIDE_FLOATS));
+          this.latestExactTelem.set(tView.subarray(0, snapCount * EXACT_TELEM_FLOATS));
+          for (let g = 0; g < snapFieldCells; g++) {
+            const gi = g * 4;
+            this.exactFieldZx[g] = fView[gi]!;
+            this.exactFieldZy[g] = fView[gi + 1]!;
+            this.exactFieldLam[g] = fView[gi + 2]!;
+            this.exactFieldAlpha[g] = fView[gi + 3]!;
+          }
+          aRead.unmap();
+          tRead.unmap();
+          fRead.unmap();
+          this.exactMapPending = false;
+          this.updateExactCpuTrails();
+        })
+        .catch(() => {
+          try {
+            aRead.unmap();
+          } catch {
+            // ignore
+          }
+          try {
+            tRead.unmap();
+          } catch {
+            // ignore
+          }
+          try {
+            fRead.unmap();
+          } catch {
+            // ignore
+          }
+          this.exactMapPending = false;
+        });
+    }
+
+    const elapsedMs = performance.now() - t0;
+    this.stepMsEma = this.stepMsEma * 0.9 + elapsedMs * 0.1;
+  }
+
   private acquireRenderView() {
     try {
       return this.ctx.getCurrentTexture().createView();
@@ -1494,12 +3369,21 @@ export class WebGpuLevel1cEngine {
     }
     this.lastFrameTs = now;
 
+    const isExact = this.computeMode === "exact";
     packRenderUniforms(
       this.renderUniformF32,
       camera,
       this.geom,
       this.params.terrainMode,
       this.simTime,
+      isExact
+        ? {
+            fieldDim: this.exactFieldDim,
+            exactMode: true,
+            apexId: this.latestApexId,
+            hierarchyAsym: this.latestHierarchyAsym,
+          }
+        : undefined,
     );
     this.device.queue.writeBuffer(this.renderUniformBuf, 0, this.renderUniformF32);
 
@@ -1523,9 +3407,17 @@ export class WebGpuLevel1cEngine {
     pass.setBindGroup(0, this.renderFieldBG);
     pass.draw(4, 1);
 
-    // Pass B: Single instanced draw(4, N) reading agentsA directly on GPU (zero CPU upload!)
+    // Pass A.5: Exact-dense edges & motion trails underneath minds
+    if (isExact && this.exactRenderEdgesBG && this.count > 0) {
+      pass.setPipeline(this.renderEdgesPipeline);
+      pass.setBindGroup(0, this.exactRenderEdgesBG);
+      pass.draw(this.count * EXACT_EDGE_SEGS_PER_AGENT * 2, 1);
+    }
+
+    // Pass B: Single instanced draw(4, N) reading active agents buffer directly on GPU
+    const agentsBG = isExact ? this.renderAgentsBGPair[this.exactParity] : this.renderAgentsBGPair[0];
     pass.setPipeline(this.renderAgentsPipeline);
-    pass.setBindGroup(0, this.renderAgentsBG);
+    pass.setBindGroup(0, agentsBG);
     pass.draw(4, this.count);
 
     pass.end();
@@ -1601,6 +3493,10 @@ export class WebGpuLevel1cEngine {
     u[13] = safeNum(cam.padTop, 96);
     u[14] = safeNum(cam.baseCx, 600);
     u[15] = safeNum(cam.baseCy, 380);
+    u[16] = FIELD_DIM;
+    u[17] = 0.0;
+    u[18] = -1.0;
+    u[19] = 0.0;
     this.device.queue.writeBuffer(this.renderUniformBuf, 0, u);
 
     const view = this.acquireRenderView();
@@ -1639,14 +3535,26 @@ export class WebGpuLevel1cEngine {
   }
 
   public getTelemetry(): GpuTelemetry {
+    const exactBytes =
+      this.computeMode === "exact"
+        ? this.exactCapacity * this.exactCapacity * 4 * 2 +
+          this.exactCapacity *
+            (EXACT_OVERRIDE_BYTES +
+              EXACT_PRE_BYTES +
+              EXACT_TELEM_BYTES +
+              EXACT_TRAIL_STRIDE_VEC2 * 8 +
+              4 +
+              EXACT_EDGE_SEGS_PER_AGENT * 2 * EDGE_VERT_FLOATS * 4)
+        : 0;
     const vramBytes =
-      this.count * AGENT_STRIDE_BYTES * 2 +
+      this.agentsABuf.size * 2 +
       HASH_CELLS * 4 * 4 +
       PREFIX_BLOCKS * 4 +
       FIELD_CELLS * (12 + 16 + 4) +
       SUBSAMPLE_COUNT * AGENT_STRIDE_BYTES * 2 +
       SIM_UNIFORM_BYTES +
-      RENDER_UNIFORM_BYTES;
+      RENDER_UNIFORM_BYTES +
+      exactBytes;
     return {
       count: this.count,
       fps: Math.round(this.fpsEma),
@@ -1654,6 +3562,699 @@ export class WebGpuLevel1cEngine {
       vramMb: Number((vramBytes / (1024 * 1024)).toFixed(1)),
       lost: this.deviceLost,
       arenaRadius: this.geom.arenaRadius,
+    };
+  }
+
+  public buildExactSnapshot(selectedFocalId: number | null, includeForces = true): RealmSnapshot {
+    const P = this.params;
+    const N = this.count;
+    const aBuf = this.latestExactAgents;
+    const tBuf = this.latestExactTelem;
+    const emptyTrail: readonly number[] = [];
+
+    const parentIds = new Int32Array(N).fill(-1);
+    const inTrustArr = new Float64Array(N);
+    const outTrustArr = new Float64Array(N);
+    const sig2Arr = new Float64Array(N);
+
+    for (let i = 0; i < N; i++) {
+      const aOff = i * AGENT_STRIDE_FLOATS;
+      const tOff = i * EXACT_TELEM_FLOATS;
+      sig2Arr[i] = clamp(aBuf[aOff + 10] ?? 0.25, 0.015, 0.9);
+      inTrustArr[i] = P.commCut ? 0 : Math.max(0, tBuf[tOff + 5] ?? 0);
+      outTrustArr[i] = P.commCut ? 0 : Math.max(0, tBuf[tOff + 6] ?? 0);
+      const rawP = Math.round(tBuf[tOff + 7] ?? -1);
+      parentIds[i] = !P.commCut && rawP >= 0 && rawP < N && rawP !== i ? rawP : -1;
+    }
+
+    const tierDepth = new Int32Array(N);
+    let maxTierDepth = 0;
+    for (let i = 0; i < N; i++) {
+      let cur = parentIds[i]!;
+      let depth = 0;
+      let steps = 0;
+      while (cur >= 0 && steps < N) {
+        depth += 1;
+        if (cur === i) {
+          depth = 0;
+          break;
+        }
+        cur = parentIds[cur]!;
+        steps += 1;
+      }
+      tierDepth[i] = depth;
+      if (depth > maxTierDepth) maxTierDepth = depth;
+    }
+
+    const authorityArr = new Float64Array(N);
+    let apexId = 0;
+    let bestAuth = -Infinity;
+    let minSig2 = Infinity;
+    for (let i = 0; i < N; i++) {
+      const s2 = sig2Arr[i]!;
+      if (s2 < minSig2) minSig2 = s2;
+      const cert = sigma2ToConfidence(s2);
+      const auth = clamp(0.45 * Math.min(1, inTrustArr[i]! * 1.45) + 0.55 * cert, 0, 1);
+      authorityArr[i] = auth;
+      if (auth > bestAuth) {
+        bestAuth = auth;
+        apexId = i;
+      }
+    }
+    const hierarchyAsymmetry = N > 0 ? clamp(1 - minSig2 * 1.4, 0, 1) : 0;
+    this.latestApexId = apexId;
+    this.latestHierarchyAsym = hierarchyAsymmetry;
+
+    const W = N <= 160 ? new Float64Array(N * N) : new Float64Array(0);
+    const edges: RealmEdge[] = [];
+    const effCutoff = N > 32 ? 0.12 : 0.08;
+    const inv2Rs2 = 0.5 / Math.max(1e-8, this.geom.senseRadius * this.geom.senseRadius);
+
+    if (!P.commCut) {
+      for (let i = 0; i < N; i++) {
+        const aOff = i * AGENT_STRIDE_FLOATS;
+        const tOff = i * EXACT_TELEM_FLOATS;
+        const ax = aBuf[aOff] ?? 0;
+        const ay = aBuf[aOff + 1] ?? 0;
+        const bx = aBuf[aOff + 4] ?? 0;
+        const by = aBuf[aOff + 5] ?? 0;
+
+        const pId = parentIds[i]!;
+        if (pId >= 0) {
+          const pOff = pId * AGENT_STRIDE_FLOATS;
+          const pW = clamp(tBuf[tOff + 10] ?? 0, 0, 1);
+          const pEffW = clamp(tBuf[tOff + 11] ?? 0, 0, 1);
+          const psx = aBuf[pOff + 6] ?? 0;
+          const psy = aBuf[pOff + 7] ?? 0;
+          const pMask = clamp(aBuf[pOff + 13] ?? 0, 0, 1);
+          if (W.length > 0) W[i * N + pId] = pW;
+          edges.push({
+            from: i,
+            to: pId,
+            weight: pW,
+            effWeight: pEffW,
+            isPrimaryBranch: true,
+            surprise: 0.5 * ((bx - psx) ** 2 + (by - psy) ** 2),
+            maskStrain: pMask,
+          });
+        }
+
+        for (let slot = 0; slot < 4; slot++) {
+          const peerIdF = tBuf[tOff + 16 + slot * 2] ?? -1;
+          const peerW = clamp(tBuf[tOff + 17 + slot * 2] ?? 0, 0, 1);
+          const j = Math.round(peerIdF);
+          if (peerIdF < -0.5 || j < 0 || j >= N || j === i) continue;
+          if (W.length > 0 && peerW > 0) {
+            W[i * N + j] = Math.max(W[i * N + j]!, peerW);
+          }
+          if (j === pId || peerW < 0.14) continue;
+          const bOff = j * AGENT_STRIDE_FLOATS;
+          const dx = ax - (aBuf[bOff] ?? 0);
+          const dy = ay - (aBuf[bOff + 1] ?? 0);
+          const K = Math.exp(-(dx * dx + dy * dy) * inv2Rs2);
+          const effWeight = peerW * K;
+          if (effWeight < effCutoff) continue;
+          const jsx = aBuf[bOff + 6] ?? 0;
+          const jsy = aBuf[bOff + 7] ?? 0;
+          const jMask = clamp(aBuf[bOff + 13] ?? 0, 0, 1);
+          edges.push({
+            from: i,
+            to: j,
+            weight: peerW,
+            effWeight,
+            isPrimaryBranch: false,
+            surprise: 0.5 * ((bx - jsx) ** 2 + (by - jsy) ** 2),
+            maskStrain: jMask,
+          });
+        }
+      }
+    }
+
+    // Connected components -> clusters & cult membrane enclosure depth (for N <= 160)
+    const clusterIdArr = new Int32Array(N).fill(-1);
+    const clusters: RealmCluster[] = [];
+    if (N <= 160 && N >= 2) {
+      const proxCut = Math.max(0.32, this.geom.senseRadius * 1.45);
+      let nextCid = 0;
+      for (let i = 0; i < N; i++) {
+        if (clusterIdArr[i]! >= 0) continue;
+        const queue = [i];
+        const members: number[] = [];
+        clusterIdArr[i] = nextCid;
+        while (queue.length > 0) {
+          const u = queue.shift()!;
+          members.push(u);
+          const uOff = u * AGENT_STRIDE_FLOATS;
+          const ux = aBuf[uOff] ?? 0;
+          const uy = aBuf[uOff + 1] ?? 0;
+          const ubx = aBuf[uOff + 4] ?? 0;
+          const uby = aBuf[uOff + 5] ?? 0;
+          for (let v = 0; v < N; v++) {
+            if (clusterIdArr[v]! >= 0) continue;
+            const vOff = v * AGENT_STRIDE_FLOATS;
+            const vx = aBuf[vOff] ?? 0;
+            const vy = aBuf[vOff + 1] ?? 0;
+            const vbx = aBuf[vOff + 4] ?? 0;
+            const vby = aBuf[vOff + 5] ?? 0;
+            const dist = Math.hypot(ux - vx, uy - vy);
+            const strongLink =
+              !P.commCut && ((W[u * N + v] ?? 0) >= 0.28 || (W[v * N + u] ?? 0) >= 0.28);
+            const closeBelief = Math.hypot(ubx - vbx, uby - vby) < 0.72;
+            if (dist <= proxCut && closeBelief && (strongLink || dist <= this.geom.bodyRadius * 2.1)) {
+              clusterIdArr[v] = nextCid;
+              queue.push(v);
+            }
+          }
+        }
+
+        const size = members.length;
+        if (size >= 2) {
+          const memberSet = new Set(members);
+          let mx = 0;
+          let my = 0;
+          let mbx = 0;
+          let mby = 0;
+          let meanGate = 0;
+          let meanGeom = 0;
+          let meanMask = 0;
+          let clMinSig2 = Infinity;
+          let meanSig2 = 0;
+          let maxClInTrust = 0;
+          let sumClInTrust = 0;
+          let inWSum = 0;
+          let inWCount = 0;
+          let outWSum = 0;
+          let outWCount = 0;
+
+          for (const m of members) {
+            const mOff = m * AGENT_STRIDE_FLOATS;
+            mx += aBuf[mOff] ?? 0;
+            my += aBuf[mOff + 1] ?? 0;
+            mbx += aBuf[mOff + 4] ?? 0;
+            mby += aBuf[mOff + 5] ?? 0;
+            meanGate += exactSigmoid(aBuf[mOff + 11] ?? 0);
+            meanGeom += clamp(aBuf[mOff + 14] ?? 0.75, 0, 1);
+            meanMask += clamp(aBuf[mOff + 13] ?? 0, 0, 1);
+            const ms2 = sig2Arr[m]!;
+            if (ms2 < clMinSig2) clMinSig2 = ms2;
+            meanSig2 += ms2;
+            const mIn = inTrustArr[m]!;
+            if (mIn > maxClInTrust) maxClInTrust = mIn;
+            sumClInTrust += mIn;
+            if (!P.commCut) {
+              for (let j = 0; j < N; j++) {
+                if (j === m) continue;
+                const w = W[m * N + j] ?? 0;
+                if (w <= 0) continue;
+                if (memberSet.has(j)) {
+                  inWSum += w;
+                  inWCount += 1;
+                } else {
+                  outWSum += w;
+                  outWCount += 1;
+                }
+              }
+            }
+          }
+          mx /= size;
+          my /= size;
+          mbx /= size;
+          mby /= size;
+          meanGate /= size;
+          meanGeom /= size;
+          meanMask /= size;
+          meanSig2 /= size;
+          const meanClInTrust = sumClInTrust / size;
+          const avgInW = inWCount > 0 ? inWSum / inWCount : 0;
+          const avgOutW = outWCount > 0 ? outWSum / outWCount : 0;
+
+          let maxR = this.geom.bodyRadius * 1.4;
+          for (const m of members) {
+            const mOff = m * AGENT_STRIDE_FLOATS;
+            maxR = Math.max(
+              maxR,
+              Math.hypot((aBuf[mOff] ?? 0) - mx, (aBuf[mOff + 1] ?? 0) - my) +
+                this.geom.bodyRadius * 0.75,
+            );
+          }
+
+          const coherence = clamp(Math.hypot(mbx, mby) / 0.78, 0, 1);
+          const gateShelter = clamp((0.64 - meanGate) / 0.44, 0, 1);
+          const geomShelter = clamp((0.54 - meanGeom) / 0.32, 0, 1);
+          const shelterFactor =
+            gateShelter > 0
+              ? clamp(Math.pow(gateShelter, 0.75) * (0.55 + 0.45 * geomShelter), 0, 1)
+              : 0;
+          const apexCert = clamp((sigma2ToConfidence(clMinSig2) - 0.55) / 0.4, 0, 1);
+          const meanCert = clamp((sigma2ToConfidence(meanSig2) - 0.4) / 0.48, 0, 1);
+          const trustFocus = clamp((maxClInTrust - meanClInTrust) * 2.5, 0, 1);
+          const coreFactor = clamp(0.45 * apexCert + 0.35 * meanCert + 0.2 * trustFocus, 0, 1);
+          const maskFactor = clamp(meanMask / 0.22, 0, 1);
+          const insularity =
+            outWCount > 0
+              ? clamp((avgInW - avgOutW) / 0.4, 0, 1)
+              : clamp((avgInW - 0.46) / 0.22, 0, 1);
+          const socialClosure = clamp(0.65 * insularity + 0.35 * maskFactor, 0, 1);
+          const rawEnc =
+            size >= 4
+              ? coherence * shelterFactor * (0.55 * coreFactor + 0.45 * socialClosure)
+              : 0;
+          const enclosure = rawEnc > 0.08 ? clamp(rawEnc * 1.25, 0, 1) : 0;
+
+          clusters.push({
+            id: nextCid,
+            x: mx,
+            y: my,
+            radius: maxR,
+            size,
+            meanBx: mbx,
+            meanBy: mby,
+            enclosure,
+          });
+        }
+        nextCid += 1;
+      }
+    }
+
+    const clusterEncById = new Float64Array(Math.max(1, clusters.length + 1));
+    for (const cl of clusters) {
+      if (cl.id >= 0 && cl.id < clusterEncById.length) {
+        clusterEncById[cl.id] = cl.enclosure;
+      }
+    }
+
+    const agents: RealmAgent[] = new Array(N);
+    let maskingCount = 0;
+    let isolatedCount = 0;
+    let sumEmp = 0;
+    let sumCoh = 0;
+    let covX = 0;
+    let covY = 0;
+    let sxx = 0;
+    let sxy = 0;
+    let syy = 0;
+
+    for (let i = 0; i < N; i++) {
+      const aOff = i * AGENT_STRIDE_FLOATS;
+      const tOff = i * EXACT_TELEM_FLOATS;
+      const x = aBuf[aOff] ?? 0;
+      const y = aBuf[aOff + 1] ?? 0;
+      const vx = aBuf[aOff + 2] ?? 0;
+      const vy = aBuf[aOff + 3] ?? 0;
+      const bx = aBuf[aOff + 4] ?? 0;
+      const by = aBuf[aOff + 5] ?? 0;
+      const sx = aBuf[aOff + 6] ?? 0;
+      const sy = aBuf[aOff + 7] ?? 0;
+      const sigma2 = sig2Arr[i]!;
+      const gate = exactSigmoid(aBuf[aOff + 11] ?? 0);
+      const empowerment = clamp(aBuf[aOff + 12] ?? 0, 0, 1);
+      const maskGap = clamp(aBuf[aOff + 13] ?? 0, 0, 1);
+      const geomExposure = clamp(aBuf[aOff + 14] ?? 0, 0, 1);
+      const effExposure = geomExposure * gate;
+      const actionAim = 1 / (1 + sigma2 / 0.3);
+
+      const ov = this.exactOverridesList[i] ?? {};
+      const ePrefI = ov.ePref ?? P.ePref;
+      const agencyDeficit = Math.max(0, ePrefI - empowerment);
+      const worldResp = tBuf[tOff] ?? 0;
+      const socialResp = tBuf[tOff + 1] ?? 0;
+      const freeEnergy = tBuf[tOff + 2] ?? 0;
+      const worldErr = tBuf[tOff + 4] ?? 0;
+      const inTrust = inTrustArr[i]!;
+      const outTrust = outTrustArr[i]!;
+      const localWorldBx = tBuf[tOff + 8] ?? bx;
+      const localWorldBy = tBuf[tOff + 9] ?? by;
+      const xiPeers = P.commCut ? 0 : clamp(tBuf[tOff + 14] ?? 0, 0, 1.5);
+      const xiWorld = clamp(Math.hypot(bx - localWorldBx, by - localWorldBy) * effExposure, 0, 1.5);
+      const xiMask = clamp(maskGap, 0, 1.5);
+      const realityStrain = clamp(worldErr * 0.65 + xiMask * 0.45, 0, 1);
+
+      const cid = clusterIdArr[i]!;
+      const clEnc = cid >= 0 && cid < clusterEncById.length ? clusterEncById[cid]! : 0;
+      const speed = Math.hypot(vx, vy);
+      const wingMorph =
+        N <= 160
+          ? clamp((speed / 0.32) * (1 - 0.65 * clEnc), 0, 1)
+          : clamp(speed / (0.32 * this.geom.velScale), 0, 1);
+
+      if (maskGap > 0.16) maskingCount += 1;
+      if (inTrust < 0.08 && outTrust < 0.08) isolatedCount += 1;
+      sumEmp += empowerment;
+      sumCoh += Math.hypot(bx, by);
+      covX += bx;
+      covY += by;
+      sxx += bx * bx;
+      sxy += bx * by;
+      syy += by * by;
+
+      const pinnedSig = this.exactDraggedIds?.has(i)
+        ? this.exactDraggedSigma2
+        : (this.exactPinnedSigma2[i] ?? null);
+
+      agents[i] = {
+        id: i,
+        alive: true,
+        x,
+        y,
+        vx,
+        vy,
+        bx,
+        by,
+        sx,
+        sy,
+        sigma2,
+        pinnedSigma2: pinnedSig,
+        isBeliefPinned: this.exactPinnedBeliefId === i,
+        gate,
+        geomExposure,
+        effExposure,
+        actionAim,
+        empowerment,
+        worldResp,
+        socialResp,
+        agencyDeficit,
+        freeEnergy,
+        maskGap,
+        inTrust,
+        outTrust,
+        authority: authorityArr[i]!,
+        parentId: parentIds[i]!,
+        tierDepth: tierDepth[i]!,
+        clusterId: cid,
+        wingMorph,
+        localWorldBx,
+        localWorldBy,
+        realityStrain,
+        xiWorld,
+        xiPeers,
+        xiMask,
+        groupTag: this.exactGroupTags[i] ?? decodeGroupTag(aBuf[aOff + 15] ?? 0),
+        hasCustomOverrides: hasCustomLevel1cOverrides({ overrides: ov }),
+        trailX: N <= 160 ? (this.exactCpuTrailX[i] ?? emptyTrail) : emptyTrail,
+        trailY: N <= 160 ? (this.exactCpuTrailY[i] ?? emptyTrail) : emptyTrail,
+      };
+    }
+
+    let dimensionality = 1.0;
+    if (N >= 2) {
+      const mx = covX / N;
+      const my = covY / N;
+      const cxx = Math.max(0, sxx / N - mx * mx);
+      const cyy = Math.max(0, syy / N - my * my);
+      const cxy = sxy / N - mx * my;
+      const tr = cxx + cyy;
+      const det = Math.max(0, cxx * cyy - cxy * cxy);
+      const disc = Math.sqrt(Math.max(0, tr * tr - 4 * det));
+      const l1 = 0.5 * (tr + disc);
+      const l2 = 0.5 * (tr - disc);
+      dimensionality = l1 > 1e-5 ? clamp(1 + l2 / l1, 1, 2) : 1.0;
+    }
+
+    const fieldCells = this.exactFieldDim * this.exactFieldDim;
+    const zx = this.exactFieldZx.slice(0, fieldCells);
+    const zy = this.exactFieldZy.slice(0, fieldCells);
+    const lambda = this.exactFieldLam.slice(0, fieldCells);
+    const alpha = this.exactFieldAlpha.slice(0, fieldCells);
+    let alphaSum = 0;
+    for (let g = 0; g < fieldCells; g++) alphaSum += alpha[g]!;
+    const worldCoverage = fieldCells > 0 ? clamp((alphaSum / fieldCells) * 2.8, 0, 1) : 0;
+
+    const focalId =
+      selectedFocalId !== null && selectedFocalId >= 0 && selectedFocalId < N
+        ? selectedFocalId
+        : apexId;
+    const focalAgent = agents[focalId];
+
+    const focalForces: RealmForceItem[] = [];
+    if (includeForces && focalAgent) {
+      const fOff = focalId * AGENT_STRIDE_FLOATS;
+      const ftOff = focalId * EXACT_TELEM_FLOATS;
+      const ovF = this.exactOverridesList[focalId] ?? {};
+      const piBmsF = ovF.piBms ?? P.piBms;
+      const c0F = ovF.c0 ?? P.c0;
+      const eOutF = ovF.eOut ?? P.eOut;
+      const piConfF = ovF.piConformity ?? P.piConformity;
+      const piSelfF = ovF.piSelf ?? P.piSelf;
+      const igWF = ovF.igWeight ?? P.igWeight;
+      const sigSoc2F = Math.max(1e-4, ovF.sigmaSoc2 ?? P.sigmaSoc2);
+      const senseR = Math.max(1e-4, this.geom.senseRadius);
+      const invRs2 = 1 / (senseR * senseR);
+      const inv2Rs2 = 0.5 * invRs2;
+      const spaceR = this.geom.spaceRadius;
+      const bodyR = this.geom.bodyRadius;
+      const repScale = (0.27 / Math.max(spaceR, 1e-4)) * (0.36 / senseR);
+      const effSpaceK = 16.0 * repScale;
+      const effBodyK = 56.0 * repScale;
+
+      let fSocX = 0;
+      let fSocY = 0;
+      let fSpaceX = 0;
+      let fSpaceY = 0;
+      let fAgencyX = 0;
+      let fAgencyY = 0;
+      let nearPeers = 0;
+
+      for (let j = 0; j < N; j++) {
+        if (j === focalId) continue;
+        const b = agents[j]!;
+        const dx = focalAgent.x - b.x;
+        const dy = focalAgent.y - b.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < spaceR * spaceR) {
+          const d = Math.sqrt(d2);
+          if (d > 1e-8) {
+            const fs = (effSpaceK * (spaceR - d)) / d;
+            fSpaceX += fs * dx;
+            fSpaceY += fs * dy;
+            if (d < bodyR) {
+              const fb = (effBodyK * (bodyR - d)) / d;
+              fSpaceX += fb * dx;
+              fSpaceY += fb * dy;
+            }
+          }
+        }
+        if (!P.commCut) {
+          const K = Math.exp(-clamp(d2 * inv2Rs2, 0, 30));
+          if (K > 0.005) nearPeers += 1;
+          const dbx = focalAgent.bx - b.sx;
+          const dby = focalAgent.by - b.sy;
+          const dvx = (focalAgent.vx - b.vx) / this.geom.velScale;
+          const dvy = (focalAgent.vy - b.vy) / this.geom.velScale;
+          const errB = 0.5 * piBmsF * (dbx * dbx + dby * dby);
+          const errV = 0.5 * P.velAlign * (dvx * dvx + dvy * dvy);
+          const eIn = errB + errV - c0F;
+          const psi = 1 - Math.exp(-clamp(errB, 0, 20));
+          let w = W.length > 0 ? (W[focalId * N + j] ?? 0) : 0;
+          if (w <= 0) {
+            const igIJ = exactBayesianInfoGain2D(focalAgent.sigma2, b.sigma2, sigSoc2F);
+            const igJI = exactBayesianInfoGain2D(b.sigma2, focalAgent.sigma2, sigSoc2F);
+            const ellPrior = clamp(-0.15 + igWF * (igIJ - igJI), -5.5, 5.5);
+            w = exactSigmoid(ellPrior + K * (c0F - errB));
+          }
+          const pairE = w * eIn + (1 - w) * eOutF * psi;
+          const dsx = focalAgent.sx - b.sx;
+          const dsy = focalAgent.sy - b.sy;
+          const errS = 0.5 * piConfF * (dsx * dsx + dsy * dsy);
+          const coeff = (K * invRs2 * (pairE + w * errS)) / 6.0;
+          fSocX += coeff * dx;
+          fSocY += coeff * dy;
+        }
+      }
+      if (N > 150 && nearPeers > 0) {
+        const sNorm = Math.min(1, 14 / nearPeers);
+        fSocX *= sNorm;
+        fSocY *= sNorm;
+      }
+
+      const rAr = Math.hypot(focalAgent.x, focalAgent.y);
+      if (rAr > this.geom.arenaRadius && rAr > 1e-8) {
+        const fa = (9.0 * (rAr - this.geom.arenaRadius)) / rAr;
+        fSpaceX -= fa * focalAgent.x;
+        fSpaceY -= fa * focalAgent.y;
+      }
+
+      const mob = P.mobilityX;
+      fSocX *= mob;
+      fSocY *= mob;
+      fSpaceX *= mob;
+      fSpaceY *= mob;
+
+      const netFx = tBuf[ftOff + 12] ?? 0;
+      const netFy = tBuf[ftOff + 13] ?? 0;
+
+      // World evidence + occlusion residual (with direct-contact patch pull)
+      let fWorldX = netFx - fSocX - fSpaceX;
+      let fWorldY = netFy - fSocY - fSpaceY;
+      if (P.patchActive) {
+        const dxP = focalAgent.x - P.patchX;
+        const dyP = focalAgent.y - P.patchY;
+        const pRad = Math.max(0.05, P.patchRadius);
+        const invRp2 = 1 / (pRad * pRad);
+        const piP = P.patchStrength * Math.exp(-clamp(0.5 * (dxP * dxP + dyP * dyP) * invRp2, 0, 30));
+        const errP = 0.5 * ((focalAgent.bx - P.patchBx) ** 2 + (focalAgent.by - P.patchBy) ** 2);
+        const pwX = mob * piP * errP * dxP * invRp2;
+        const pwY = mob * piP * errP * dyP * invRp2;
+        if (Math.hypot(fWorldX, fWorldY) < 1e-4) {
+          fWorldX += pwX;
+          fWorldY += pwY;
+        }
+      }
+
+      if (P.kappaE > 0 && focalAgent.agencyDeficit > 0) {
+        const resp = Math.tanh(focalAgent.worldResp + P.wSoc * focalAgent.socialResp);
+        const scale = mob * P.kappaE * focalAgent.agencyDeficit * focalAgent.actionAim * (1 - resp * resp);
+        if (Math.hypot(fWorldX, fWorldY) > 1e-5) {
+          const share = clamp(scale * 0.25, 0, 0.45);
+          fAgencyX = fWorldX * share;
+          fAgencyY = fWorldY * share;
+          fWorldX *= 1 - share;
+          fWorldY *= 1 - share;
+        }
+      }
+
+      const b0x = aBuf[fOff + 8] ?? focalAgent.bx;
+      const b0y = aBuf[fOff + 9] ?? focalAgent.by;
+      const idMag =
+        piSelfF * Math.hypot(focalAgent.bx - b0x, focalAgent.by - b0y) +
+        P.kRing *
+          Math.abs(focalAgent.bx * focalAgent.bx + focalAgent.by * focalAgent.by - 0.78 * 0.78) *
+          Math.hypot(focalAgent.bx, focalAgent.by);
+
+      const candidates: RealmForceItem[] = [
+        {
+          id: "social_belief_bms",
+          label: "Social BMS + Curiosity",
+          color: "#38bdf8",
+          x: fSocX,
+          y: fSocY,
+          mag: Math.hypot(fSocX, fSocY),
+        },
+        {
+          id: "world_likelihood",
+          label: "World Evidence + Occlusion",
+          color: "#34d399",
+          x: fWorldX,
+          y: fWorldY,
+          mag: Math.hypot(fWorldX, fWorldY),
+        },
+        {
+          id: "agency_empowerment",
+          label: "Agency + Empowerment",
+          color: "#f472b6",
+          x: fAgencyX,
+          y: fAgencyY,
+          mag: Math.hypot(fAgencyX, fAgencyY),
+        },
+        {
+          id: "identity_anchor",
+          label: "Personal Identity + Convictions",
+          color: "#fbbf24",
+          x: 0,
+          y: 0,
+          mag: idMag,
+        },
+        {
+          id: "body_space_arena",
+          label: "Space + Boundaries",
+          color: "#fb923c",
+          x: fSpaceX,
+          y: fSpaceY,
+          mag: Math.hypot(fSpaceX, fSpaceY),
+        },
+      ];
+      for (const item of candidates) {
+        if (Number.isFinite(item.mag) && item.mag > 1e-6) {
+          focalForces.push(item);
+        }
+      }
+      focalForces.sort((a, b) => b.mag - a.mag);
+    }
+
+    const focalErrors: RealmErrorItem[] = focalAgent
+      ? [
+          { label: "Outside world", color: "#34d399", val: focalAgent.xiWorld },
+          { label: "Trusted peers", color: "#38bdf8", val: focalAgent.xiPeers },
+          { label: "Mask split", color: "#fbbf24", val: focalAgent.xiMask },
+          { label: "Agency deficit", color: "#f472b6", val: focalAgent.agencyDeficit },
+        ]
+      : [];
+
+    const enclosedClusters = clusters.filter((c) => c.enclosure >= 0.18).length;
+    const openClusters = clusters.filter((c) => c.enclosure < 0.08).length;
+    const maxEnclosure = clusters.reduce((m, c) => Math.max(m, c.enclosure), 0);
+    const localCoherence = N > 0 ? clamp(sumCoh / N, 0, 1) : 0;
+    const meanEmpowerment = N > 0 ? clamp(sumEmp / N, 0, 1) : 0;
+
+    const regimeLabel = !this.loopEnabled
+      ? "Free drift"
+      : P.commCut
+        ? "Isolated minds"
+        : N > 160
+          ? dimensionality < 1.18
+            ? "Polarized crowd"
+            : hierarchyAsymmetry > 0.35
+              ? "Epistemic pyramid"
+              : `Exact WebGPU (${N})`
+          : enclosedClusters >= 1 && openClusters >= 1
+            ? "Cult vs. Mainstream"
+            : maxEnclosure >= 0.22
+              ? "Enclosed cult"
+              : meanEmpowerment > 0.55 && localCoherence > 0.48
+                ? "Evang. outreach"
+                : dimensionality < 1.18 && clusters.length >= 2
+                  ? "Polarized tribes"
+                  : hierarchyAsymmetry > 0.35
+                    ? "Epistemic pyramid"
+                    : "Open flock";
+
+    return {
+      t: this.simTime,
+      arenaRadius: this.geom.arenaRadius,
+      terrainMode: P.terrainMode,
+      loopEnabled: this.loopEnabled,
+      commCut: P.commCut,
+      binaryActive: P.gBinary > 0.35,
+      agents,
+      clusters,
+      edges,
+      W,
+      grid: {
+        gridN: this.exactFieldDim,
+        halfExtent: this.geom.gridHalfExtent,
+        zx,
+        zy,
+        lambda,
+        alpha,
+      },
+      patch: {
+        active: P.patchActive,
+        x: P.patchX,
+        y: P.patchY,
+        radius:
+          P.patchRadius < this.geom.arenaRadius * 0.05
+            ? P.patchRadius * Math.max(1.0, this.geom.arenaRadius)
+            : P.patchRadius,
+        strength: P.patchStrength,
+        bx: P.patchBx,
+        by: P.patchBy,
+      },
+      metrics: {
+        aliveCount: N,
+        apexId,
+        hierarchyAsymmetry,
+        maxTierDepth,
+        maskingCount,
+        isolatedCount,
+        clusterCount: clusters.length,
+        dimensionality,
+        localCoherence,
+        meanEmpowerment,
+        worldCoverage,
+        regimeLabel,
+      },
+      focalId,
+      focalForces,
+      focalErrors,
     };
   }
 
@@ -1872,6 +4473,18 @@ export class WebGpuLevel1cEngine {
     this.extAgentsBuf.destroy();
     this.extFieldBuf.destroy();
     this.extEdgesBuf.destroy();
+    this.ellABuf?.destroy();
+    this.ellBBuf?.destroy();
+    this.exactOverridesBuf?.destroy();
+    this.densePreBuf?.destroy();
+    this.denseTelemBuf?.destroy();
+    this.denseTrailsBuf?.destroy();
+    this.denseFieldWorkBuf?.destroy();
+    this.denseSelMaskBuf?.destroy();
+    this.denseEdgesBuf?.destroy();
+    this.exactReadAgentsBuf?.destroy();
+    this.exactReadTelemBuf?.destroy();
+    this.exactReadFieldBuf?.destroy();
     try {
       this.ctx.unconfigure();
     } catch {

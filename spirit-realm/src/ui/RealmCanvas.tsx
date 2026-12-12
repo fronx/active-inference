@@ -31,6 +31,7 @@ interface Props {
   paintBx?: number;
   paintBy?: number;
   gpuMode?: boolean;
+  exactGpuMode?: boolean;
   webGpuReady?: boolean;
   onGpuCanvasMount?: (canvas: HTMLCanvasElement | null) => void;
   onRenderGpu?: (camera: GpuCameraParams) => void;
@@ -372,6 +373,7 @@ export function RealmCanvas({
   paintBx = 0.75,
   paintBy = 0.0,
   gpuMode = false,
+  exactGpuMode = false,
   webGpuReady = false,
   onGpuCanvasMount,
   onRenderGpu,
@@ -455,6 +457,7 @@ export function RealmCanvas({
     paintBx,
     paintBy,
     gpuMode,
+    exactGpuMode,
     webGpuReady,
   });
   const bgCacheRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
@@ -503,6 +506,7 @@ export function RealmCanvas({
     paintBx,
     paintBy,
     gpuMode,
+    exactGpuMode,
     webGpuReady,
   };
 
@@ -554,6 +558,7 @@ export function RealmCanvas({
       paintBx: pBx,
       paintBy: pBy,
       gpuMode: isGpuMode,
+      exactGpuMode: isExactGpuMode,
       webGpuReady: isWebGpuReady,
     } = uiRef.current;
 
@@ -573,9 +578,9 @@ export function RealmCanvas({
     const vp = getViewport(cw, ch, leftInset, snap.arenaRadius, camRef.current);
     vpRef.current = vp;
 
-    // Fast WebGPU Compute + Instanced Render path (1k / 10k / 100k / 1M agents in space projection)
+    // Fast WebGPU Compute + Instanced Render path (10k / 100k / 1M swarm agents in space projection)
     const gpuCanvas = gpuCanvasRef.current;
-    if (isGpuMode && curProj === "space" && gpuCanvas) {
+    if (isGpuMode && !isExactGpuMode && curProj === "space" && gpuCanvas) {
       if (gpuCanvas.width !== targetW || gpuCanvas.height !== targetH) {
         gpuCanvas.width = targetW;
         gpuCanvas.height = targetH;
@@ -640,14 +645,37 @@ export function RealmCanvas({
       return;
     }
 
+    const useDirectExactGpu =
+      isExactGpuMode && isWebGpuReady && curProj === "space" && Boolean(gpuCanvas);
     const useExternalGpu =
+      !useDirectExactGpu &&
       !isGpuMode &&
       isWebGpuReady &&
       Boolean(gpuCanvas) &&
       onRenderExternalGpuRef.current !== undefined &&
       snap.agents.length <= MAX_EXTERNAL_GPU_AGENTS;
 
-    if (!useExternalGpu) {
+    if (useDirectExactGpu && gpuCanvas) {
+      if (gpuCanvas.width !== targetW || gpuCanvas.height !== targetH) {
+        gpuCanvas.width = targetW;
+        gpuCanvas.height = targetH;
+      }
+      onRenderGpuRef.current?.({
+        viewportW: cw,
+        viewportH: ch,
+        vpCx: vp.cx,
+        vpCy: vp.cy,
+        worldScale: vp.scale,
+        dpr,
+        padLeft: vp.padLeft,
+        padTop: vp.padTop,
+        baseCx: vp.baseCx,
+        baseCy: vp.baseCy,
+      });
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } else if (!useExternalGpu) {
       // 1. Canvas 2D Fallback Backdrop + 44px Micro-Dot Grid (when WebGPU unavailable)
       const bgKey = `${cw}x${ch}@${dpr}:${leftInset}:soup1`;
       if (!bgCacheRef.current || bgCacheRef.current.key !== bgKey) {
@@ -814,8 +842,8 @@ export function RealmCanvas({
     }
     ctx.restore();
 
-    // Arena ring (rendered in WebGPU when useExternalGpu is true)
-    if (!useExternalGpu && curProj === "space") {
+    // Arena ring (rendered in WebGPU when useDirectExactGpu or useExternalGpu is true)
+    if (!useDirectExactGpu && !useExternalGpu && curProj === "space") {
       const [ax0, ay0] = toScreen(0, 0, vp);
       ctx.save();
       ctx.strokeStyle = "rgba(148, 163, 184, 0.10)";
@@ -1106,8 +1134,9 @@ export function RealmCanvas({
     const pulse = 0.5 + 0.5 * Math.sin(nowSec * 5.2);
     const zoomScaleR = clamp(Math.sqrt(vp.scale / 360), 0.72, 1.35);
 
-    if (useExternalGpu) {
-      const edgeVerts = extEdgesScratchRef.current;
+    if (useDirectExactGpu || useExternalGpu) {
+      if (useExternalGpu) {
+        const edgeVerts = extEdgesScratchRef.current;
       let evVerts = 0;
       const pushSeg = (
         x1: number,
@@ -1287,6 +1316,7 @@ export function RealmCanvas({
         grid: snap.grid,
         time: snap.t,
       });
+      }
 
       // Overlay crisp 2D interactive rings (selected, apex, pinned, realityStrain, custom) + #id labels
       for (let i = 0; i < N; i++) {
@@ -1608,6 +1638,7 @@ export function RealmCanvas({
     paintBx,
     paintBy,
     gpuMode,
+    exactGpuMode,
     webGpuReady,
   ]);
 
@@ -1621,7 +1652,11 @@ export function RealmCanvas({
       if (Math.hypot(sx - px, sy - py) <= 16) return { kind: "reality" };
     }
 
-    if (uiRef.current.gpuMode && uiRef.current.projection === "space") {
+    if (
+      uiRef.current.gpuMode &&
+      !uiRef.current.exactGpuMode &&
+      uiRef.current.projection === "space"
+    ) {
       return null;
     }
 
@@ -1694,7 +1729,13 @@ export function RealmCanvas({
     }
 
     let hitAgentId: number | null = null;
-    if (!(uiRef.current.gpuMode && uiRef.current.projection === "space")) {
+    if (
+      !(
+        uiRef.current.gpuMode &&
+        !uiRef.current.exactGpuMode &&
+        uiRef.current.projection === "space"
+      )
+    ) {
       let bestD = 18;
       for (let i = 0; i < snap.agents.length; i++) {
         if (!snap.agents[i]?.alive) continue;
@@ -1913,8 +1954,11 @@ export function RealmCanvas({
     hover && describeHover ? describeHover(hover.t, snapshot, showErrors) : null;
 
   const showGpuCanvas = Boolean(
-    (gpuMode && projection === "space") ||
-      (!gpuMode && webGpuReady && snapshot.agents.length <= MAX_EXTERNAL_GPU_AGENTS),
+    webGpuReady &&
+      ((gpuMode && projection === "space") ||
+        (exactGpuMode &&
+          (projection === "space" || snapshot.agents.length <= MAX_EXTERNAL_GPU_AGENTS)) ||
+        (!gpuMode && !exactGpuMode && snapshot.agents.length <= MAX_EXTERNAL_GPU_AGENTS)),
   );
 
   return (

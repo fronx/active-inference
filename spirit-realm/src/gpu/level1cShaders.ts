@@ -35,9 +35,9 @@ export const AGENT_STRIDE_FLOATS = 16;
 export const SIM_UNIFORM_BYTES = 240;
 export const SIM_UNIFORM_FLOATS = 60;
 
-/** Bytes in `RenderUniforms` (`4 x vec4` = 64 bytes, 16-byte aligned). */
-export const RENDER_UNIFORM_BYTES = 64;
-export const RENDER_UNIFORM_FLOATS = 16;
+/** Bytes in `RenderUniforms` (`5 x vec4` = 80 bytes, 16-byte aligned). */
+export const RENDER_UNIFORM_BYTES = 80;
+export const RENDER_UNIFORM_FLOATS = 20;
 
 /** Bitflags packed into `SimUniforms.u0.z`. */
 export const SIM_FLAG_LOOP_ENABLED = 1 << 0;
@@ -48,8 +48,10 @@ export const SIM_FLAG_PAINT_ACTIVE = 1 << 4;
 export const SIM_FLAG_EVENT_WEDGE = 1 << 5;
 export const SIM_FLAG_EVENT_EXPOSE = 1 << 6;
 export const SIM_FLAG_CLEAR_GROUPS = 1 << 7;
+export const SIM_FLAG_RECORD_TRAIL = 1 << 8;
+export const SIM_FLAG_ERRORS_ON = 1 << 9;
 
-const WGSL_COMMON_STRUCTS = /* wgsl */ `
+export const WGSL_COMMON_STRUCTS = /* wgsl */ `
 const HASH_DIM: u32 = ${HASH_DIM}u;
 const HASH_CELLS: u32 = ${HASH_CELLS}u;
 const FIELD_DIM: u32 = ${FIELD_DIM}u;
@@ -1183,7 +1185,7 @@ fn extract_subsample(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ---------------------------------------------------------------------------
 // 8. Shared WGSL Perceptual Belief-Hue Color Palette (Exact Spirit Realm Match)
 // ---------------------------------------------------------------------------
-const WGSL_COLOR_HELPERS = /* wgsl */ `
+export const WGSL_COLOR_HELPERS = /* wgsl */ `
 fn hsl2rgb(hIn: f32, s: f32, l: f32) -> vec3<f32> {
   let hue = hIn - 360.0 * floor(hIn / 360.0);
   let c = (1.0 - abs(2.0 * l - 1.0)) * s;
@@ -1224,6 +1226,7 @@ struct RenderUniforms {
   r1: vec4<f32>, // worldScale (CSS px/world), dpr, arenaRadius, gridHalfExtent
   r2: vec4<f32>, // baseRadiusPx, agentCountF, terrainModeF, time
   r3: vec4<f32>, // padLeft, padTop, baseCx, baseCy (CSS px)
+  r4: vec4<f32>, // fieldDimF, exactModeF, apexIdF, hierarchyAsymF
 };
 `;
 
@@ -1255,17 +1258,17 @@ fn vs_field(@builtin(vertex_index) vid: u32) -> VsOut {
   return vOut;
 }
 
-fn sampleFieldRender(uv: vec2<f32>) -> vec4<f32> {
-  let pos = uv * f32(FIELD_DIM) - 0.5;
+fn sampleFieldRender(uv: vec2<f32>, fDim: u32) -> vec4<f32> {
+  let pos = uv * f32(fDim) - 0.5;
   let f = fract(pos);
-  let x0 = u32(clamp(floor(pos.x), 0.0, f32(FIELD_DIM - 1u)));
-  let y0 = u32(clamp(floor(pos.y), 0.0, f32(FIELD_DIM - 1u)));
-  let x1 = min(x0 + 1u, FIELD_DIM - 1u);
-  let y1 = min(y0 + 1u, FIELD_DIM - 1u);
-  let c00 = fieldState[y0 * FIELD_DIM + x0];
-  let c10 = fieldState[y0 * FIELD_DIM + x1];
-  let c01 = fieldState[y1 * FIELD_DIM + x0];
-  let c11 = fieldState[y1 * FIELD_DIM + x1];
+  let x0 = u32(clamp(floor(pos.x), 0.0, f32(fDim - 1u)));
+  let y0 = u32(clamp(floor(pos.y), 0.0, f32(fDim - 1u)));
+  let x1 = min(x0 + 1u, fDim - 1u);
+  let y1 = min(y0 + 1u, fDim - 1u);
+  let c00 = fieldState[y0 * fDim + x0];
+  let c10 = fieldState[y0 * fDim + x1];
+  let c01 = fieldState[y1 * fDim + x0];
+  let c11 = fieldState[y1 * fDim + x1];
   return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
@@ -1308,7 +1311,8 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let halfExt = ren.r1.w;
     let uv = (vec2<f32>(wx, wy) + vec2<f32>(halfExt)) / max(2.0 * halfExt, 1e-4);
     if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
-      let cell = sampleFieldRender(uv);
+      let fDim = u32(select(f32(FIELD_DIM), clamp(round(ren.r4.x), 8.0, f32(FIELD_DIM)), ren.r4.x > 0.5));
+      let cell = sampleFieldRender(uv, fDim);
       let z = cell.xy;
       let lam = cell.z;
       let alpha = clamp(cell.w, 0.0, 1.0);
@@ -1466,6 +1470,12 @@ fn vs_agents(
     } else {
       wingMorph = clamp(rem, 0.0, 1.0);
       corePx = baseR;
+    }
+  } else if (ren.r4.y > 0.5) {
+    if (ren.r4.w > 0.19 && i32(iid) == i32(round(ren.r4.z))) {
+      corePx = baseR * (12.5 / 9.4);
+    } else {
+      corePx = baseR * (0.94 + 0.16 * emp);
     }
   }
 

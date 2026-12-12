@@ -81,7 +81,7 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(FIELD_CELLS).toBe(4_096);
     expect(PREFIX_BLOCKS).toBe(HASH_CELLS / WG_SIZE);
     expect(FIELD_ATOMIC_SCALE).toBe(1024);
-    expect(MAX_NEIGHBORS).toBe(28);
+    expect(MAX_NEIGHBORS).toBe(36);
     expect(SUBSAMPLE_COUNT).toBe(128);
 
     // Every required compute & render entry point exists
@@ -179,7 +179,7 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
         SIM_FLAG_PAINT_ACTIVE,
     );
     expect(u32[3]! & 0xffff).toBe(1); // pockets_and_basins
-    expect(u32[3]! >>> 16).toBe(128); // activeHashDim for 100k
+    expect(u32[3]! >>> 16).toBe(96); // activeHashDim for 100k
 
     // Exact float offsets & zero NaNs
     for (let i = 4; i < SIM_UNIFORM_FLOATS; i++) {
@@ -261,7 +261,8 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
 
     for (const n of tiers) {
       const g = computeGpuScaleGeometry(n);
-      expect(g.hashDim).toBe(n <= 2500 ? 32 : 128);
+      const expectedHash = n <= 2500 ? 16 : n <= 25_000 ? 48 : n <= 250_000 ? 96 : 128;
+      expect(g.hashDim).toBe(expectedHash);
       expect(g.arenaRadius).toBeGreaterThan(prevArena);
       prevArena = g.arenaRadius;
 

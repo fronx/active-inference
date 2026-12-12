@@ -24,7 +24,7 @@ export const FIELD_CELLS = FIELD_DIM * FIELD_DIM; // 4,096
 export const FIELD_ATOMIC_SCALE = 1024.0;
 export const WG_SIZE = 256;
 export const PREFIX_BLOCKS = HASH_CELLS / WG_SIZE; // 64
-export const MAX_NEIGHBORS = 28;
+export const MAX_NEIGHBORS = 36;
 export const SUBSAMPLE_COUNT = 128;
 
 /** Bytes per `Agent` struct (`4 x vec4<f32>` = 64 bytes, 16-byte aligned). */
@@ -666,6 +666,11 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cyI = i32(myCell.y);
   let dimI = i32(hDim);
 
+  // Scale-invariant repulsion preserves exact N=24 personal-spacing balance at all N
+  let repScale = (0.27 / max(spaceR, 1e-4)) * (0.36 / max(senseR, 1e-4));
+  let effSpaceK = SPACE_K * repScale;
+  let effBodyK = BODY_K * repScale;
+
   // If Active Inference loop is OFF: free drift + solid-body exclusion only
   if (!loopEnabled) {
     let r1 = randSigned(i * 747796405u + sim.u0.y * 2891336453u + 1u);
@@ -685,8 +690,9 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cEnd = cellEnd[nc];
         let cLen = cEnd - cStart;
         if (cLen == 0u) { continue; }
-        let cellBudget = select(2u, 12u, dxCell == 0 && dyCell == 0);
+        let cellBudget = select(3u, 16u, dxCell == 0 && dyCell == 0);
         let step = max(1u, (cLen + cellBudget - 1u) / cellBudget);
+        let repDensityW = min(f32(step), 8.0);
         let phase = hashU32(i ^ (nc * 2654435761u)) % step;
         for (var k: u32 = phase; k < cLen && visited < MAX_NEIGHBORS; k = k + step) {
           let j = cStart + k;
@@ -698,7 +704,7 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
           let d2 = dx * dx + dy * dy;
           if (d2 < bodyR * bodyR && d2 > 1e-10) {
             let d = sqrt(d2);
-            let push = (BODY_K * (bodyR - d)) / d;
+            let push = (effBodyK * repDensityW * (bodyR - d)) / d;
             nvx = nvx + dt * sim.f9.x * push * dx;
             nvy = nvy + dt * sim.f9.x * push * dy;
           }
@@ -785,6 +791,9 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   var rSocSum: f32 = 0.0;
   var dRSocDx: f32 = 0.0;
   var dRSocDy: f32 = 0.0;
+  var socialDfx: f32 = 0.0;
+  var socialDfy: f32 = 0.0;
+  var socialCount: u32 = 0u;
 
   let velAlign = sim.f8.w;
   let invVelScale2 = 1.0 / (velScale * velScale);
@@ -805,8 +814,9 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
       let cLen = cEnd - cStart;
       if (cLen == 0u) { continue; }
 
-      let cellBudget = select(2u, 12u, dxCell == 0 && dyCell == 0);
+      let cellBudget = select(3u, 16u, dxCell == 0 && dyCell == 0);
       let step = max(1u, (cLen + cellBudget - 1u) / cellBudget);
+      let repDensityW = min(f32(step), 8.0);
       let phase = hashU32(i ^ (nc * 2654435761u) ^ (sim.u0.y * 1664525u)) % step;
 
       for (var k: u32 = phase; k < cLen && visited < MAX_NEIGHBORS; k = k + step) {
@@ -844,14 +854,14 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
           }
         }
 
-        // Solid-body exclusion + personal spacing
+        // Scale-invariant solid-body exclusion + personal spacing weighted by cell density
         if (d2 < spaceR * spaceR && d2 > 1e-10) {
           let d = sqrt(d2);
-          let fs = -(SPACE_K * (spaceR - d)) / d;
+          let fs = -(effSpaceK * repDensityW * (spaceR - d)) / d;
           dFdx = dFdx + fs * dx;
           dFdy = dFdy + fs * dy;
           if (d < bodyR) {
-            let fb = -(BODY_K * (bodyR - d)) / d;
+            let fb = -(effBodyK * repDensityW * (bodyR - d)) / d;
             dFdx = dFdx + fb * dx;
             dFdy = dFdy + fb * dy;
           }
@@ -865,6 +875,7 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (K < 0.005) {
           continue;
         }
+        socialCount = socialCount + 1u;
 
         let sigJ2 = clamp(b.anchorMeta.z, MIN_SIG2, MAX_SIG2);
         let dbx = bx - b.beliefSpeech.z;
@@ -905,16 +916,16 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         let pairE = w * eIn + (1.0 - w) * ap.eOut * psi;
         let dK = -INV_Z0 * K * invRs2 * pairE;
-        dFdx = dFdx + dK * dx;
-        dFdy = dFdy + dK * dy;
+        socialDfx = socialDfx + dK * dx;
+        socialDfy = socialDfy + dK * dy;
 
         // social_conformity gradients
         if (ap.piConformity > 0.0) {
           dFdsx = dFdsx + INV_Z0 * K * w * ap.piConformity * dsx;
           dFdsy = dFdsy + INV_Z0 * K * w * ap.piConformity * dsy;
           let dKS = -INV_Z0 * K * invRs2 * w * errS;
-          dFdx = dFdx + dKS * dx;
-          dFdy = dFdy + dKS * dy;
+          socialDfx = socialDfx + dKS * dx;
+          socialDfy = socialDfy + dKS * dy;
         }
 
         // Social responsiveness R_soc (how strongly peer j listens to i)
@@ -937,6 +948,12 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
+  // Normalize dense neighborhood social attraction & precision so clumps stay spaced & mobile
+  let socialNorm = min(1.0, 12.0 / max(1.0, f32(socialCount)));
+  dFdx = dFdx + socialDfx * socialNorm;
+  dFdy = dFdy + socialDfy * socialNorm;
+  let effSumKW = sumKW * socialNorm;
+
   // Finalize 8-sector horizon transmittance geomExposure + spatial gradient
   var geomExpSum: f32 = 0.0;
   var dGeomDxSum: f32 = 0.0;
@@ -955,8 +972,8 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // Action aim, belief precision, speech authorship Jacobian & preferred cruise speed
   let actionAim = 1.0 / (1.0 + sigma2 / SIGMA_REF2);
-  let totalBeliefPrec = max(1e-4, ap.piSelf + piWorld * effExposure + (ap.piBms * INV_Z0) * sumKW);
-  let speechPrec = ap.piAuth + (ap.piConformity * INV_Z0) * sumKW;
+  let totalBeliefPrec = max(1e-4, ap.piSelf + piWorld * effExposure + (ap.piBms * INV_Z0) * effSumKW);
+  let speechPrec = ap.piAuth + (ap.piConformity * INV_Z0) * effSumKW;
   let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
   let vPref = sim.f8.z * velScale * actionAim * authJacobian;
 
@@ -1120,7 +1137,7 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // 3-Constant Laplace-Curvature Empirical-Bayes Posterior Variance sigma2
   let piW = piWorld * effExposure;
-  let socEnergy = (ap.piBms * INV_Z0) * sumKWSurprise;
+  let socEnergy = (ap.piBms * INV_Z0) * (sumKWSurprise * socialNorm);
   let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise;
   let targetSig2 = clamp(vol / totalBeliefPrec, MIN_SIG2, MAX_SIG2);
   let sig2Next = clamp(sigma2 + dt * 1.6 * (targetSig2 - sigma2), MIN_SIG2, MAX_SIG2);

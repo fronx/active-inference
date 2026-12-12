@@ -164,14 +164,14 @@ function safeNum(v: number, fallback: number): number {
  */
 export function computeGpuScaleGeometry(count: number): GpuScaleGeometry {
   const n = Math.max(256, Math.min(2_000_000, Math.round(count)));
-  const hashDim = n <= 2500 ? 32 : HASH_DIM;
+  const hashDim = n <= 2500 ? 16 : n <= 25_000 ? 48 : n <= 250_000 ? 96 : HASH_DIM;
   const arenaRadius = Number((1.0 * Math.pow(n / 24, 0.35)).toFixed(3));
   const gridHalfExtent = arenaRadius * 1.15;
   const hashCellWidth = (2.0 * gridHalfExtent) / hashDim;
   const meanSpacing = arenaRadius * Math.sqrt(Math.PI / n);
-  const bodyRadius = clamp(meanSpacing * 0.45, hashCellWidth * 0.04, hashCellWidth * 0.45);
-  const spaceRadius = Math.min(hashCellWidth * 0.85, bodyRadius * (0.27 / 0.145));
-  const senseRadius = clamp(meanSpacing * 2.4, hashCellWidth * 0.36, hashCellWidth * 0.85);
+  const bodyRadius = clamp(meanSpacing * 0.44, hashCellWidth * 0.04, hashCellWidth * 0.42);
+  const spaceRadius = Math.min(hashCellWidth * 0.88, bodyRadius * (0.27 / 0.145));
+  const senseRadius = clamp(meanSpacing * 2.35, hashCellWidth * 0.36, hashCellWidth * 0.92);
   const worldRadius = ((2.0 * gridHalfExtent) / FIELD_DIM) * 1.15;
   const velScale = Math.pow(Math.max(1.0, arenaRadius), 0.55);
   const baseDensity = 24.0 / (0.98 * 0.98);
@@ -324,8 +324,8 @@ export function packRenderUniforms(
   terrainMode: "uniform" | "pockets_and_basins",
   time: number,
 ): void {
-  const meanSpacingPx = geom.meanSpacing * cam.worldScale;
-  const baseRadiusPx = clamp(Math.max(1.25, meanSpacingPx * 0.36), 1.25, 11.5);
+  const bodyPx = geom.bodyRadius * cam.worldScale;
+  const baseRadiusPx = clamp(Math.max(1.25, bodyPx * 0.62), 1.25, 9.5);
 
   outF32[0] = Math.max(1, safeNum(cam.viewportW, 1200));
   outF32[1] = Math.max(1, safeNum(cam.viewportH, 760));

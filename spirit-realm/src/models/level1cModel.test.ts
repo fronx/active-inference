@@ -177,12 +177,13 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     for (let k = 0; k < 5; k++) model.step(0.02);
 
     const provenance = model.describeProvenance();
-    expect(provenance.length).toBeGreaterThanOrEqual(11);
+    expect(provenance.length).toBeGreaterThanOrEqual(13);
     expect(model.energy.hasGraftDebt()).toBe(false);
     expect(provenance.filter((t) => t.provenance === "T3_GRAFT_DEBT")).toHaveLength(0);
-    expect(provenance.filter((t) => t.provenance === "T0_PURE_AIF").length).toBe(6);
+    expect(provenance.filter((t) => t.provenance === "T0_PURE_AIF").length).toBe(5); // 4 energy + 1 aux laplace_posterior_variance
     expect(provenance.filter((t) => t.provenance === "T1_WORLD_PHYSICS").length).toBe(3); // 2 energy + 1 SpatialGridField aux
-    expect(provenance.filter((t) => t.provenance === "T2_REGIME_PRIOR").length).toBe(3);
+    expect(provenance.filter((t) => t.provenance === "T2_REGIME_PRIOR").length).toBe(5);
+    expect(provenance.some((t) => t.id === "laplace_posterior_variance" && !t.exactGrad)).toBe(true);
 
     const gradReport = model.verifyAgentGradients(0, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
     expect(gradReport.ok).toBe(true);
@@ -190,7 +191,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     const score = model.scoreProvenance(gradReport.maxAbsErr);
     expect(score.graftDebtScore).toBe(0);
     expect(score.counts.T3_GRAFT_DEBT).toBe(0);
-    expect(score.exactGradShare).toBe(1);
+    expect(score.exactGradShare).toBeCloseTo(0.9, 6); // 9/10 agent terms exact in grad F_i (laplace_posterior_variance disclosed quasistatic)
 
     const nextMilestone = model.buildMilestoneRecord(gradReport.maxAbsErr);
     const ratchet = checkStrokeRatchet(LEVEL1C_PASS0_EXPLORE_MILESTONE, nextMilestone);

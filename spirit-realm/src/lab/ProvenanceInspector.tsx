@@ -333,7 +333,7 @@ export function ProvenanceInspector({
         {auxTerms.length > 0 && (
           <>
             <div className="lab-section-title" style={{ marginTop: "4px", marginBottom: 0 }}>
-              Auxiliary Substrate Descriptors
+              Auxiliary Non-Gradient Laws
             </div>
             {auxTerms.map((aux) => {
               const style = PROVENANCE_STYLES[aux.provenance];

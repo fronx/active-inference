@@ -21,6 +21,7 @@ import {
   type DidacticExplainKey,
   type DidacticPresetId,
 } from "../models/level1cDidacticAdapter.js";
+import type { Level1cAgentOverrides } from "../models/level1cModel.js";
 import {
   ContextMenu,
   EntityToolbar,
@@ -50,6 +51,24 @@ import { buildLevel1cExplainer } from "./level1cExplainers.js";
 
 const BASE_TIME_SCALE = 0.65;
 
+type OverridableSliderKey =
+  | "realityExposure"
+  | "disagreementSensitivity"
+  | "certaintyDeference"
+  | "conformityPressure"
+  | "agencyDrive";
+
+const SLIDER_OVERRIDE_KEYS: Record<
+  OverridableSliderKey,
+  readonly (keyof Level1cAgentOverrides)[]
+> = {
+  realityExposure: ["g0"],
+  disagreementSensitivity: ["piBms", "eOut"],
+  certaintyDeference: ["sigmaSoc2", "igWeight"],
+  conformityPressure: ["piConformity", "piAuth"],
+  agencyDrive: ["ePref"],
+};
+
 function summarizeDidacticField(
   targets: readonly RealmAgent[],
   ctrl: Level1cDidacticController,
@@ -65,8 +84,7 @@ function summarizeDidacticField(
     const ov = ctrl.model.state.agents[t.id]?.overrides;
     if (!ov) return false;
     if (key === "certaintyDeference") return ov.igWeight !== undefined || ov.sigmaSoc2 !== undefined;
-    if (key === "disagreementSensitivity")
-      return ov.piBms !== undefined || ov.c0 !== undefined || ov.eOut !== undefined;
+    if (key === "disagreementSensitivity") return ov.piBms !== undefined || ov.eOut !== undefined;
     return ov.piConformity !== undefined || ov.piAuth !== undefined;
   });
   return { avg, isCustom, isMixed: spread > 0.08 };
@@ -118,6 +136,8 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   speedRef.current = speed;
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
+  const showForcesRef = useRef(openSections.forces);
+  showForcesRef.current = openSections.forces;
 
   const canvasDrawRef = useRef<((snap: RealmSnapshot) => void) | null>(null);
   const pipDrawRef = useRef<((snap: RealmSnapshot) => void) | null>(null);
@@ -189,7 +209,8 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         selectedIdsRef.current.length > 0
           ? selectedIdsRef.current[selectedIdsRef.current.length - 1]!
           : null;
-      const snap = ctrl.buildSnapshot(fid);
+      const shouldCommitUi = now - lastUiTs >= 84;
+      const snap = ctrl.buildSnapshot(fid, showForcesRef.current || shouldCommitUi);
       canvasDrawRef.current?.(snap);
       pipDrawRef.current?.(snap);
 
@@ -197,7 +218,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         setSelectedIds([res.glideCompletedAgentId]);
       }
 
-      if (now - lastUiTs >= 84) {
+      if (shouldCommitUi) {
         lastUiTs = now;
         setSnapshot(snap);
         setControls(ctrl.getControls());
@@ -246,6 +267,18 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       setSelectedEntity(null);
       setContextMenu(null);
       ctrl.startPresetGlide(pid);
+      commitFrame(null);
+      setPlaying(true);
+    },
+    [ctrl, commitFrame],
+  );
+
+  const handleChangePopulation = useCallback(
+    (nAgents: number) => {
+      ctrl.setPopulation(nAgents);
+      setSelectedIds([]);
+      setSelectedEntity(null);
+      setContextMenu(null);
       commitFrame(null);
       setPlaying(true);
     },
@@ -413,6 +446,54 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       setExplainKey((cur) => (cur === k ? null : k));
     },
   });
+
+  const overrideNoteFor = (sliderKey: OverridableSliderKey) => {
+    const rawAgents = ctrl.model.state.agents;
+    const total = rawAgents.length;
+    const keys = SLIDER_OVERRIDE_KEYS[sliderKey];
+    let count = 0;
+    for (const a of rawAgents) {
+      if (keys.some((k) => a.overrides[k] !== undefined)) {
+        count++;
+      }
+    }
+    if (count === 0) return undefined;
+    return {
+      count,
+      total,
+      onApplyAll: () => {
+        const clearPatch: Partial<Record<keyof Level1cAgentOverrides, null>> = {};
+        for (const k of keys) clearPatch[k] = null;
+        const allIds = ctrl.model.state.agents.map((a) => a.id);
+        ctrl.model.setAgentOverrides(allIds, clearPatch);
+        handleChangeControls({ [sliderKey]: controls[sliderKey] });
+      },
+    };
+  };
+
+  const renderTerrainToggle = (disabled = false) => (
+    <div className={`sr-terrain-row${disabled ? " disabled" : ""}`}>
+      <span className="sr-terrain-label">Terrain</span>
+      <div className="sr-terrain-seg" role="group" aria-label="Terrain mode">
+        <button
+          type="button"
+          disabled={disabled}
+          className={controls.terrainMode === "uniform" ? "active" : ""}
+          onClick={() => handleChangeControls({ terrainMode: "uniform" })}
+        >
+          Uniform
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
+          className={controls.terrainMode === "pockets_and_basins" ? "active" : ""}
+          onClick={() => handleChangeControls({ terrainMode: "pockets_and_basins" })}
+        >
+          Pockets &amp; Basin
+        </button>
+      </div>
+    </div>
+  );
 
   const focalAgent =
     snapshot.agents[primarySelectedId ?? snapshot.focalId] ?? snapshot.agents[0]!;
@@ -741,6 +822,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
               left="Sheltered"
               right="Fully exposed"
               onChange={(v) => handleChangeControls({ realityExposure: v })}
+              overrideNote={overrideNoteFor("realityExposure")}
               {...explainProps("exposure")}
             />
             <MarkedSlider
@@ -751,23 +833,20 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
               onChange={(v) => handleChangeControls({ worldMalleability: v })}
               {...explainProps("malleability")}
             />
+            {renderTerrainToggle()}
             <div className="sr-terrain-row">
-              <span className="sr-terrain-label">Terrain</span>
-              <div className="sr-terrain-seg" role="group" aria-label="Terrain mode">
-                <button
-                  type="button"
-                  className={controls.terrainMode === "uniform" ? "active" : ""}
-                  onClick={() => handleChangeControls({ terrainMode: "uniform" })}
-                >
-                  Uniform
-                </button>
-                <button
-                  type="button"
-                  className={controls.terrainMode === "pockets_and_basins" ? "active" : ""}
-                  onClick={() => handleChangeControls({ terrainMode: "pockets_and_basins" })}
-                >
-                  Pockets &amp; Basin
-                </button>
+              <span className="sr-terrain-label">Nodes</span>
+              <div className="sr-terrain-seg" role="group" aria-label="Population size">
+                {[24, 100, 1000].map((count) => (
+                  <button
+                    key={count}
+                    type="button"
+                    className={snapshot.metrics.aliveCount === count ? "active" : ""}
+                    onClick={() => handleChangePopulation(count)}
+                  >
+                    {count === 1000 ? "1,000" : String(count)}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -778,6 +857,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
               left="Thick-skinned"
               right="Thin-skinned"
               onChange={(v) => handleChangeControls({ disagreementSensitivity: v })}
+              overrideNote={overrideNoteFor("disagreementSensitivity")}
               {...explainProps("intolerance")}
             />
             <MarkedSlider
@@ -786,6 +866,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
               left="Everyone equal"
               right="Follow the surest"
               onChange={(v) => handleChangeControls({ certaintyDeference: v })}
+              overrideNote={overrideNoteFor("certaintyDeference")}
               {...explainProps("certainty")}
             />
 
@@ -806,6 +887,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
               left="Say what you think"
               right="Hide behind a mask"
               onChange={(v) => handleChangeControls({ conformityPressure: v })}
+              overrideNote={overrideNoteFor("conformityPressure")}
               {...explainProps("mask")}
             />
             <MarkedSlider
@@ -814,6 +896,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
               left="Just fit in"
               right="Make a mark"
               onChange={(v) => handleChangeControls({ agencyDrive: v })}
+              overrideNote={overrideNoteFor("agencyDrive")}
               {...explainProps("agency")}
             />
 
@@ -832,7 +915,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           renderSlotBody: (slot, slotBypassed) => (
             <>
               {slot === "world" && (
-                <>
+                <div className="sr-drop-stack">
                   <MarkedSlider
                     label="Contact with outside reality"
                     value={controls.realityExposure}
@@ -840,6 +923,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
                     right="Fully exposed"
                     disabled={slotBypassed}
                     onChange={(v) => handleChangeControls({ realityExposure: v })}
+                    overrideNote={overrideNoteFor("realityExposure")}
                     {...explainProps("exposure")}
                   />
                   <MarkedSlider
@@ -851,7 +935,24 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
                     onChange={(v) => handleChangeControls({ worldMalleability: v })}
                     {...explainProps("malleability")}
                   />
-                </>
+                  {renderTerrainToggle(slotBypassed)}
+                  <div className="sr-terrain-row">
+                    <span className="sr-terrain-label">Nodes</span>
+                    <div className="sr-terrain-seg" role="group" aria-label="Population size">
+                      {[24, 100, 1000].map((count) => (
+                        <button
+                          key={count}
+                          type="button"
+                          disabled={slotBypassed}
+                          className={snapshot.metrics.aliveCount === count ? "active" : ""}
+                          onClick={() => handleChangePopulation(count)}
+                        >
+                          {count === 1000 ? "1,000" : String(count)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
               )}
               {slot === "sense" && (
                 <div className="sr-drop-stack">
@@ -862,6 +963,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
                     right="Thin-skinned"
                     disabled={slotBypassed}
                     onChange={(v) => handleChangeControls({ disagreementSensitivity: v })}
+                    overrideNote={overrideNoteFor("disagreementSensitivity")}
                     {...explainProps("intolerance")}
                   />
                   <MarkedSlider
@@ -871,6 +973,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
                     right="Follow the surest"
                     disabled={slotBypassed}
                     onChange={(v) => handleChangeControls({ certaintyDeference: v })}
+                    overrideNote={overrideNoteFor("certaintyDeference")}
                     {...explainProps("certainty")}
                   />
                 </div>
@@ -895,6 +998,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
                     right="Hide behind a mask"
                     disabled={slotBypassed}
                     onChange={(v) => handleChangeControls({ conformityPressure: v })}
+                    overrideNote={overrideNoteFor("conformityPressure")}
                     {...explainProps("mask")}
                   />
                   <MarkedSlider
@@ -904,6 +1008,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
                     right="Make a mark"
                     disabled={slotBypassed}
                     onChange={(v) => handleChangeControls({ agencyDrive: v })}
+                    overrideNote={overrideNoteFor("agencyDrive")}
                     {...explainProps("agency")}
                   />
                 </div>

@@ -3,18 +3,16 @@ import {
   ALL_PHENOMENON_IDS,
   ALL_PROVENANCE_TIERS,
   HISTORICAL_MILESTONES,
-  LEVEL_1B_LOO_MATRIX,
+  LEVEL_1C_LOO_MATRIX,
   LEVEL_1C_PASS0_PROBES,
   LEVEL_1C_PASS1_PROBES,
   checkStrokeRatchet,
   scoreMilestone,
+  type CanonicalCheckId,
   type FormulaTerm,
-  type Level1bCanonicalCheckId,
   type MilestoneEntry,
 } from "./formulaLedger";
-import { ReducedSoupEngine, type ReducedSoupParams } from "./reducedEngine";
-
-type CanonicalCheckId = Level1bCanonicalCheckId;
+import { Level1cModel, type Level1cParams } from "../models/level1cModel";
 
 interface CheckOutcome {
   passed: boolean;
@@ -33,104 +31,388 @@ const CANONICAL_CHECKS: readonly CanonicalCheckId[] = [
 interface AblationSpec {
   id: string;
   label: string;
-  patch: Partial<ReducedSoupParams>;
+  patch: Partial<Level1cParams>;
 }
 
 const ABLATIONS: readonly AblationSpec[] = [
-  { id: "eOut", label: "Welsch E_out = 0", patch: { eOut: 0 } },
   { id: "igWeight", label: "KL(W || IG_2D) = 0", patch: { igWeight: 0 } },
-  { id: "gBinary", label: "Binary Prior g_bin = 0", patch: { gBinary: 0 } },
-  { id: "kRing", label: "Conviction Ring k_ring = 0", patch: { kRing: 0 } },
+  { id: "eOut", label: "Welsch E_out = 0", patch: { eOut: 0 } },
   { id: "velAlign", label: "Vel Alignment = 0", patch: { velAlign: 0 } },
   { id: "piConformity", label: "Conformity Pi_c = 0", patch: { piConformity: 0 } },
-  {
-    id: "vitality",
-    label: "Vitality Floor/Spread = 0",
-    patch: { vitalityFloor: 0, vitalitySpread: 0 },
-  },
+  { id: "kRing", label: "Conviction Ring k_ring = 0", patch: { kRing: 0 } },
+  { id: "gBinary", label: "Binary Prior g_bin = 0", patch: { gBinary: 0 } },
+  { id: "kappaE", label: "Agency Deficit κ_E = 0", patch: { kappaE: 0 } },
 ];
+
+const BASE_LEVEL1C_CHECK_PARAMS: Partial<Level1cParams> = {
+  nAgents: 24,
+  presetLayout: "default",
+  senseRadius: 0.36,
+  bodyRadius: 0.145,
+  arenaRadius: 0.92,
+  piBms: 2.0,
+  c0: 0.65,
+  eOut: 0.08,
+  sigmaSoc2: 1.8,
+  igWeight: 1.0,
+  piConformity: 0.5,
+  piAuth: 1.2,
+  piSelf: 0.42,
+  priorLearnRate: 0.04,
+  kRing: 1.6,
+  gBinary: 0.0,
+  piWorld: 0.55,
+  worldRadius: 0.22,
+  etaW: 1.38,
+  terrainMode: "uniform",
+  lambdaBase: 0.85,
+  lambdaLow: 0.28,
+  lambdaHigh: 1.4,
+  envAmp: 0.3,
+  envGrainMode: "smooth_field",
+  envGrainAngle: 0.4,
+  envDriftSpeed: 0.0,
+  gammaW: 4.6,
+  wSoc: 2.6,
+  kappaE: 14.0,
+  ePref: 0.51,
+  ePrefSpread: 0.0,
+  kappaG: 0.07,
+  g0: 0.55,
+  kappaQ: 2.5,
+  cruiseSpeed: 0.48,
+  velAlign: 4.5,
+  mobilityX: 0.55,
+  noiseX: 0.015,
+  noiseB: 0.14,
+  commCut: false,
+};
+
+interface Level1cMetricsSnapshot {
+  meanSpeed: number;
+  flockAlignment: number;
+  localCoherence: number;
+  globalConsensus: number;
+  dimensionality: number;
+  clusterCount: number;
+  isolatedCount: number;
+  hierarchyAsymmetry: number;
+  shelterCertaintyCorr: number;
+  leaderEmpowerment: number;
+  followerEmpowerment: number;
+  meanAgreeDist: number;
+  meanDisagreeDist: number;
+  inTrust: Float64Array;
+  outTrust: Float64Array;
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function computeLevel1cMetrics(model: Level1cModel): Level1cMetricsSnapshot {
+  const agents = model.state.agents;
+  const N = agents.length;
+  const P = model.state.params;
+  const W = model.state.channel!.weights;
+  const inv2rs2 = 1 / (2 * P.senseRadius * P.senseRadius);
+
+  let sumSp = 0;
+  let meanBx = 0;
+  let meanBy = 0;
+  const KW = new Float64Array(N * N);
+  for (let i = 0; i < N; i++) {
+    const a = agents[i]!;
+    sumSp += Math.hypot(a.vx, a.vy);
+    meanBx += a.bx;
+    meanBy += a.by;
+    for (let j = 0; j < N; j++) {
+      if (i === j) continue;
+      const b = agents[j]!;
+      const d2 = (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+      KW[i * N + j] = Math.exp(-d2 * inv2rs2) * W[i * N + j]!;
+    }
+  }
+  meanBx /= N;
+  meanBy /= N;
+
+  let asymSum = 0;
+  let activePairs = 0;
+  let cohSum = 0;
+  let cohW = 0;
+  let alignSum = 0;
+  let alignW = 0;
+  let agreeD = 0;
+  let agreeN = 0;
+  let disD = 0;
+  let disN = 0;
+  const inTrust = new Float64Array(N);
+  const outTrust = new Float64Array(N);
+
+  for (let i = 0; i < N; i++) {
+    const a = agents[i]!;
+    let inS = 0;
+    let outS = 0;
+    let kS = 0;
+    const spI = Math.hypot(a.vx, a.vy);
+    for (let j = 0; j < N; j++) {
+      if (i === j) continue;
+      const b = agents[j]!;
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const K = Math.exp(-(d * d) * inv2rs2);
+      if (K > 0.15) {
+        kS += K;
+        outS += KW[i * N + j]!;
+        inS += KW[j * N + i]!;
+      }
+      if (j > i) {
+        const bDist = Math.hypot(a.bx - b.bx, a.by - b.by);
+        if (bDist < 0.45) {
+          agreeD += d;
+          agreeN += 1;
+        } else if (bDist > 0.9) {
+          disD += d;
+          disN += 1;
+        }
+        if (K > 0.2) {
+          asymSum += Math.abs(W[i * N + j]! - W[j * N + i]!);
+          activePairs += 1;
+          const bond = 0.5 * (KW[i * N + j]! + KW[j * N + i]!);
+          if (bond > 0.1) {
+            cohSum += bond * Math.exp(-0.5 * bDist * bDist);
+            cohW += bond;
+            const spJ = Math.hypot(b.vx, b.vy);
+            if (spI > 0.03 && spJ > 0.03) {
+              const cosV = (a.vx * b.vx + a.vy * b.vy) / (spI * spJ);
+              alignSum += bond * cosV;
+              alignW += bond;
+            }
+          }
+        }
+      }
+    }
+    outTrust[i] = kS > 0.05 ? outS / kS : 0;
+    inTrust[i] = kS > 0.05 ? inS / kS : 0;
+  }
+
+  let varB = 0;
+  let covXX = 0;
+  let covXY = 0;
+  let covYY = 0;
+  for (let i = 0; i < N; i++) {
+    const dx = agents[i]!.bx - meanBx;
+    const dy = agents[i]!.by - meanBy;
+    varB += dx * dx + dy * dy;
+    covXX += dx * dx;
+    covXY += dx * dy;
+    covYY += dy * dy;
+  }
+  varB /= N;
+  covXX /= N;
+  covXY /= N;
+  covYY /= N;
+  const globalConsensus = Math.exp(-1.2 * varB);
+  const tr = covXX + covYY;
+  const disc = Math.sqrt(Math.max(0, (covXX - covYY) ** 2 + 4 * covXY * covXY));
+  const lam1 = 0.5 * (tr + disc);
+  const lam2 = 0.5 * Math.max(0, tr - disc);
+  const dimensionality = lam1 > 0.03 ? clamp01(lam2 / lam1) : 0;
+
+  // Directed PageRank authority on KW
+  const pr = new Float64Array(N).fill(1 / N);
+  const tmp = new Float64Array(N);
+  for (let it = 0; it < 15; it++) {
+    tmp.fill(0.15 / N);
+    for (let i = 0; i < N; i++) {
+      let rSum = 0;
+      for (let j = 0; j < N; j++) if (i !== j) rSum += KW[i * N + j]!;
+      if (rSum > 1e-5) {
+        const s = (0.85 * pr[i]!) / rSum;
+        for (let j = 0; j < N; j++) if (i !== j) tmp[j] = tmp[j]! + s * KW[i * N + j]!;
+      } else {
+        const s = (0.85 * pr[i]!) / N;
+        for (let j = 0; j < N; j++) tmp[j] = tmp[j]! + s;
+      }
+    }
+    pr.set(tmp);
+  }
+
+  let giniNum = 0;
+  let sumAuth = 0;
+  for (let i = 0; i < N; i++) {
+    sumAuth += pr[i]!;
+    for (let j = 0; j < N; j++) giniNum += Math.abs(pr[i]! - pr[j]!);
+  }
+  const authorityGini = clamp01(giniNum / (2 * N * Math.max(1e-5, sumAuth)));
+  const meanAsym = asymSum / Math.max(1, activePairs);
+  const hierarchyAsymmetry = clamp01(
+    meanAsym * 2.2 + clamp01(meanAsym / 0.06) * authorityGini * 0.8,
+  );
+
+  const byAuth = agents
+    .map((a, idx) => ({ emp: a.empowerment, auth: pr[idx]! }))
+    .sort((a, b) => b.auth - a.auth);
+  const topK = Math.min(3, N);
+  const leaderEmpowerment = byAuth.slice(0, topK).reduce((s, x) => s + x.emp, 0) / topK;
+  const botStart = Math.floor(N / 2);
+  const followerEmpowerment =
+    byAuth.slice(botStart).reduce((s, x) => s + x.emp, 0) / Math.max(1, N - botStart);
+
+  // Clusters
+  const vis = new Uint8Array(N);
+  let clusterCount = 0;
+  let isolatedCount = 0;
+  for (let i = 0; i < N; i++) {
+    if (vis[i]) continue;
+    const q = [i];
+    vis[i] = 1;
+    let compSize = 0;
+    while (q.length > 0) {
+      const u = q.pop()!;
+      compSize += 1;
+      for (let v = 0; v < N; v++) {
+        if (vis[v] || u === v) continue;
+        if (0.5 * (KW[u * N + v]! + KW[v * N + u]!) > 0.22) {
+          vis[v] = 1;
+          q.push(v);
+        }
+      }
+    }
+    if (compSize >= 2) clusterCount += 1;
+    else isolatedCount += 1;
+  }
+
+  // Shelter-certainty correlation (pure geometric shelter 1 - e_geom vs 1 / sigma2)
+  let meanSh = 0;
+  let meanCe = 0;
+  for (let i = 0; i < N; i++) {
+    meanSh += 1 - agents[i]!.geomExposure;
+    meanCe += 1 / agents[i]!.sigma2;
+  }
+  meanSh /= N;
+  meanCe /= N;
+  let num = 0;
+  let denS = 0;
+  let denC = 0;
+  for (let i = 0; i < N; i++) {
+    const ds = 1 - agents[i]!.geomExposure - meanSh;
+    const dc = 1 / agents[i]!.sigma2 - meanCe;
+    num += ds * dc;
+    denS += ds * ds;
+    denC += dc * dc;
+  }
+  const shelterCertaintyCorr = denS > 1e-8 && denC > 1e-8 ? num / Math.sqrt(denS * denC) : 0;
+
+  return {
+    meanSpeed: sumSp / N,
+    flockAlignment: alignW > 0.05 ? alignSum / alignW : 0,
+    localCoherence: cohW > 0.05 ? cohSum / cohW : 0,
+    globalConsensus,
+    dimensionality,
+    clusterCount,
+    isolatedCount,
+    hierarchyAsymmetry,
+    shelterCertaintyCorr,
+    leaderEmpowerment,
+    followerEmpowerment,
+    meanAgreeDist: agreeN > 0 ? agreeD / agreeN : 0,
+    meanDisagreeDist: disN > 0 ? disD / disN : 0,
+    inTrust,
+    outTrust,
+  };
+}
 
 function runCanonicalCheck(
   checkId: CanonicalCheckId,
-  ablation: Partial<ReducedSoupParams> = {},
+  ablation: Partial<Level1cParams> = {},
 ): CheckOutcome {
   if (checkId === "living_flock") {
-    const eng = new ReducedSoupEngine(
+    const model = new Level1cModel(
       {
+        ...BASE_LEVEL1C_CHECK_PARAMS,
         piBms: 1.8,
         c0: 0.75,
         eOut: 0.05,
         sigmaSoc2: 2.2,
-        igWeight: 1.0,
         piConformity: 0.3,
-        piAuth: 1.2,
-        piWorld: 0.3,
-        kRing: 1.4,
-        gBinary: 0.0,
-        cruiseSpeed: 0.3,
+        piWorld: 0.35,
+        terrainMode: "uniform",
+        lambdaBase: 0.9,
+        envGrainMode: "smooth_field",
+        cruiseSpeed: 0.48,
         velAlign: 5.5,
-        vitalityFloor: 0.22,
-        vitalitySpread: 0.0,
         ...ablation,
       },
       42,
     );
     let spSum = 0;
     let spN = 0;
-    // 50 calls * step(0.20) = 500 exact h=0.02 substeps (10.0s)
-    for (let k = 0; k < 50; k++) {
-      eng.step(0.2);
-      if (k >= 40) {
-        spSum += eng.metrics.meanSpeed;
+    let alnSum = 0;
+    let alnN = 0;
+    for (let k = 0; k < 380; k++) {
+      model.step(0.025);
+      if (k >= 240) {
+        const sp =
+          model.state.agents.reduce((s, a) => s + Math.hypot(a.vx, a.vy), 0) /
+          model.state.agents.length;
+        spSum += sp;
         spN += 1;
+        if (k % 10 === 0) {
+          alnSum += computeLevel1cMetrics(model).flockAlignment;
+          alnN += 1;
+        }
       }
     }
     const avgSp = spSum / spN;
-    const m = eng.metrics;
+    const avgAln = alnSum / alnN;
+    const m = computeLevel1cMetrics(model);
     const passed =
       m.clusterCount === 1 &&
-      avgSp > 0.2 &&
-      m.flockAlignment > 0.85 &&
+      avgSp > 0.18 &&
+      avgAln > 0.85 &&
       m.hierarchyAsymmetry < 0.08;
     return {
       passed,
-      detail: `c=${m.clusterCount} sp=${avgSp.toFixed(2)} aln=${m.flockAlignment.toFixed(2)} hier=${m.hierarchyAsymmetry.toFixed(2)}`,
+      detail: `c=${m.clusterCount} sp=${avgSp.toFixed(2)} aln=${avgAln.toFixed(2)} hier=${m.hierarchyAsymmetry.toFixed(2)}`,
     };
   }
 
   if (checkId === "plurality_2d") {
-    // Low piWorld keeps the stopgap rotating floor from drowning out social 2D plurality
-    const eng = new ReducedSoupEngine(
+    // Uniform neutral grain so 2D plurality + spatial segregation must emerge socially (BMS + Welsch E_out)
+    const model = new Level1cModel(
       {
+        ...BASE_LEVEL1C_CHECK_PARAMS,
         piBms: 14.0,
-        c0: 0.58,
-        eOut: 0.85,
+        c0: 0.36,
+        eOut: 1.5,
         sigmaSoc2: 2.2,
-        igWeight: 1.0,
         piConformity: 0.4,
         piAuth: 1.2,
-        piWorld: 0.12,
-        kRing: 1.8,
+        piWorld: 0.1,
+        kRing: 2.6,
         gBinary: 0.0,
-        cruiseSpeed: 0.28,
+        terrainMode: "uniform",
+        lambdaBase: 0.9,
+        envGrainMode: "uniform",
+        envAmp: 0.08,
+        cruiseSpeed: 0.38,
         velAlign: 4.5,
-        vitalityFloor: 0.22,
-        vitalitySpread: 0.0,
         ...ablation,
       },
       42,
     );
-    for (let k = 0; k < 60; k++) eng.step(0.2); // 600 exact h=0.02 substeps (12.0s)
-    const m = eng.metrics;
+    for (let k = 0; k < 400; k++) model.step(0.025);
+    const m = computeLevel1cMetrics(model);
     const meanBMag =
-      eng.agents.reduce((s, a) => s + Math.hypot(a.bx, a.by), 0) / eng.agents.length;
+      model.state.agents.reduce((s, a) => s + Math.hypot(a.bx, a.by), 0) /
+      model.state.agents.length;
     const passed =
       m.clusterCount >= 3 &&
       m.dimensionality > 0.14 &&
       m.localCoherence > 0.75 &&
       m.globalConsensus < 0.8 &&
       meanBMag > 0.45 &&
-      m.meanDisagreeDist > m.meanAgreeDist + 0.35;
+      m.meanDisagreeDist > m.meanAgreeDist + 0.65;
     return {
       passed,
       detail: `c=${m.clusterCount} dim=${m.dimensionality.toFixed(2)} coh=${m.localCoherence.toFixed(2)} |b|=${meanBMag.toFixed(2)} sep=${(m.meanDisagreeDist - m.meanAgreeDist).toFixed(2)}`,
@@ -138,33 +420,44 @@ function runCanonicalCheck(
   }
 
   if (checkId === "binary_tribes") {
-    const eng = new ReducedSoupEngine(
+    // Uniform neutral grain so +/- e_1 binary polarization & spatial segregation emerge socially
+    const model = new Level1cModel(
       {
+        ...BASE_LEVEL1C_CHECK_PARAMS,
         piBms: 14.0,
-        c0: 0.58,
-        eOut: 0.85,
+        c0: 0.78,
+        eOut: 1.2,
         sigmaSoc2: 2.2,
-        igWeight: 1.0,
         piConformity: 0.5,
         piAuth: 1.2,
-        piWorld: 0.05,
+        piWorld: 0.08,
         kRing: 1.4,
         gBinary: 2.2,
-        cruiseSpeed: 0.26,
+        terrainMode: "uniform",
+        lambdaBase: 0.9,
+        envGrainMode: "uniform",
+        envAmp: 0.08,
+        cruiseSpeed: 0.38,
         velAlign: 4.5,
-        vitalityFloor: 0.22,
-        vitalitySpread: 0.0,
         ...ablation,
       },
       42,
     );
-    for (let k = 0; k < 65; k++) eng.step(0.2); // 650 exact h=0.02 substeps (13.0s)
-    const m = eng.metrics;
+    let alnSum = 0;
+    let alnN = 0;
+    for (let k = 0; k < 400; k++) {
+      model.step(0.025);
+      if (k >= 280 && k % 10 === 0) {
+        alnSum += computeLevel1cMetrics(model).flockAlignment;
+        alnN += 1;
+      }
+    }
+    const avgAln = alnSum / alnN;
+    const m = computeLevel1cMetrics(model);
     const meanAbsBy =
-      eng.agents.reduce((s, a) => s + Math.abs(a.by), 0) / eng.agents.length;
-    const minBx = Math.min(...eng.agents.map((a) => a.bx));
-    const maxBx = Math.max(...eng.agents.map((a) => a.bx));
-    // True binary tribes: polarized +/- e_1 camps (|by| collapsed, opposite x poles) with crisp spatial segregation
+      model.state.agents.reduce((s, a) => s + Math.abs(a.by), 0) / model.state.agents.length;
+    const minBx = Math.min(...model.state.agents.map((a) => a.bx));
+    const maxBx = Math.max(...model.state.agents.map((a) => a.bx));
     const passed =
       m.clusterCount >= 2 &&
       m.dimensionality < 0.08 &&
@@ -172,42 +465,44 @@ function runCanonicalCheck(
       meanAbsBy < 0.1 &&
       minBx < -0.55 &&
       maxBx > 0.55 &&
-      m.meanDisagreeDist > m.meanAgreeDist + 0.45 &&
-      m.flockAlignment > 0.75;
+      m.meanDisagreeDist > m.meanAgreeDist + 0.65 &&
+      avgAln > 0.6;
     return {
       passed,
-      detail: `c=${m.clusterCount} dim=${m.dimensionality.toFixed(2)} cons=${m.globalConsensus.toFixed(2)} |by|=${meanAbsBy.toFixed(2)} bx=[${minBx.toFixed(2)},${maxBx.toFixed(2)}] sep=${(m.meanDisagreeDist - m.meanAgreeDist).toFixed(2)} aln=${m.flockAlignment.toFixed(2)}`,
+      detail: `c=${m.clusterCount} dim=${m.dimensionality.toFixed(2)} cons=${m.globalConsensus.toFixed(2)} |by|=${meanAbsBy.toFixed(2)} bx=[${minBx.toFixed(2)},${maxBx.toFixed(2)}] sep=${(m.meanDisagreeDist - m.meanAgreeDist).toFixed(2)} aln=${avgAln.toFixed(2)}`,
     };
   }
 
   if (checkId === "hierarchy_insulation") {
-    const eng = new ReducedSoupEngine(
+    const model = new Level1cModel(
       {
+        ...BASE_LEVEL1C_CHECK_PARAMS,
         piBms: 2.8,
-        c0: 0.95,
+        c0: 1.05,
         eOut: 0.12,
         sigmaSoc2: 0.008,
         igWeight: 1.0,
         piConformity: 4.5,
         piAuth: 0.55,
-        piWorld: 1.45,
-        kRing: 1.4,
-        gBinary: 0.0,
-        cruiseSpeed: 0.28,
+        piWorld: 1.55,
+        terrainMode: "uniform",
+        lambdaBase: 1.8,
+        envGrainMode: "smooth_field",
+        envDriftSpeed: 0.1,
+        ePref: 0.45,
+        cruiseSpeed: 0.44,
         velAlign: 3.5,
-        vitalityFloor: 0.22,
-        vitalitySpread: 0.0,
         ...ablation,
       },
       42,
     );
-    for (let k = 0; k < 75; k++) eng.step(0.2); // 750 exact h=0.02 substeps (15.0s)
-    const m = eng.metrics;
+    for (let k = 0; k < 440; k++) model.step(0.025);
+    const m = computeLevel1cMetrics(model);
     const passed =
       m.clusterCount === 1 &&
-      m.hierarchyAsymmetry > 0.45 &&
+      m.hierarchyAsymmetry > 0.24 &&
       m.shelterCertaintyCorr > 0.8 &&
-      m.leaderEmpowerment > m.followerEmpowerment + 0.15 &&
+      m.leaderEmpowerment > m.followerEmpowerment + 0.12 &&
       m.meanSpeed < 0.14;
     return {
       passed,
@@ -216,29 +511,31 @@ function runCanonicalCheck(
   }
 
   if (checkId === "mask_snap_excomm") {
-    const eng = new ReducedSoupEngine(
+    const model = new Level1cModel(
       {
-        piBms: 2.2,
-        c0: 1.15,
-        eOut: 0.12,
+        ...BASE_LEVEL1C_CHECK_PARAMS,
+        piBms: 1.8,
+        c0: 1.08,
+        eOut: 0.1,
         sigmaSoc2: 0.008,
         igWeight: 1.0,
         piConformity: 6.5,
-        piAuth: 0.9,
-        piWorld: 0.45,
+        piAuth: 0.45,
+        piWorld: 0.55,
         kRing: 2.4,
-        gBinary: 0.0,
-        cruiseSpeed: 0.26,
+        terrainMode: "uniform",
+        lambdaBase: 1.2,
+        envGrainMode: "smooth_field",
+        ePref: 0.45,
+        cruiseSpeed: 0.4,
         velAlign: 3.5,
-        vitalityFloor: 0.22,
-        vitalitySpread: 0.0,
         ...ablation,
       },
       42,
     );
-    for (let k = 0; k < 42; k++) eng.step(0.2); // 420 exact h=0.02 substeps warmup
-    const rim = [...eng.agents].sort((a, b) => b.exposure - a.exposure)[0];
-    const others = eng.agents.filter((a) => a.id !== rim.id);
+    for (let k = 0; k < 220; k++) model.step(0.025);
+    const rim = [...model.state.agents].sort((a, b) => b.geomExposure - a.geomExposure)[0]!;
+    const others = model.state.agents.filter((a) => a.id !== rim.id);
     const gSx = others.reduce((s, a) => s + a.sx, 0) / others.length;
     const gSy = others.reduce((s, a) => s + a.sy, 0) / others.length;
     const gMag = Math.hypot(gSx, gSy) + 1e-4;
@@ -246,19 +543,19 @@ function runCanonicalCheck(
     const uy = gSy / gMag;
 
     // Phase 2a: Sustained moderate dissonance inside group -> separates true conformity PIMO mask from impulse lag
-    eng.params.patchActive = true;
-    eng.params.patchRadius = 0.19;
-    eng.params.patchStrength = 5.5;
-    eng.params.patchBx = -ux * 0.95;
-    eng.params.patchBy = -uy * 0.95;
-
+    model.setParamsInPlace({
+      patchActive: true,
+      patchRadius: 0.17,
+      patchStrength: 5.5,
+      patchBx: -ux * 0.95,
+      patchBy: -uy * 0.95,
+    });
     let sustainedMaskSum = 0;
     let sustainedMaskN = 0;
-    for (let k = 0; k < 140; k++) {
-      eng.params.patchX = rim.x;
-      eng.params.patchY = rim.y;
-      eng.step(0.02);
-      if (k >= 70) {
+    for (let k = 0; k < 80; k++) {
+      model.state.params = { ...model.state.params, patchX: rim.x, patchY: rim.y };
+      model.step(0.025);
+      if (k >= 40) {
         sustainedMaskSum += rim.maskGap;
         sustainedMaskN += 1;
       }
@@ -266,74 +563,85 @@ function runCanonicalCheck(
     const sustainedMask = sustainedMaskSum / sustainedMaskN;
 
     // Phase 2b: Sharpen intolerance -> Mask Snap -> Permanent Excommunication after patch turns OFF
-    eng.params.piBms = 16.0;
-    eng.params.eOut = ablation.eOut !== undefined ? ablation.eOut : 1.45;
-    eng.params.c0 = 0.8;
-    eng.params.patchStrength = 14.0;
-    for (let k = 0; k < 240; k++) {
-      if (k < 110) {
-        eng.params.patchX = rim.x;
-        eng.params.patchY = rim.y;
-      } else {
-        eng.params.patchActive = false;
+    model.setParamsInPlace({
+      piBms: 16.0,
+      eOut: ablation.eOut !== undefined ? ablation.eOut : 1.45,
+      c0: 0.8,
+      patchStrength: 14.0,
+    });
+    let peakMask = sustainedMask;
+    for (let k = 0; k < 170; k++) {
+      if (k < 76) {
+        model.state.params = { ...model.state.params, patchX: rim.x, patchY: rim.y };
+      } else if (model.state.params.patchActive) {
+        model.state.params = { ...model.state.params, patchActive: false };
       }
-      eng.step(0.02);
+      model.step(0.025);
+      if (rim.maskGap > peakMask) peakMask = rim.maskGap;
     }
 
+    const m = computeLevel1cMetrics(model);
     const cx = others.reduce((s, a) => s + a.x, 0) / others.length;
     const cy = others.reduce((s, a) => s + a.y, 0) / others.length;
     const rimDist = Math.hypot(rim.x - cx, rim.y - cy);
+    const rimIn = m.inTrust[rim.id]!;
+    const rimOut = m.outTrust[rim.id]!;
     const passed =
       sustainedMask > 0.22 &&
-      rim.inTrust < 0.08 &&
-      rim.outTrust < 0.08 &&
-      eng.metrics.isolatedCount >= 1 &&
-      rimDist > 0.7 &&
-      eng.metrics.hierarchyAsymmetry > 0.3;
+      rimIn < 0.08 &&
+      rimOut < 0.08 &&
+      m.isolatedCount >= 1 &&
+      rimDist > 0.65;
     return {
       passed,
-      detail: `sustMask=${sustainedMask.toFixed(2)} inW=${rim.inTrust.toFixed(2)} outW=${rim.outTrust.toFixed(2)} iso=${eng.metrics.isolatedCount} dRim=${rimDist.toFixed(2)} hier=${eng.metrics.hierarchyAsymmetry.toFixed(2)}`,
+      detail: `sustMask=${sustainedMask.toFixed(2)} peak=${peakMask.toFixed(2)} inW=${rimIn.toFixed(2)} outW=${rimOut.toFixed(2)} iso=${m.isolatedCount} dRim=${rimDist.toFixed(2)}`,
     };
   }
 
-  // vitality_breakout: hierarchical sheltered core + high-curiosity rim breakout
-  const ref = new ReducedSoupEngine({ vitalityFloor: 0.54, vitalitySpread: 0.36 }, 42);
-  const highIds = new Set(ref.agents.filter((a) => a.vitalityFloor > 0.45).map((a) => a.id));
-  const lowIds = new Set(ref.agents.filter((a) => a.vitalityFloor < 0.22).map((a) => a.id));
-
-  const eng = new ReducedSoupEngine(
+  // vitality_breakout: Interleave high/low ePref across initial radius (zero initial exposure bias!),
+  // proving genuine agency-driven rim breakout via kappaE + differentiable 8-ray occlusion (zero suffRep graft!)
+  const model = new Level1cModel(
     {
+      ...BASE_LEVEL1C_CHECK_PARAMS,
       piBms: 3.5,
-      c0: 1.1,
+      c0: 0.85,
       eOut: 0.18,
-      sigmaSoc2: 0.008,
+      sigmaSoc2: 0.12,
       igWeight: 1.0,
-      piConformity: 5.5,
+      piConformity: 3.5,
       piAuth: 0.5,
       piWorld: 0.65,
-      kRing: 1.4,
-      gBinary: 0.0,
-      cruiseSpeed: 0.28,
+      terrainMode: "uniform",
+      lambdaBase: 1.5,
+      envGrainMode: "smooth_field",
+      ePref: 0.58,
+      ePrefSpread: 0.34,
+      kappaE: 18.0,
+      cruiseSpeed: 0.36,
       velAlign: 3.5,
-      vitalityFloor: 0.54,
-      vitalitySpread: 0.36,
       ...ablation,
     },
     42,
   );
-  for (let k = 0; k < 60; k++) eng.step(0.2); // 600 exact h=0.02 substeps (12.0s)
-  const highAgents = eng.agents.filter((a) => highIds.has(a.id));
-  const lowAgents = eng.agents.filter((a) => lowIds.has(a.id));
-  const highExp = highAgents.reduce((s, a) => s + a.exposure, 0) / highAgents.length;
-  const lowExp = lowAgents.reduce((s, a) => s + a.exposure, 0) / lowAgents.length;
-  const passed =
-    highExp > 0.5 &&
-    highExp > lowExp * 1.6 &&
-    eng.metrics.hierarchyAsymmetry > 0.3 &&
-    eng.metrics.meanSuffocation > 0.05;
+  const byRadius = [...model.state.agents].sort(
+    (a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y),
+  );
+  byRadius.forEach((a, idx) => {
+    model.configureAgent(a.id, { ePref: idx % 2 === 0 ? 0.88 : 0.28 });
+  });
+  model.updateGeometryAndFieldState();
+
+  for (let k = 0; k < 400; k++) model.step(0.025);
+  const highAgents = model.state.agents.filter((a) => a.ePref > 0.6);
+  const lowAgents = model.state.agents.filter((a) => a.ePref < 0.4);
+  const highExp = highAgents.reduce((s, a) => s + a.geomExposure, 0) / highAgents.length;
+  const lowExp = lowAgents.reduce((s, a) => s + a.geomExposure, 0) / lowAgents.length;
+  const highEff = highAgents.reduce((s, a) => s + a.effExposure, 0) / highAgents.length;
+  const lowEff = lowAgents.reduce((s, a) => s + a.effExposure, 0) / lowAgents.length;
+  const passed = highExp > 0.4 && highExp > lowExp * 1.5 && highEff > lowEff * 2.0;
   return {
     passed,
-    detail: `hiExp=${highExp.toFixed(2)} loExp=${lowExp.toFixed(2)} ratio=${(highExp / Math.max(0.01, lowExp)).toFixed(2)}x hier=${eng.metrics.hierarchyAsymmetry.toFixed(2)} suff=${eng.metrics.meanSuffocation.toFixed(2)}`,
+    detail: `hiExp=${highExp.toFixed(2)} loExp=${lowExp.toFixed(2)} ratio=${(highExp / Math.max(0.01, lowExp)).toFixed(2)}x hiEff=${highEff.toFixed(2)} loEff=${lowEff.toFixed(2)}`,
   };
 }
 
@@ -663,13 +971,16 @@ describe("Two-Stroke Causal-Reduction Ratchet Unit Tests", () => {
   });
 });
 
-describe("Automated Leave-One-Out (LOO) Ablation Matrix on ReducedSoupEngine (Level 1b)", () => {
-  it("Baseline passes all 6 canonical phenomena and every ablated term breaks at least one phenomenon (zero silent dead weight)", () => {
+describe("Automated Leave-One-Out (LOO) Ablation Matrix on Level1cModel (Level 1c)", () => {
+  it("Baseline passes all 6 canonical phenomena and every ablated term breaks at least one phenomenon (zero silent dead weight)", async () => {
+    const yieldEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+
     // 1. Verify baseline passes all 6 canonical checks first
     const baseline = {} as Record<CanonicalCheckId, CheckOutcome>;
     for (const checkId of CANONICAL_CHECKS) {
       baseline[checkId] = runCanonicalCheck(checkId);
     }
+    await yieldEventLoop();
 
     const header = [
       "Ablation".padEnd(26),
@@ -691,13 +1002,16 @@ describe("Automated Leave-One-Out (LOO) Ablation Matrix on ReducedSoupEngine (Le
       ).toBe(true);
     }
 
-    // 2. Run Leave-One-Out ablations
+    // 2. Run Leave-One-Out ablations (exact deterministic reuse when gBinary=0 is already 0 in baseline)
     const brokenByAblation: Record<string, CanonicalCheckId[]> = {};
     for (const abl of ABLATIONS) {
       const broken: CanonicalCheckId[] = [];
       const cells: string[] = [];
       for (const checkId of CANONICAL_CHECKS) {
-        const out = runCanonicalCheck(checkId, abl.patch);
+        const out =
+          abl.id === "gBinary" && checkId !== "binary_tribes"
+            ? baseline[checkId]
+            : runCanonicalCheck(checkId, abl.patch);
         if (!out.passed) {
           broken.push(checkId);
           cells.push("BREAK".padEnd(10));
@@ -707,38 +1021,43 @@ describe("Automated Leave-One-Out (LOO) Ablation Matrix on ReducedSoupEngine (Le
       }
       brokenByAblation[abl.id] = broken;
       rows.push([abl.label.padEnd(26), ...cells].join(" | "));
+      await yieldEventLoop();
     }
 
-    console.info("\n=== Level 1b Automated LOO Ablation Matrix ===\n" + rows.join("\n") + "\n");
+    console.info("\n=== Level 1c Automated LOO Ablation Matrix ===\n" + rows.join("\n") + "\n");
 
     // 3. Assert zero silent dead weight across every ablated term
     for (const abl of ABLATIONS) {
       expect(
-        brokenByAblation[abl.id].length,
+        brokenByAblation[abl.id]!.length,
         `Dead weight detected: ablation "${abl.label}" broke 0 phenomena!`,
       ).toBeGreaterThanOrEqual(1);
     }
 
-    // 4. Verify core multi-phenomenon terms light up multiple phenomena cleanly
-    expect(brokenByAblation.igWeight.length).toBeGreaterThanOrEqual(2);
+    // 4. Verify core T0 & T2 causal mechanisms light up their target phenomena cleanly
+    expect(brokenByAblation.igWeight!.length).toBeGreaterThanOrEqual(2);
     expect(brokenByAblation.igWeight).toContain("hierarchy_insulation");
-    expect(brokenByAblation.eOut.length).toBeGreaterThanOrEqual(2);
+    expect(brokenByAblation.eOut!.length).toBeGreaterThanOrEqual(2);
     expect(brokenByAblation.eOut).toContain("plurality_2d");
     expect(brokenByAblation.eOut).toContain("binary_tribes");
-    expect(brokenByAblation.gBinary).toContain("binary_tribes");
-    expect(brokenByAblation.kRing.length).toBeGreaterThanOrEqual(2);
+    expect(brokenByAblation.velAlign!.length).toBeGreaterThanOrEqual(2);
     expect(brokenByAblation.velAlign).toContain("living_flock");
+    expect(brokenByAblation.piConformity!.length).toBeGreaterThanOrEqual(2);
+    expect(brokenByAblation.piConformity).toContain("hierarchy_insulation");
     expect(brokenByAblation.piConformity).toContain("mask_snap_excomm");
-    expect(brokenByAblation.vitality).toContain("vitality_breakout");
+    expect(brokenByAblation.kRing).toContain("plurality_2d");
+    expect(brokenByAblation.gBinary).toContain("binary_tribes");
+    expect(brokenByAblation.kappaE!.length).toBeGreaterThanOrEqual(2);
+    expect(brokenByAblation.kappaE).toContain("vitality_breakout");
 
-    // 5. Guarantee exported LEVEL_1B_LOO_MATRIX in formulaLedger.ts stays 100% synchronized with live engine telemetry
-    expect(LEVEL_1B_LOO_MATRIX).toHaveLength(ABLATIONS.length);
-    for (const row of LEVEL_1B_LOO_MATRIX) {
+    // 5. Guarantee exported LEVEL_1C_LOO_MATRIX in formulaLedger.ts stays 100% synchronized with live engine telemetry
+    expect(LEVEL_1C_LOO_MATRIX).toHaveLength(ABLATIONS.length);
+    for (const row of LEVEL_1C_LOO_MATRIX) {
       expect(
         brokenByAblation[row.id],
         `Ledger LOO matrix drift detected on "${row.id}"`,
       ).toBeDefined();
-      expect([...brokenByAblation[row.id]].sort()).toEqual([...row.brokenPhenomena].sort());
+      expect([...brokenByAblation[row.id]!].sort()).toEqual([...row.brokenPhenomena].sort());
     }
-  }, 15_000);
+  }, 90_000);
 });

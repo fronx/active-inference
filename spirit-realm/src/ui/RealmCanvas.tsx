@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { WebGL2Renderer } from "../lab/WebGL2Renderer.js";
+import type { WorldFrameSoA } from "../../../packages/aif-ts/src/runtime/protocol.js";
 import { beliefVecColor, beliefVecRGB, clamp } from "./colorMap.js";
 import type { ContextMenuPos } from "./ContextMenu.js";
 import { HoverTooltip } from "./HoverTooltip.js";
@@ -369,6 +371,19 @@ export function RealmCanvas({
   registerScreenToWorld,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const glRendererRef = useRef<WebGL2Renderer | null>(null);
+  const glFailedRef = useRef(false);
+  const glUploadRef = useRef<{
+    count: number;
+    gridN: number;
+    y: Float32Array;
+    vy: Float32Array;
+    zx: Float32Array;
+    zy: Float32Array;
+    lambda: Float32Array;
+    alpha: Float32Array;
+  } | null>(null);
   const draggingPatchRef = useRef(false);
   const draggingBeliefIdRef = useRef<number | null>(null);
   const paintingRef = useRef(false);
@@ -490,7 +505,7 @@ export function RealmCanvas({
   const drawFrame = useCallback((snap: RealmSnapshot) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d", { alpha: false });
+    const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
     latestSnapRef.current = snap;
@@ -522,6 +537,149 @@ export function RealmCanvas({
 
     const vp = getViewport(cw, ch, leftInset, snap.arenaRadius, camRef.current);
     vpRef.current = vp;
+
+    // Fast GPU path: WebGL2 Instanced rendering for large sparse crowds (N > 120 in space projection)
+    const useWebGL2 =
+      curProj === "space" && snap.soa !== undefined && snap.soa.count > 120;
+    const glCanvas = glCanvasRef.current;
+    if (useWebGL2 && glCanvas && snap.soa && !glFailedRef.current) {
+      if (glCanvas.style.display !== "block") glCanvas.style.display = "block";
+      if (!glRendererRef.current) {
+        try {
+          glRendererRef.current = new WebGL2Renderer(glCanvas);
+        } catch {
+          glFailedRef.current = true;
+          glCanvas.style.display = "none";
+        }
+      }
+      const glRend = glRendererRef.current;
+      if (glRend) {
+        const src = snap.soa;
+        const N = src.count;
+        const gN = src.grid?.gridN ?? 0;
+        if (
+          !glUploadRef.current ||
+          glUploadRef.current.count !== N ||
+          glUploadRef.current.gridN !== gN
+        ) {
+          glUploadRef.current = {
+            count: N,
+            gridN: gN,
+            y: new Float32Array(N),
+            vy: new Float32Array(N),
+            zx: new Float32Array(gN * gN),
+            zy: new Float32Array(gN * gN),
+            lambda: new Float32Array(gN * gN),
+            alpha: new Float32Array(gN * gN),
+          };
+        }
+        const up = glUploadRef.current;
+        for (let i = 0; i < N; i++) {
+          up.y[i] = -src.y[i]!;
+          up.vy[i] = -src.vy[i]!;
+        }
+        if (src.grid && gN >= 2) {
+          for (let gy = 0; gy < gN; gy++) {
+            const dstRow = (gN - 1 - gy) * gN;
+            const srcRow = gy * gN;
+            up.zx.set(src.grid.zx.subarray(srcRow, srcRow + gN), dstRow);
+            up.zy.set(src.grid.zy.subarray(srcRow, srcRow + gN), dstRow);
+            up.lambda.set(src.grid.lambda.subarray(srcRow, srcRow + gN), dstRow);
+            up.alpha.set(src.grid.alpha.subarray(srcRow, srcRow + gN), dstRow);
+          }
+        }
+        const glSoa: WorldFrameSoA = {
+          ...src,
+          y: up.y,
+          vy: up.vy,
+          ...(src.grid
+            ? {
+                grid: {
+                  ...src.grid,
+                  zx: up.zx,
+                  zy: up.zy,
+                  lambda: up.lambda,
+                  alpha: up.alpha,
+                },
+              }
+            : {}),
+        };
+        const safeArena = Math.max(snap.arenaRadius, 0.25);
+        const glBaseScale = (Math.max(1, Math.min(cw, ch)) * 0.43) / safeArena;
+        const glCam = {
+          centerX: (cw * 0.5 - vp.cx) / vp.scale,
+          centerY: (vp.cy - ch * 0.5) / vp.scale,
+          zoom: vp.scale / Math.max(1e-6, glBaseScale),
+        };
+        glRend.render(glSoa, {
+          camera: glCam,
+          arenaRadius: snap.arenaRadius,
+          commCutActive: snap.commCut,
+          selectedAgentId: selIds.length > 0 ? selIds[selIds.length - 1]! : null,
+          showGrid: true,
+          showEdges: !snap.commCut,
+          showForces: false,
+          breakdown: null,
+        });
+
+        // Sync display coords for hit-testing & lightweight 2D overlay (reticles, patch, marquee, brush)
+        const disp = dispRef.current;
+        if (disp.x.length < N) {
+          disp.x = new Float64Array(N);
+          disp.y = new Float64Array(N);
+          disp.tx = new Float64Array(N);
+          disp.ty = new Float64Array(N);
+        }
+        for (let i = 0; i < N; i++) {
+          disp.x[i] = src.x[i]!;
+          disp.y[i] = src.y[i]!;
+          disp.tx[i] = src.x[i]!;
+          disp.ty[i] = src.y[i]!;
+        }
+        disp.initCount = N;
+
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, targetW, targetH);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        if (snap.patch.active) {
+          const [px, py] = toScreen(snap.patch.x, snap.patch.y, vp);
+          const prPx = snap.patch.radius * vp.scale;
+          const [rr, rg, rb] = beliefVecRGB(snap.patch.bx, snap.patch.by);
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = selEnt?.kind === "reality" ? "#ffffff" : "rgba(226, 232, 240, 0.52)";
+          ctx.lineWidth = selEnt?.kind === "reality" ? 1.8 : 1.2;
+          ctx.beginPath();
+          ctx.arc(px, py, prPx, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = `rgb(${rr}, ${rg}, ${rb})`;
+          ctx.beginPath();
+          ctx.arc(px, py, 8.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#f8fafc";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (marqueeRef.current.active) {
+          const m = marqueeRef.current;
+          ctx.save();
+          ctx.fillStyle = "rgba(56, 189, 248, 0.10)";
+          ctx.strokeStyle = "rgba(125, 211, 252, 0.72)";
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([4, 3]);
+          ctx.fillRect(Math.min(m.x0, m.x1), Math.min(m.y0, m.y1), Math.abs(m.x1 - m.x0), Math.abs(m.y1 - m.y0));
+          ctx.strokeRect(Math.min(m.x0, m.x1), Math.min(m.y0, m.y1), Math.abs(m.x1 - m.x0), Math.abs(m.y1 - m.y0));
+          ctx.restore();
+        }
+        return;
+      }
+    } else if (glCanvas && glCanvas.style.display !== "none") {
+      glCanvas.style.display = "none";
+    }
 
     // 1. Level-1 Cached Deep-Indigo Bioluminescent Soup Backdrop + 44px Micro-Dot Grid
     const bgKey = `${cw}x${ch}@${dpr}:${leftInset}:soup1`;
@@ -1212,6 +1370,13 @@ export function RealmCanvas({
   }, [registerScreenToWorld]);
 
   useEffect(() => {
+    return () => {
+      glRendererRef.current?.dispose();
+      glRendererRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     drawFrame(snapshot);
   }, [
     drawFrame,
@@ -1483,7 +1648,7 @@ export function RealmCanvas({
     const sy = e.clientY - rect.top;
     const oldCam = camRef.current;
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    const nextZoom = clamp(oldCam.zoom * factor, 0.5, 6.0);
+    const nextZoom = clamp(oldCam.zoom * factor, 0.5, 16.0);
     const vp = vpRef.current;
     const wx = (sx - vp.cx) / vp.scale;
     const wy = (sy - vp.cy) / vp.scale;
@@ -1524,6 +1689,11 @@ export function RealmCanvas({
 
   return (
     <>
+      <canvas
+        ref={glCanvasRef}
+        className="realm-canvas"
+        style={{ display: "none", pointerEvents: "none" }}
+      />
       <canvas
         ref={canvasRef}
         className={`realm-canvas${paintActive && projection === "space" ? " paint-cursor" : ""}`}

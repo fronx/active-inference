@@ -28,6 +28,7 @@ function level1cTrustCurveConstants(c: DidacticControls) {
   return {
     piBms: p.piBms ?? 2.0,
     c0: p.c0 ?? 0.65,
+    eOut: p.eOut ?? 0.08,
     igWeight: p.igWeight ?? 1.0,
     sigmaSoc2: p.sigmaSoc2 ?? 0.5,
   };
@@ -50,8 +51,8 @@ export function buildLevel1cExplainer(
       return {
         title: "Contact with outside reality",
         plain: [
-          "Besides listening to peers, agents sample local world states within their horizon. Agents on the outer rim see further into the world, while sheltered insiders are blocked by neighboring bodies.",
-          "This slider also raises each agent's natural openness gate, deciding how strongly outside reality pulls on belief.",
+          "Besides listening to peers, agents sample local world states within their horizon: exposed rim agents see further into the world, while sheltered insiders are blocked by neighboring bodies. (By contrast, manually placed Reality ◎ patches act as direct-contact counter-evidence that bypasses shelter and voluntary gating.)",
+          "This slider sets both world precision (Π_w) and each agent's baseline openness prior (g_0), while every agent still adapts its active sensory gate g_i continuously via ∇_g F_i.",
         ],
         low: "The group is sheltered. Beliefs are driven almost purely by peers.",
         high: "Outside evidence hits hard on exposed edges and keeps beliefs anchored to the world.",
@@ -82,12 +83,13 @@ export function buildLevel1cExplainer(
             </>
           ),
           symbols: [
-            { sym: <MVar v="Π" sub="w" />, meaning: "Precision weight given to local world observations.", now: piWorldBase.toFixed(2) },
+            { sym: <MVar v="Π" sub="w" />, meaning: "World observation precision (set by this slider).", now: piWorldBase.toFixed(2) },
+            { sym: <MVar v="g" sub="0" />, meaning: "Baseline openness prior in κ_g KL(g_i ‖ g_0) (also set by this slider).", now: `${Math.round((p.g0 ?? 0.55) * 100)}%` },
             { sym: <MVar v="e" sub="geom" />, meaning: "Geometric horizon openness (0 if surrounded, ~1 on outer edge).", now: `${Math.round(agent.geomExposure * 100)}%` },
-            { sym: <MVar v="g" sub="i" />, meaning: "Active sensory gate chosen by agent i.", now: `${Math.round(agent.gate * 100)}%` },
-            { sym: <MVar v="z" vec />, meaning: "Local mutable world field vector at position x_i." },
+            { sym: <MVar v="g" sub="i" />, meaning: "Active sensory gate adapted continuously by agent i via ∇_g F_i.", now: `${Math.round(agent.gate * 100)}%` },
+            { sym: <MVar v="z" vec />, meaning: "Local mutable world field vector at position x_i (gated by e_geom · g_i)." },
           ],
-          fits: "Connects the World box (η) through horizon geometry and active gate g_i into Sensation (o).",
+          fits: "Connects the World box (η) through horizon geometry e_geom and active gate g_i (anchored by prior g_0) into Sensation (o). Exogenous Reality ◎ patches add an ungated direct-contact shock.",
         },
       };
 
@@ -150,15 +152,19 @@ export function buildLevel1cExplainer(
     case "intolerance": {
       const lo = didacticControlsToLevel1cPatch({ disagreementSensitivity: 0 });
       const hi = didacticControlsToLevel1cPatch({ disagreementSensitivity: 1 });
-      const at = (pi: number, c0: number) => (d: number) => sigmoid(clamp(c0 - 0.5 * pi * d * d, -5.5, 5.5));
+      const at = (pi: number, c0: number, eOut: number) => (d: number) => {
+        const errB = 0.5 * pi * d * d;
+        const psi = 1 - Math.exp(-errB);
+        return sigmoid(clamp(c0 - errB + eOut * psi, -5.5, 5.5));
+      };
       return {
         title: "Sensitivity to disagreement",
         plain: [
-          "Each agent compares a neighbor's public speech against its own private belief. Large prediction error lowers Bayesian model-selection trust W_ij.",
-          "At high sensitivity, even small differences snap trust shut and smooth repulsion pushes disagreeing camps apart in space.",
+          "Each agent scores a neighbor's public speech against its own private belief (errB = ½ Π_bms ‖b_i − s_j‖²). Large prediction error drives Bayesian model-selection trust W_ij down relative to baseline social affinity C_0.",
+          "Once trust closes, the Welsch out-group clash term (1 − W_ij) E_out (1 − exp(−errB)) takes over — creating smooth spatial repulsion (−∇_x F_soc) that separates disagreeing camps without any hardcoded shunning rule.",
         ],
         low: "Disagreement rarely breaks trust; diverse views stay in one community.",
-        high: "Tiny gaps break trust and separate the room into hardened bubbles.",
+        high: "Tiny gaps snap trust shut and Welsch out-group clash pushes camps into hardened bubbles.",
         chart: (
           <MiniCurve
             domain={[0, 1.5]}
@@ -170,9 +176,9 @@ export function buildLevel1cExplainer(
               { x: 1.5, label: "opposite" },
             ]}
             curves={[
-              { fn: at(lo.piBms!, lo.c0!), label: "thick-skinned" },
-              { fn: at(hi.piBms!, hi.c0!), label: "thin-skinned" },
-              { fn: at(tc.piBms, tc.c0), label: `your setting (${Math.round(controls.disagreementSensitivity * 100)}%)`, emphasis: true },
+              { fn: at(lo.piBms ?? 1.2, lo.c0 ?? tc.c0, lo.eOut ?? 0.04), label: "thick-skinned" },
+              { fn: at(hi.piBms ?? 11.0, hi.c0 ?? tc.c0, hi.eOut ?? 0.92), label: "thin-skinned" },
+              { fn: at(tc.piBms, tc.c0, tc.eOut), label: `your setting (${Math.round(controls.disagreementSensitivity * 100)}%)`, emphasis: true },
             ]}
           />
         ),
@@ -181,30 +187,28 @@ export function buildLevel1cExplainer(
         math: {
           formula: (
             <>
-              <MVar v="W" sub="ij" />
+              <MVar v="F" sub="soc" />
               <MOp>=</MOp>
-              <MVar v="σ" roman />(
-              <MVar v="ℓ" sub="prior" />
+              <MFrac num="1" den={<MVar v="Z" sub="0" />} compact />
+              <MOp>Σ</MOp>
+              <MVar v="K" sub="ij" />
+              [
+              <MVar v="W" sub="ij" />
+              (<MVar v="errB" roman /><MOp>−</MOp><MVar v="C" sub="0" />)
               <MOp>+</MOp>
-              <MVar v="K" sub="ij" />(
-              <MVar v="C" sub="0" />
-              <MOp>−</MOp>
-              <MFrac num="1" den="2" compact />
-              <MVar v="Π" sub="bms" />
-              <MNorm>
-                <MVar v="b" sub="i" vec />
-                <MOp>−</MOp>
-                <MVar v="s" sub="j" vec />
-              </MNorm>
-              ))
+              (1<MOp>−</MOp><MVar v="W" sub="ij" />)
+              <MVar v="E" sub="out" />
+              (1<MOp>−</MOp><MOp>exp</MOp>(<MOp>−</MOp><MVar v="errB" roman />))
+              ]
             </>
           ),
           symbols: [
-            { sym: <MVar v="Π" sub="bms" />, meaning: "Precision on belief-speech mismatch.", now: tc.piBms.toFixed(1) },
-            { sym: <MVar v="C" sub="0" />, meaning: "Baseline social trust tolerance.", now: tc.c0.toFixed(2) },
-            { sym: <MVar v="W" sub="ij" />, meaning: "Markov-blanket gate from peer j into belief i.", now: `avg ${agent.outTrust.toFixed(2)}` },
+            { sym: <MVar v="Π" sub="bms" />, meaning: "Precision on belief-speech mismatch in errB = ½ Π_bms ‖b_i − s_j‖².", now: tc.piBms.toFixed(1) },
+            { sym: <MVar v="E" sub="out" />, meaning: "Welsch out-group clash weight driving smooth spatial repulsion when W_ij → 0.", now: tc.eOut.toFixed(2) },
+            { sym: <MVar v="C" sub="0" />, meaning: "Baseline social affinity (held constant, not pulled down by this slider).", now: tc.c0.toFixed(2) },
+            { sym: <MVar v="W" sub="ij" />, meaning: "Markov-blanket trust gate from peer j into belief i.", now: `avg ${agent.outTrust.toFixed(2)}` },
           ],
-          fits: "Runs on every peer connection across the Markov blanket (Sensation o), descending KL + expected error.",
+          fits: "Runs on every peer connection across the Markov blanket (Sensation o), descending KL(W_ij ‖ π_ij) plus in-group error and Welsch out-group clash.",
         },
       };
     }
@@ -222,11 +226,11 @@ export function buildLevel1cExplainer(
       return {
         title: "Defer to the certain",
         plain: [
-          "Through 2D Bayesian Information Gain, unsure agents gain more information from hearing a confident peer than vice versa — while confident insiders gain little from noisy outer peers.",
-          "Turning this up deepens epistemic asymmetry and lets self-organized hierarchies form without any hardcoded leader role.",
+          "Certainty differences (σ_i²) emerge directly from the environment: exposed rim agents experience empirical world surprise that raises σ_i², while sheltered insiders are shielded from outside volatility and reinforced by confirming peer precision, pulling σ_i² down.",
+          "Through 2D Bayesian Information Gain, unsure agents gain more information from hearing a confident peer than vice versa. Turning this up deepens that epistemic asymmetry, closing the feedback loop that builds self-organized hierarchies without any hardcoded leader role.",
         ],
-        low: "High social noise floor: every voice weighs nearly equally regardless of certainty.",
-        high: "Strong information-gain asymmetry: sheltered low-variance nodes anchor tiers below them.",
+        low: "High social skepticism floor: every voice weighs nearly equally regardless of certainty.",
+        high: "Strong information-gain asymmetry: sheltered low-variance insiders anchor tiers below them.",
         chart: (
           <MiniCurve
             domain={[-2, 2]}
@@ -238,8 +242,8 @@ export function buildLevel1cExplainer(
               { x: 2, label: "much surer" },
             ]}
             curves={[
-              { fn: at(lo.igWeight!, lo.sigmaSoc2!), label: "equal voices" },
-              { fn: at(hi.igWeight!, hi.sigmaSoc2!), label: "full deference" },
+              { fn: at(lo.igWeight ?? 0.25, lo.sigmaSoc2 ?? 2.2), label: "equal voices" },
+              { fn: at(hi.igWeight ?? 1.4, hi.sigmaSoc2 ?? 0.008), label: "full deference" },
               { fn: at(tc.igWeight, tc.sigmaSoc2), label: `your setting (${Math.round(controls.certaintyDeference * 100)}%)`, emphasis: true },
             ]}
           />
@@ -263,9 +267,9 @@ export function buildLevel1cExplainer(
           symbols: [
             { sym: <MVar v="IG" sub="ij" roman />, meaning: "Exact 2D Gaussian Bayesian information gain of i from j." },
             { sym: <MVar v="σ" sub="soc" sup="2" />, meaning: "Social certainty skepticism floor.", now: tc.sigmaSoc2.toFixed(3) },
-            { sym: <MVar v="σ" sub="i" sup="2" />, meaning: "Agent i's posterior uncertainty.", now: agent.sigma2.toFixed(2) },
+            { sym: <MVar v="σ" sub="i" sup="2" />, meaning: "Agent i's posterior uncertainty (empirical world surprise / sheltered peer precision).", now: agent.sigma2.toFixed(2) },
           ],
-          fits: "Sets the Bernoulli KL prior π_ij in social belief selection (zero heuristic certainty multiplier).",
+          fits: "Sets the Bernoulli KL prior π_ij in social belief selection. Because σ_i² rises with empirical world surprise on exposed rims and falls with sheltered peer precision in occluded cores, IG asymmetry drives self-organized hierarchies with zero hardcoded leader role.",
         },
       };
     }
@@ -309,10 +313,11 @@ export function buildLevel1cExplainer(
       return {
         title: "Pressure to fit in",
         plain: [
-          "What an agent says out loud (s_i) does not have to equal what it believes privately (b_i). With strong conformity pressure, agents mask dissenting beliefs behind compliant public speech.",
+          "What an agent says out loud (s_i) does not have to equal what it believes privately (b_i). With strong conformity pressure (Π_c) relative to authenticity (Π_auth), agents mask dissenting beliefs behind compliant public speech.",
+          "High conformity pressure relative to authenticity also lowers speech authorship J_auth = Π_auth / (Π_auth + Π_c Σ K W / Z_0), which naturally slows agent cruising speed (v_pref = v_max A_aim J_auth) so high-conformity hierarchies settle and park without any hardcoded freeze switch.",
         ],
-        low: "High authenticity: public speech mirrors private conviction.",
-        high: "Strong conformity mask: outer members echo trusted leaders while secretly disagreeing.",
+        low: "High authenticity: public speech mirrors private conviction and flocks cruise freely.",
+        high: "Strong conformity mask: outer members echo trusted leaders while secretly disagreeing, and lowered J_auth naturally parks the hierarchy.",
         liveDiagram: <PerceptionVsActionSvg agent={agent} snapshot={snapshot} />,
         tryLabel: sc.label,
         onTry: () => onTry(key),
@@ -325,9 +330,9 @@ export function buildLevel1cExplainer(
               <MVar v="Π" sub="auth" />
               <MNorm><MVar v="s" sub="i" vec /><MOp>−</MOp><MVar v="b" sub="i" vec /></MNorm>
               <MOp>+</MOp>
-              <MFrac num="1" den="2" compact />
-              <MVar v="Π" sub="c" />
+              <MFrac num={<MVar v="Π" sub="c" />} den={<>2<MVar v="Z" sub="0" /></>} compact />
               <MOp>Σ</MOp>
+              <MVar v="K" sub="ij" />
               <MVar v="W" sub="ij" />
               <MNorm><MVar v="s" sub="i" vec /><MOp>−</MOp><MVar v="s" sub="j" vec /></MNorm>
             </>
@@ -335,9 +340,10 @@ export function buildLevel1cExplainer(
           symbols: [
             { sym: <MVar v="Π" sub="c" />, meaning: "Trusted-peer conformity precision.", now: (p.piConformity ?? 0.3).toFixed(2) },
             { sym: <MVar v="Π" sub="auth" />, meaning: "Internal authenticity precision.", now: (p.piAuth ?? 1.25).toFixed(2) },
+            { sym: <MVar v="J" sub="auth" />, meaning: "Speech authorship Π_auth / (Π_auth + Π_c Σ K W / Z_0) scaling v_pref = v_max A_aim J_auth." },
             { sym: <MVar v="mask" roman />, meaning: "Normalized split between b_i and s_i.", now: `${Math.round(agent.maskGap * 100)}%` },
           ],
-          fits: "Balances internal integrity against social friction inside Action (a).",
+          fits: "Balances internal integrity against social friction inside Action (a); its equilibrium Jacobian J_auth = ∂s_i*/∂b_i couples conformity directly to cruising speed with zero hardcoded freeze switch.",
         },
       };
 
@@ -345,10 +351,10 @@ export function buildLevel1cExplainer(
       return {
         title: "Need for agency",
         plain: [
-          "In Level 1c, agents care about actually making a difference — either by shaping their corner of the physical world (R_world) or moving their peers (R_social).",
-          "When an agent's counterfactual empowerment falls below its target need, an empowerment deficit drives outreach toward convertible outsiders or movement toward open soft ground.",
+          "In Level 1c, agents care about actually making a difference — either by shaping their corner of the physical world (counterfactual work ΔΦ) or moving peers who listen to them (Kalman social reach R_soc).",
+          "When an agent's empowerment E_i falls below its target appetite E_pref, an agency deficit drives outreach toward convertible outsiders or movement toward open soft ground. Setting this slider to 0% sets κ_E = 0, truly disabling the agency deficit drive.",
         ],
-        low: "No agency drive: agents passively settle without seeking causal impact.",
+        low: "At 0% (κ_E = 0), the agency deficit drive is fully disabled; agents settle without seeking causal impact.",
         high: "Strong agency deficit drive: evangelists seek unsure converts and craft teams sculpt the world.",
         liveDiagram: <AgencySourceBars agent={agent} />,
         tryLabel: sc.label,
@@ -364,11 +370,11 @@ export function buildLevel1cExplainer(
             </>
           ),
           symbols: [
-            { sym: <MVar v="E" sub="i" />, meaning: "Agent i's marginal world + social empowerment.", now: `${Math.round(agent.empowerment * 100)}%` },
-            { sym: <MVar v="E" sub="pref" />, meaning: "Target empowerment appetite.", now: `${Math.round((p.ePref ?? 0.55) * 100)}%` },
-            { sym: <MVar v="κ" sub="E" />, meaning: "Agency deficit precision.", now: (p.kappaE ?? 10).toFixed(1) },
+            { sym: <MVar v="E" sub="i" />, meaning: "Agent i's empowerment A_aim tanh(γ_w Σ w_A ΔΦ_ig + w_soc R_soc,i) over world work and social reach.", now: `${Math.round(agent.empowerment * 100)}%` },
+            { sym: <MVar v="E" sub="pref" />, meaning: "Target empowerment appetite.", now: `${Math.round((p.ePref ?? 0.51) * 100)}%` },
+            { sym: <MVar v="κ" sub="E" />, meaning: "Agency deficit precision (0 at 0%, truly disabling F_E).", now: (p.kappaE ?? 0).toFixed(1) },
           ],
-          fits: "Pure active-inference counterfactual empowerment across both World crafting and Social persuasion.",
+          fits: "An explicit T2 homeostatic agency prior inside Model (μ) over counterfactual world work (ΔΦ) and precision-normalized Kalman social reach (R_soc), analytically differentiated in ∇_x F_i and ∇_g F_i.",
         },
       };
   }

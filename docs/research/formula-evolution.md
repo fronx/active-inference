@@ -78,26 +78,27 @@ Running `checkStrokeRatchet` across the reduction lineage demonstrates both the 
 
 ---
 
-## 4. Causality Matrix: Live 7×6 LOO Ablation (`level_1b`) & Pass-1 Scorecard
+## 4. Causality Matrix: Live 7×6 LOO Ablation (`Level1cModel`) & Pass-1 Scorecard
 
 ![Causal Ablation Matrix and Level 1c Pass-1 Probe Scorecard](assets/formula-causality-matrix.svg)
 
-### Live Leave-One-Out (LOO) Ablation Matrix on `ReducedSoupEngine` (`level_1b`)
-Every cell below is **verified live cell-for-cell** against `ReducedSoupEngine` during `vitest run` in [`formulaRatchet.test.ts`](../../spirit-realm/src/engine/formulaRatchet.test.ts):
+### Live Leave-One-Out (LOO) Ablation Matrix on `Level1cModel` (Level 1c)
+Following the retirement of `reducedEngine.ts` (kept as a historical Pareto record in `HISTORICAL_MILESTONES`), the automated Leave-One-Out ablation matrix runs directly on [`Level1cModel`](../../spirit-realm/src/models/level1cModel.ts) (with its reduced 3-constant Laplace-curvature $\sigma_i^2$ update and zero `T3` grafts). Every cell below is **verified live cell-for-cell** against `LEVEL_1C_LOO_MATRIX` during `vitest run` in [`formulaRatchet.test.ts`](../../spirit-realm/src/engine/formulaRatchet.test.ts):
 
 | Ablated Term | Tier | Living Flock | 2D Plurality | Binary Tribes | Kalman Hier. | Mask→Excomm | Vitality Break | Breadth (Row Sum) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| **`KL(W \|\| IG_2D) = 0`** | `T0` | ok | ok | ok | **BREAK** | **BREAK** | **BREAK** | **3** |
+| **`KL(W \|\| IG_2D) = 0`** | `T0` | **BREAK** | ok | ok | **BREAK** | ok | ok | **2** |
 | **`Welsch E_out = 0`** | `T0` | ok | **BREAK** | **BREAK** | ok | ok | ok | **2** |
-| **`Vel Alignment = 0`** | `T0` | **BREAK** | ok | **BREAK** | ok | ok | ok | **2** |
-| **`Conformity Pi_c = 0`** | `T0` | ok | ok | ok | **BREAK** | **BREAK** | ok | **2** |
-| **`Conviction Ring k_ring = 0`** | `T2` | ok | **BREAK** | **BREAK** | ok | **BREAK** | ok | **3** |
+| **`Vel Alignment = 0`** | `T0` | **BREAK** | **BREAK** | **BREAK** | ok | ok | ok | **3** |
+| **`Conformity Pi_c = 0`** | `T0` | ok | **BREAK** | ok | **BREAK** | **BREAK** | ok | **3** |
+| **`Conviction Ring k_ring = 0`** | `T2` | ok | **BREAK** | ok | ok | ok | ok | **1** |
 | **`Binary Prior g_bin = 0`** | `T2` | ok | ok | **BREAK** | ok | ok | ok | **1** |
-| **`Vitality Floor/Spread = 0`** | `T3` | ok | ok | ok | ok | ok | **BREAK** | **1** |
+| **`Agency Deficit κ_E = 0`** | `T2` | **BREAK** | **BREAK** | ok | ok | ok | **BREAK** | **3** |
 
 **Key Structural Takeaways:**
-1. **Zero silent dead weight:** All 7 ablated terms break at least one verified phenomenon.
-2. **Unification breadth tracks provenance tier:** Core `T0_PURE_VFE` terms (`IG_2D`, Welsch `E_out`, velocity alignment, conformity) each unify **2–3 distinct phenomena**, whereas `Level 1b`'s `T3_GRAFT_DEBT` vitality/suffocation graft unifies only **1** phenomenon (`vitality_breakout`) — empirical confirmation that narrow single-phenomenon terms are prime targets for causal reduction.
+1. **Zero silent dead weight & zero `T3` rows:** All 7 ablated terms on `Level1cModel` belong purely to `T0_PURE_VFE` or `T2_EXPLICIT_PRIOR` and break at least one verified canonical phenomenon — and **every single `T0_PURE_VFE` term unifies 2–3 phenomena**.
+2. **Causal unification replaces narrow debt:** Replacing `Level 1b`'s narrow `T3_GRAFT_DEBT` vitality/suffocation graft (which broke only 1 phenomenon) with `Level 1c`'s variational `T2` `agency_empowerment` term (`kappaE`) jumps unification breadth from **1 → 3** across the canonical checks (`living_flock` cohesion, `plurality_2d` segregation, and zero-initial-bias `vitality_breakout` rim sorting), while also driving solo/team niche selection, crowd alienation, and evangelical outreach across Probes 1–4.
+3. **Isolated vs. unifying priors:** Explicit regime-shaping `T2` priors (`Conviction Ring k_ring` for 2D plurality conviction magnitude, `Binary Prior g_bin` for $\pm \mathbf{e}_1$ binary polarization) stay sharply isolated (`breadth = 1`), whereas core `T0` VFE channels (`KL(W || IG_2D)`, `Welsch E_out`, `Vel Alignment`, `Conformity Pi_c`) and `Agency Deficit κ_E` each unify **2–3 distinct emergent phenomena**.
 
 ---
 

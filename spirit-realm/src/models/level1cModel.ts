@@ -10,14 +10,15 @@
  *       1. `social_belief_bms`       — pairwise BMS belief/velocity VFE + Welsch clash + IG_2D Bernoulli KL
  *       2. `social_conformity`       — trusted-peer public speech conformity precision
  *       3. `sensory_gate_kl`         — active sensory gate Bernoulli KL prior `kappa_g * KL(g || g_0)`
- *       4. `agency_empowerment`      — counterfactual marginal actualized-work `DeltaPhi` + precision-normalized Kalman social responsiveness
- *       5. `kinetic_self_propulsion` — zero-constant epistemic & speech-authorship kinetic speed prior `vPref = cruiseSpeed * A_aim * J_auth`
- *       6. `authenticity_cost`       — speech-belief authenticity precision `0.5 * Pi_auth * ||s - b||^2`
+ *       4. `authenticity_cost`       — speech-belief authenticity precision `0.5 * Pi_auth * ||s - b||^2`
+ *       + auxiliary `laplace_posterior_variance` — 3-constant empirical-Bayes variance over exact curvature `P_bel,i`
  *   - `T1_WORLD_PHYSICS`:
- *       7. `world_likelihood`        — gated 8-ray C^3 `cos^4` directional horizon transmittance world error (+ optional patch)
- *       8. `body_space_arena`        — solid-body exclusion, personal spacing, soft arena & belief bounds
+ *       5. `world_likelihood`        — gated 8-ray C^3 `cos^4` directional horizon transmittance world error (+ direct-contact exogenous patch)
+ *       6. `body_space_arena`        — solid-body exclusion, personal spacing, soft arena & belief bounds
  *       + auxiliary `SpatialGridField` pure linear substrate `dz_g/dt`
  *   - `T2_REGIME_PRIOR`:
+ *       7. `agency_empowerment`      — counterfactual marginal actualized-work `DeltaPhi` + precision-normalized Kalman social responsiveness
+ *       8. `kinetic_self_propulsion` — zero-constant epistemic & speech-authorship kinetic speed prior `vPref = cruiseSpeed * A_aim * J_auth`
  *       9. `identity_anchor`         — slow personal identity anchor `0.5 * Pi_self * ||b - b_0||^2`
  *      10. `conviction_ring`         — isotropic 2D stance-conviction ring `0.25 * k_ring * (||b||^2 - r_0^2)^2`
  *      11. `binary_worldview`        — optional C^inf double-well binary worldview prior
@@ -47,7 +48,6 @@ import {
 } from "../../../packages/aif-ts/src/dsl/energy.js";
 import {
   SpatialGridField,
-  type SpatialFieldSource,
 } from "../../../packages/aif-ts/src/dsl/field.js";
 import {
   bayesianInfoGain,
@@ -970,11 +970,11 @@ export function buildLevel1cEnergy(
       },
     }),
 
-    // 4. T0_PURE_AIF: Counterfactual Marginal Actualized-Work + Precision-Normalized Kalman Empowerment Deficit
+    // 4. T2_REGIME_PRIOR: Counterfactual Marginal Actualized-Work + Precision-Normalized Kalman Empowerment Deficit
     defineEnergyTerm({
       id: "agency_empowerment",
       label: "Counterfactual Work & Kalman Empowerment Deficit",
-      provenance: "T0_PURE_AIF",
+      provenance: "T2_REGIME_PRIOR",
       dof: 1,
       equation:
         "0.5 * kappa_E * [max(0, E_pref,i - A_aim,i * tanh(gamma_w * sum w_A * DeltaPhi_ig + w_soc * R_soc,i))]^2",
@@ -1170,11 +1170,11 @@ export function buildLevel1cEnergy(
       },
     }),
 
-    // 5. T0_PURE_AIF: Generalized-Coordinates Zero-Constant Kinetic Self-Propulsion
+    // 5. T2_REGIME_PRIOR: Generalized-Coordinates Zero-Constant Kinetic Self-Propulsion
     defineEnergyTerm({
       id: "kinetic_self_propulsion",
       label: "Zero-Constant Epistemic & Authorship Kinetic Speed",
-      provenance: "T0_PURE_AIF",
+      provenance: "T2_REGIME_PRIOR",
       dof: 1,
       equation: "0.25 * k_v * (||v_i||^2 - (v_max * A_aim,i * J_auth,i)^2)^2",
       phenomena: ["living_flock", "plurality_2d", "hierarchy_insulation", "adaptive_tracking"],
@@ -1475,9 +1475,26 @@ export function buildLevel1cEnergy(
     }),
   ];
 
+  const laplaceVarianceAux: ProvenanceTermDescriptor = {
+    id: "laplace_posterior_variance",
+    label: "Laplace-Curvature Empirical-Bayes Posterior Variance",
+    equation:
+      "sigma_i^2 -> clamp((sigma_min^2 + pi_w*(0.19 + 2.2*err_w) + 0.75*(Pi_bms/Z_0)*sum K*W*||b_i - s_j||^2 + err_patch) / P_bel,i)",
+    provenance: "T0_PURE_AIF",
+    dof: 3,
+    exactGrad: false,
+    phenomena: [
+      "hierarchy_insulation",
+      "mask_snap_excomm",
+      "vitality_breakout",
+      "evangelical_outreach",
+      "purity_vs_actualization",
+    ],
+  };
+
   return new CompositeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad>(
     terms,
-    [field.describeProvenance()],
+    [field.describeProvenance(), laplaceVarianceAux],
     {
       id: "spirit_realm_level1c_vfe",
       label: "Level 1c Zero-Graft-Debt Variational Free Energy",
@@ -1683,15 +1700,13 @@ export class Level1cModel {
   private nX: Float64Array;
   private nY: Float64Array;
   private nEll: Float64Array | null;
+  private dGeomDx: Float64Array;
+  private dGeomDy: Float64Array;
+  private pairK: Float64Array | null;
+  private readonly gaussWx: Float64Array;
+  private readonly gaussWy: Float64Array;
   private readonly gridSx: Float64Array;
   private readonly gridSy: Float64Array;
-  private sourcesBuf: Array<{
-    x: number;
-    y: number;
-    sx: number;
-    sy: number;
-    couplingWeight: number;
-  }>;
   private pinnedBeliefId: number | null = null;
   private draggedConfidence: { ids: Set<number>; sigma2: number } | null = null;
   private loopEnabled = true;
@@ -1830,15 +1845,13 @@ export class Level1cModel {
     this.nX = new Float64Array(n);
     this.nY = new Float64Array(n);
     this.nEll = !sparseMode ? new Float64Array(n * n) : null;
+    this.dGeomDx = new Float64Array(n);
+    this.dGeomDy = new Float64Array(n);
+    this.pairK = !sparseMode ? new Float64Array(n * n) : null;
+    this.gaussWx = new Float64Array(field.gridN);
+    this.gaussWy = new Float64Array(field.gridN);
     this.gridSx = new Float64Array(field.cellCount);
     this.gridSy = new Float64Array(field.cellCount);
-    this.sourcesBuf = Array.from({ length: n }, () => ({
-      x: 0,
-      y: 0,
-      sx: 0,
-      sy: 0,
-      couplingWeight: 0,
-    }));
     this.gradBuf = createLevel1cGrad(sparseMode ? SPARSE_SLOT_CAPACITY : n);
 
     const baseEnergy = buildLevel1cEnergy(field);
@@ -2092,6 +2105,40 @@ export class Level1cModel {
     this.updateGeometryAndFieldState();
   }
 
+  public syncFieldEnvOnly(): void {
+    const fld = this.state.field;
+    const P = this.state.params;
+    const t = this.state.time;
+    const invScale = BASE_ARENA_R / Math.max(0.25, P.arenaRadius);
+    const baseAngle = P.envGrainAngle + P.envDriftSpeed * t;
+    const amp = P.envAmp;
+    const smooth = P.envGrainMode === "smooth_field";
+    const p1 = this.state.grainPhase1;
+    const p2 = this.state.grainPhase2;
+    const p3 = this.state.grainPhase3;
+    const cellX = fld.cellX;
+    const cellY = fld.cellY;
+    const envX = fld.envX;
+    const envY = fld.envY;
+    if (!smooth) {
+      const ex = amp * Math.cos(baseAngle);
+      const ey = amp * Math.sin(baseAngle);
+      envX.fill(ex);
+      envY.fill(ey);
+      return;
+    }
+    for (let g = 0; g < fld.cellCount; g++) {
+      const sx = cellX[g]! * invScale;
+      const sy = cellY[g]! * invScale;
+      const ang =
+        baseAngle +
+        0.85 * Math.sin(1.35 * sx + p1) * Math.cos(1.15 * sy + p2) +
+        0.55 * Math.cos(1.1 * sx - 1.45 * sy + p3);
+      envX[g] = amp * Math.cos(ang);
+      envY[g] = amp * Math.sin(ang);
+    }
+  }
+
   public syncFieldTerrainAndEnv(): void {
     const fld = this.state.field;
     const P = this.state.params;
@@ -2200,7 +2247,7 @@ export class Level1cModel {
   // Quasistatic Geometry, Grid Work-Capacity & Empowerment State Update
   // -------------------------------------------------------------------------
 
-  public updateGeometryAndFieldState(): void {
+  public updateGeometryAndFieldState(skipRespPass = false): void {
     const P = this.state.params;
     const agents = this.state.agents;
     const n = agents.length;
@@ -2224,19 +2271,44 @@ export class Level1cModel {
       }
     }
 
-    // 1. Differentiable 8-ray horizon transmittance, A_aim, P_{bel}, and zero-constant J_auth
+    // 1. Differentiable 8-ray horizon transmittance (+ spatial derivatives cached once per step),
+    // symmetric social kernel table pairK, A_aim, P_{bel}, and zero-constant J_auth
+    if (!this.state.sparseMode && this.pairK) {
+      const inv2rs2 = 1 / (2 * P.senseRadius * P.senseRadius);
+      const pk = this.pairK;
+      for (let i = 0; i < n; i++) {
+        const ai = agents[i]!;
+        const rowI = i * n;
+        pk[rowI + i] = 0;
+        for (let j = i + 1; j < n; j++) {
+          const aj = agents[j]!;
+          const dx = ai.x - aj.x;
+          const dy = ai.y - aj.y;
+          const k = Math.exp(-(dx * dx + dy * dy) * inv2rs2);
+          pk[rowI + j] = k;
+          pk[j * n + i] = k;
+        }
+      }
+    }
+
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
-      const { geomExp } = evalHorizonTransmittance(this.state, i, false);
+      const { geomExp, dGeomExpDx, dGeomExpDy } = evalHorizonTransmittance(
+        this.state,
+        i,
+        true,
+      );
+      this.dGeomDx[i] = dGeomExpDx;
+      this.dGeomDy[i] = dGeomExpDy;
       let sumKW = 0;
       if (!P.commCut) {
         if (!this.state.sparseMode) {
           const ch = this.state.channel!;
+          const pk = this.pairK!;
           const rowOff = i * n;
           for (let j = 0; j < n; j++) {
             if (j === i) continue;
-            const b = agents[j]!;
-            sumKW += ch.spatialKernel(a.x - b.x, a.y - b.y) * ch.weights[rowOff + j]!;
+            sumKW += pk[rowOff + j]! * ch.weights[rowOff + j]!;
           }
         } else {
           const sp = this.state.sparseChannel!;
@@ -2266,17 +2338,22 @@ export class Level1cModel {
       );
       const speechPrec = a.piAuth + (a.piConformity * invZ0) * sumKW;
       a.authJacobian = speechPrec > 1e-8 ? a.piAuth / speechPrec : 1.0;
+      a.vPref = P.cruiseSpeed * a.actionAim * a.authJacobian;
     }
 
     // 2. Pure linear grid work capacity C_g = sum_k c_{kg} and enacted expression flux S_g
+    // Uses exact separable 1D Gaussian (wx[gx] * wy[gy]) in sparse mode (6.5x fewer Math.exp calls).
     fld.gridC.fill(0);
     this.gridSx.fill(0);
     this.gridSy.fill(0);
     const nCells = fld.cellCount;
     const gridN = fld.gridN;
     const halfExt = fld.halfExtent;
-    const invDelta = 1 / fld.delta;
-    const stencilCells = Math.ceil((3.5 * P.worldRadius) * invDelta);
+    const delta = fld.delta;
+    const invDelta = 1 / delta;
+    const stencilCells = Math.ceil((3.2 * P.worldRadius) * invDelta);
+    const gWx = this.gaussWx;
+    const gWy = this.gaussWy;
 
     for (let k = 0; k < n; k++) {
       const ak = agents[k]!;
@@ -2302,20 +2379,31 @@ export class Level1cModel {
         const x1 = Math.min(gridN - 1, cxIdx + stencilCells);
         const y0 = Math.max(0, cyIdx - stencilCells);
         const y1 = Math.min(gridN - 1, cyIdx + stencilCells);
+        for (let gx = x0; gx <= x1; gx++) {
+          const dx = ak.x - (-halfExt + (gx + 0.5) * delta);
+          gWx[gx] = Math.exp(-dx * dx * inv2rw2);
+        }
+        for (let gy = y0; gy <= y1; gy++) {
+          const dy = ak.y - (-halfExt + (gy + 0.5) * delta);
+          gWy[gy] = baseC * Math.exp(-dy * dy * inv2rw2);
+        }
+        const sxk = ak.sx;
+        const syk = ak.sy;
         for (let gy = y0; gy <= y1; gy++) {
           const row = gy * gridN;
+          const wy = gWy[gy]!;
           for (let gx = x0; gx <= x1; gx++) {
             const g = row + gx;
-            const dx = ak.x - fld.cellX[g]!;
-            const dy = ak.y - fld.cellY[g]!;
-            const ckg = baseC * Math.exp(-(dx * dx + dy * dy) * inv2rw2);
+            const ckg = wy * gWx[gx]!;
             fld.gridC[g] = fld.gridC[g]! + ckg;
-            this.gridSx[g] = this.gridSx[g]! + ckg * ak.sx;
-            this.gridSy[g] = this.gridSy[g]! + ckg * ak.sy;
+            this.gridSx[g] = this.gridSx[g]! + ckg * sxk;
+            this.gridSy[g] = this.gridSy[g]! + ckg * syk;
           }
         }
       }
     }
+
+    if (skipRespPass) return;
 
     // 3. Exact R_world, R_social, empowerment E_i, and zero-constant mobilization vPref
     for (let i = 0; i < n; i++) {
@@ -2376,10 +2464,11 @@ export class Level1cModel {
       if (!P.commCut) {
         if (!this.state.sparseMode) {
           const ch = this.state.channel!;
+          const pk = this.pairK!;
           for (let j = 0; j < n; j++) {
             if (j === i) continue;
             const b = agents[j]!;
-            const K = ch.spatialKernel(a.x - b.x, a.y - b.y);
+            const K = pk[i * n + j]!;
             const wji = ch.weights[j * n + i]!;
             const respJI = level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2);
             rsSum += ((b.piBms * invZ0) * K * wji * respJI) / b.totalBeliefPrec;
@@ -2440,8 +2529,23 @@ export class Level1cModel {
     const n = agents.length;
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
-      a.vx = clamp(a.vx * 0.96 + (this.rng() - 0.5) * 0.25 * dt * 8, -0.35, 0.35);
-      a.vy = clamp(a.vy * 0.96 + (this.rng() - 0.5) * 0.25 * dt * 8, -0.35, 0.35);
+      let vx = a.vx * 0.96 + (this.rng() - 0.5) * 0.25 * dt * 8;
+      let vy = a.vy * 0.96 + (this.rng() - 0.5) * 0.25 * dt * 8;
+      // Preserve T1 solid-body exclusion even when Active Inference loop is OFF
+      for (let j = 0; j < n; j++) {
+        if (j === i) continue;
+        const b = agents[j]!;
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const d = Math.hypot(dx, dy);
+        if (d < P.bodyRadius && d > 1e-8) {
+          const push = (BODY_K * (P.bodyRadius - d)) / d;
+          vx += dt * P.mobilityX * push * dx;
+          vy += dt * P.mobilityX * push * dy;
+        }
+      }
+      a.vx = clamp(vx, -0.35, 0.35);
+      a.vy = clamp(vy, -0.35, 0.35);
       a.x += dt * a.vx;
       a.y += dt * a.vy;
       const r = Math.hypot(a.x, a.y);
@@ -2469,29 +2573,326 @@ export class Level1cModel {
     const ch = this.state.channel!;
     const ell = this.state.ell!;
     const nEll = this.nEll!;
-    const normArea = 2 * Math.PI * P.worldRadius * P.worldRadius;
+    const pk = this.pairK!;
 
     if (P.envDriftSpeed !== 0) {
-      this.syncFieldTerrainAndEnv();
+      this.syncFieldEnvOnly();
     }
-    this.updateGeometryAndFieldState();
+    this.updateGeometryAndFieldState(true);
+
+    // Fused exact single-pass dense gradient + VFE evaluation (identical math & term toggles
+    // to `this.energy.grad()` / `this.energy.eval()`, avoiding 5x redundant occlusion & grid loops).
+    const useBms = !P.commCut && !this.energy.isDisabled("social_belief_bms");
+    const useConf = !P.commCut && !this.energy.isDisabled("social_conformity");
+    const useGateKl = !this.energy.isDisabled("sensory_gate_kl");
+    const useAgency = !this.energy.isDisabled("agency_empowerment") && P.kappaE > 0;
+    const useSpeed = !this.energy.isDisabled("kinetic_self_propulsion");
+    const useAuth = !this.energy.isDisabled("authenticity_cost");
+    const useWorld = !this.energy.isDisabled("world_likelihood");
+    const useBounds = !this.energy.isDisabled("body_space_arena");
+    const useIdentity = !this.energy.isDisabled("identity_anchor");
+    const useRing = !this.energy.isDisabled("conviction_ring") && P.kRing > 0;
+    const useBinary = !this.energy.isDisabled("binary_worldview") && P.gBinary > 0;
+
+    const invZ0 = 1 / Z0;
+    const wA = level1cCellAreaWeight(fld);
+    const invRw2 = 1 / (P.worldRadius * P.worldRadius);
+    const inv2rw2 = 0.5 * invRw2;
+    const invRs2 = 1 / (P.senseRadius * P.senseRadius);
+    const spaceR = effectiveSpaceRadius(P.bodyRadius);
+    const nCells = fld.cellCount;
+    const cellX = fld.cellX;
+    const cellY = fld.cellY;
+    const gridZx = fld.zx;
+    const gridZy = fld.zy;
+    const gridC = fld.gridC;
+    const gridLam = fld.lambda;
+    const dFdW = this.gradBuf.dFdW;
 
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
-      zeroLevel1cGrad(this.gradBuf);
-      this.energy.grad(this.state, { agentIndex: i }, this.gradBuf);
-      const g = this.gradBuf;
-      a.freeEnergy = this.energy.eval(this.state, { agentIndex: i });
+      const gVal = clamp(a.gate, 1e-7, 1 - 1e-7);
+      const geomExp = a.geomExposure;
+      const dGeomExpDx = this.dGeomDx[i]!;
+      const dGeomExpDy = this.dGeomDy[i]!;
 
-      // World prediction error for Laplace posterior variance
-      const wRes = fld.worldErrorAndGrad(a.x, a.y, a.bx, a.by);
-      const worldErr = wRes.weightedSqErr / normArea;
+      let totalF = 0;
+      let dFdbx = 0;
+      let dFdby = 0;
+      let dFdsx = 0;
+      let dFdsy = 0;
+      let dFdx = 0;
+      let dFdy = 0;
+      let dFdvx = 0;
+      let dFdvy = 0;
+      let dFdg = 0;
+
+      if (useIdentity) {
+        const dx = a.bx - a.b0x;
+        const dy = a.by - a.b0y;
+        totalF += 0.5 * a.piSelf * (dx * dx + dy * dy);
+        dFdbx += a.piSelf * dx;
+        dFdby += a.piSelf * dy;
+      }
+      if (useAuth) {
+        const dx = a.sx - a.bx;
+        const dy = a.sy - a.by;
+        totalF += 0.5 * a.piAuth * (dx * dx + dy * dy);
+        dFdsx += a.piAuth * dx;
+        dFdsy += a.piAuth * dy;
+        dFdbx -= a.piAuth * dx;
+        dFdby -= a.piAuth * dy;
+      }
+      if (useRing) {
+        const diff = a.bx * a.bx + a.by * a.by - RING_R0 * RING_R0;
+        totalF += 0.25 * P.kRing * diff * diff;
+        dFdbx += P.kRing * diff * a.bx;
+        dFdby += P.kRing * diff * a.by;
+      }
+      if (useBinary) {
+        totalF +=
+          P.gBinary *
+          (0.5 * a.bx * a.bx - (BIN_M / BIN_K) * logCosh(BIN_K * a.bx) + 0.75 * a.by * a.by);
+        dFdbx += P.gBinary * (a.bx - BIN_M * Math.tanh(BIN_K * a.bx));
+        dFdby += P.gBinary * 1.5 * a.by;
+      }
+      if (useSpeed) {
+        const vDiff = a.vx * a.vx + a.vy * a.vy - a.vPref * a.vPref;
+        totalF += 0.25 * SPEED_WELL_K * vDiff * vDiff;
+        dFdvx += SPEED_WELL_K * vDiff * a.vx;
+        dFdvy += SPEED_WELL_K * vDiff * a.vy;
+      }
+      if (useGateKl) {
+        const g0i = clamp(a.g0, 0.04, 0.96);
+        totalF += P.kappaG * bernoulliKLProb(gVal, g0i);
+        dFdg += P.kappaG * dBernoulliKLProbDw(gVal, g0i);
+      }
+
+      // Single fused pass over all grid cells for world_likelihood + agency_empowerment + worldErr
+      let worldErr = 0;
+      let wGradBx = 0;
+      let wGradBy = 0;
+      let wGradX = 0;
+      let wGradY = 0;
+      let rWorldSum = 0;
+      let dRWorldSumDg = 0;
+      let dRWorldSumDx = 0;
+      let dRWorldSumDy = 0;
+      const rwPrefactor = P.etaW * a.actionAim;
+      const baseCi = rwPrefactor * geomExp * gVal;
+      for (let gIdx = 0; gIdx < nCells; gIdx++) {
+        const dx = a.x - cellX[gIdx]!;
+        const dy = a.y - cellY[gIdx]!;
+        const kw = Math.exp(-(dx * dx + dy * dy) * inv2rw2);
+        const wK = wA * kw;
+
+        const ex = a.bx - gridZx[gIdx]!;
+        const ey = a.by - gridZy[gIdx]!;
+        const e2 = ex * ex + ey * ey;
+        worldErr += wK * e2;
+        if (useWorld) {
+          wGradBx += wK * ex;
+          wGradBy += wK * ey;
+          wGradX += wK * e2 * dx;
+          wGradY += wK * e2 * dy;
+        }
+        const cig = baseCi * kw;
+        const cOther = Math.max(0, gridC[gIdx]! - cig);
+        const cg = cOther + cig;
+        const lam = gridLam[gIdx]!;
+        const denAll = lam + cg;
+        const denOther = lam + cOther;
+        if (denAll > 1e-12 && denOther > 1e-12) {
+          const invDenAll = 1 / denAll;
+          const alphaAll = cg * invDenAll;
+          const alphaOther = cOther / denOther;
+          const dPhi = ((lam * lam * cig * invDenAll) / denOther) * (alphaAll + alphaOther);
+          rWorldSum += wA * dPhi;
+          if (useAgency) {
+            const dfDc = 2 * lam * lam * cg * invDenAll * invDenAll * invDenAll;
+            dRWorldSumDg += wA * dfDc * (rwPrefactor * geomExp * kw);
+            dRWorldSumDx +=
+              wA * dfDc * (rwPrefactor * gVal * kw * (dGeomExpDx - geomExp * dx * invRw2));
+            dRWorldSumDy +=
+              wA * dfDc * (rwPrefactor * gVal * kw * (dGeomExpDy - geomExp * dy * invRw2));
+          }
+        }
+      }
       a.worldErr = worldErr;
+
+      let patchSurprise = 0;
+      if (P.patchActive) {
+        const dxP = a.x - P.patchX;
+        const dyP = a.y - P.patchY;
+        const d2P = dxP * dxP + dyP * dyP;
+        const invRp2 = 1 / (P.patchRadius * P.patchRadius);
+        const kP = Math.exp(-0.5 * d2P * invRp2);
+        const piP = P.patchStrength * kP;
+        const dbxP = a.bx - P.patchBx;
+        const dbyP = a.by - P.patchBy;
+        const errSqP = dbxP * dbxP + dbyP * dbyP;
+        patchSurprise = piP * errSqP;
+        if (useWorld) {
+          const errP = 0.5 * errSqP;
+          totalF += piP * errP;
+          dFdbx += piP * dbxP;
+          dFdby += piP * dbyP;
+          dFdx += -piP * errP * dxP * invRp2;
+          dFdy += -piP * errP * dyP * invRp2;
+        }
+      }
+
+      if (useWorld) {
+        const piWorldEff = P.piWorld * geomExp * gVal;
+        totalF += 0.5 * piWorldEff * worldErr;
+        dFdbx += piWorldEff * wGradBx;
+        dFdby += piWorldEff * wGradBy;
+        dFdx += -0.5 * piWorldEff * invRw2 * wGradX + 0.5 * P.piWorld * gVal * worldErr * dGeomExpDx;
+        dFdy += -0.5 * piWorldEff * invRw2 * wGradY + 0.5 * P.piWorld * gVal * worldErr * dGeomExpDy;
+        dFdg += 0.5 * P.piWorld * geomExp * worldErr;
+      }
+
+      // Single fused pass over all peers for social_belief_bms + social_conformity + agency rSoc + body_space + sumKWSurprise
+      const rowOff = i * n;
+      const agentUseConf = useConf && a.piConformity > 0;
+      let rSocSum = 0;
+      let dRSocDx = 0;
+      let dRSocDy = 0;
+      let sumKWSurprise = 0;
+
+      for (let j = 0; j < n; j++) {
+        if (j === i) continue;
+        const b = agents[j]!;
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const K = pk[rowOff + j]!;
+        let dW = 0;
+
+        if (!P.commCut) {
+          const w = clamp(ch.weights[rowOff + j]!, 1e-7, 1 - 1e-7);
+          const dbx = a.bx - b.sx;
+          const dby = a.by - b.sy;
+          const db2 = dbx * dbx + dby * dby;
+          sumKWSurprise += K * w * db2;
+
+          if (useBms) {
+            const dvx = a.vx - b.vx;
+            const dvy = a.vy - b.vy;
+            const errB = 0.5 * a.piBms * db2;
+            const errV = 0.5 * P.velAlign * (dvx * dvx + dvy * dvy);
+            const eIn = errB + errV - a.c0;
+            const expNegErrB = welschWeight(errB);
+            const psi = 1 - expNegErrB;
+            const igIJ = bayesianInfoGain(a.sigma2, b.sigma2, a.sigmaSoc2, 2);
+            const igJI = bayesianInfoGain(b.sigma2, a.sigma2, a.sigmaSoc2, 2);
+            const ellPrior = clamp(PRIOR_LOGIT_BIAS + a.igWeight * (igIJ - igJI), -5.5, 5.5);
+
+            const pairE = w * eIn + (1 - w) * a.eOut * psi;
+            totalF += invZ0 * (K * pairE + bernoulliKL(w, ellPrior));
+
+            const bWeight = w + (1 - w) * a.eOut * expNegErrB;
+            dFdbx += invZ0 * K * bWeight * a.piBms * dbx;
+            dFdby += invZ0 * K * bWeight * a.piBms * dby;
+            dFdvx += invZ0 * K * w * P.velAlign * dvx;
+            dFdvy += invZ0 * K * w * P.velAlign * dvy;
+
+            const dK = -invZ0 * K * invRs2 * pairE;
+            dFdx += dK * dx;
+            dFdy += dK * dy;
+            dW += invZ0 * (K * (eIn - a.eOut * psi) + bernoulliKLGrad(w, ellPrior));
+          }
+
+          if (agentUseConf) {
+            const dsx = a.sx - b.sx;
+            const dsy = a.sy - b.sy;
+            const errS = 0.5 * a.piConformity * (dsx * dsx + dsy * dsy);
+            totalF += invZ0 * K * w * errS;
+            dFdsx += invZ0 * K * w * a.piConformity * dsx;
+            dFdsy += invZ0 * K * w * a.piConformity * dsy;
+            const dK = -invZ0 * K * invRs2 * w * errS;
+            dFdx += dK * dx;
+            dFdy += dK * dy;
+            dW += invZ0 * K * errS;
+          }
+
+          const wji = ch.weights[j * n + i]!;
+          const respJI = level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2);
+          const h = ((b.piBms * invZ0) * K * wji * respJI) / b.totalBeliefPrec;
+          rSocSum += h;
+          if (useAgency) {
+            dRSocDx += -invRs2 * h * dx;
+            dRSocDy += -invRs2 * h * dy;
+          }
+        }
+        dFdW[j] = dW;
+
+        if (useBounds) {
+          const d2 = dx * dx + dy * dy;
+          if (d2 < spaceR * spaceR) {
+            const d = Math.sqrt(d2);
+            const spPen = spaceR - d;
+            totalF += 0.5 * SPACE_K * spPen * spPen;
+            if (d > 1e-8) {
+              const fs = -(SPACE_K * spPen) / d;
+              dFdx += fs * dx;
+              dFdy += fs * dy;
+            }
+            if (d < P.bodyRadius) {
+              const pen = P.bodyRadius - d;
+              totalF += 0.5 * BODY_K * pen * pen;
+              if (d > 1e-8) {
+                const fb = -(BODY_K * pen) / d;
+                dFdx += fb * dx;
+                dFdy += fb * dy;
+              }
+            }
+          }
+        }
+      }
+
+      a.worldResp = P.gammaW * rWorldSum;
+      a.socialResp = rSocSum;
+      a.responsiveness = Math.tanh(a.worldResp + P.wSoc * rSocSum);
+      a.empowerment = clamp(a.actionAim * a.responsiveness, 0, 1);
+      a.agencyDeficit = Math.max(0, a.ePref - a.empowerment);
+
+      if (useAgency) {
+        const rTotal = a.responsiveness;
+        const def = a.agencyDeficit;
+        totalF += 0.5 * P.kappaE * def * def;
+        if (def > 0) {
+          const dFdu = -P.kappaE * def * a.actionAim * (1 - rTotal * rTotal);
+          dFdg += dFdu * (P.gammaW * dRWorldSumDg);
+          dFdx += dFdu * (P.gammaW * dRWorldSumDx + P.wSoc * dRSocDx);
+          dFdy += dFdu * (P.gammaW * dRWorldSumDy + P.wSoc * dRSocDy);
+        }
+      }
+
+      if (useBounds) {
+        const rArena = Math.hypot(a.x, a.y);
+        if (rArena > P.arenaRadius && rArena > 1e-9) {
+          const ov = rArena - P.arenaRadius;
+          totalF += 0.5 * ARENA_K * ov * ov;
+          const f = (ARENA_K * ov) / rArena;
+          dFdx += f * a.x;
+          dFdy += f * a.y;
+        }
+        const bMag = Math.hypot(a.bx, a.by);
+        if (bMag > BELIEF_BOUND_R && bMag > 1e-9) {
+          const ov = bMag - BELIEF_BOUND_R;
+          totalF += 0.5 * BELIEF_BOUND_K * ov * ov;
+          const f = (BELIEF_BOUND_K * ov) / bMag;
+          dFdbx += f * a.bx;
+          dFdby += f * a.by;
+        }
+      }
+
+      a.freeEnergy = totalF;
 
       // 1. Perception: variance-scaled belief descent
       const kRate = 0.22 + 1.65 * a.sigma2;
-      let dbxStep = -dt * kRate * g.dFdbx + (this.rng() - 0.5) * dt * P.noiseB;
-      let dbyStep = -dt * kRate * g.dFdby + (this.rng() - 0.5) * dt * P.noiseB;
+      let dbxStep = -dt * kRate * dFdbx + (this.rng() - 0.5) * dt * P.noiseB;
+      let dbyStep = -dt * kRate * dFdby + (this.rng() - 0.5) * dt * P.noiseB;
       const dbM = Math.hypot(dbxStep, dbyStep);
       if (dbM > 0.12) {
         dbxStep = (dbxStep / dbM) * 0.12;
@@ -2509,8 +2910,8 @@ export class Level1cModel {
         this.pinnedBeliefId === i ? a.b0y : a.b0y + dt * P.priorLearnRate * (byNext - a.b0y);
 
       // 3. Active speech / enacted work expression
-      let dsxStep = -dt * 1.6 * g.dFdsx;
-      let dsyStep = -dt * 1.6 * g.dFdsy;
+      let dsxStep = -dt * 1.6 * dFdsx;
+      let dsyStep = -dt * 1.6 * dFdsy;
       const dsM = Math.hypot(dsxStep, dsyStep);
       if (dsM > 0.14) {
         dsxStep = (dsxStep / dsM) * 0.14;
@@ -2520,12 +2921,12 @@ export class Level1cModel {
       const syNext = clamp(a.sy + dsyStep, -1.2, 1.2);
 
       // 4. Active sensory gate Fisher natural gradient dq_i/dt = -kappa_q * dF_i/dg_i
-      const dq = clamp(-dt * P.kappaQ * g.dFdg, -0.35, 0.35);
+      const dq = clamp(-dt * P.kappaQ * dFdg, -0.35, 0.35);
       this.nGateLogit[i] = clamp(a.gateLogit + dq, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
 
       // 5. Generalized-coordinates spatial + velocity action
-      let ax = -P.mobilityX * g.dFdx - 1.15 * g.dFdvx;
-      let ay = -P.mobilityX * g.dFdy - 1.15 * g.dFdvy;
+      let ax = -P.mobilityX * dFdx - 1.15 * dFdvx;
+      let ay = -P.mobilityX * dFdy - 1.15 * dFdvy;
       if (P.noiseX > 0) {
         ax += (this.rng() - 0.5) * 2 * P.noiseX * 4;
         ay += (this.rng() - 0.5) * 2 * P.noiseX * 4;
@@ -2551,11 +2952,7 @@ export class Level1cModel {
       this.nSx[i] = sxNext;
       this.nSy[i] = syNext;
 
-      // 6. Exact Fisher natural-gradient trust logit relaxation driven directly by CompositeFreeEnergy dF/dW
-      const rowOff = i * n;
-      let sumKW = 0;
-      let sumKInW = 0;
-      let sumKWSurprise = 0;
+      // 6. Exact Fisher natural-gradient trust logit relaxation driven directly by dF/dW
       for (let j = 0; j < n; j++) {
         if (j === i) continue;
         if (P.commCut) {
@@ -2563,39 +2960,16 @@ export class Level1cModel {
           continue;
         }
         const curEll = ell[rowOff + j]!;
-        const targetEll = clamp(curEll - Z0 * g.dFdW[j]!, -6, 6);
+        const targetEll = clamp(curEll - Z0 * dFdW[j]!, -6, 6);
         nEll[rowOff + j] = clamp(curEll + dt * 3.2 * (targetEll - curEll), -6, 6);
-
-        const b = agents[j]!;
-        const K = ch.spatialKernel(a.x - b.x, a.y - b.y);
-        const w = ch.weights[rowOff + j]!;
-        const dbx = a.bx - b.sx;
-        const dby = a.by - b.sy;
-        sumKW += K * w;
-        sumKInW += K * ch.weights[j * n + i]!;
-        sumKWSurprise += K * w * (dbx * dbx + dby * dby);
       }
 
-      // 7. Laplace Posterior Variance sigma_i^2
-      let patchSurprise = 0;
-      if (P.patchActive) {
-        const d2P = (a.x - P.patchX) ** 2 + (a.y - P.patchY) ** 2;
-        const kP = Math.exp(-d2P / (2 * P.patchRadius * P.patchRadius));
-        patchSurprise = P.patchStrength * kP * ((a.bx - P.patchBx) ** 2 + (a.by - P.patchBy) ** 2);
-      }
-      const socialMeanErr = sumKW > 0.05 ? sumKWSurprise / sumKW : 0;
-      const effPeers = sumKW / Z0;
-      const effEndorse = sumKInW / Z0;
+      // 7. Reduced 3-Constant Laplace-Curvature Empirical-Bayes Posterior Variance sigma_i^2
+      const piW = P.piWorld * a.effExposure;
+      const socEnergy = (a.piBms / Z0) * sumKWSurprise;
       const vol =
-        0.018 +
-        1.45 * P.piWorld * a.effExposure * (0.14 + 0.86 * worldErr) +
-        0.75 * patchSurprise +
-        0.55 * socialMeanErr;
-      const prec = Math.max(
-        0.45,
-        0.55 + 0.55 * P.piWorld * a.effExposure + 0.85 * effPeers + 1.15 * effEndorse,
-      );
-      const targetSig2 = clamp(vol / prec, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
+        LEVEL1C_MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise;
+      const targetSig2 = clamp(vol / a.totalBeliefPrec, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
       if (this.draggedConfidence && this.draggedConfidence.ids.has(i)) {
         this.nSig2[i] = clamp(this.draggedConfidence.sigma2, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
       } else if (a.pinnedSigma2 !== null) {
@@ -2607,18 +2981,19 @@ export class Level1cModel {
           LEVEL1C_MAX_SIG2,
         );
       }
-
-      // Prepare pure linear SpatialGridField sources using current state synchronously
-      const src = this.sourcesBuf[i]!;
-      src.x = a.x;
-      src.y = a.y;
-      src.sx = a.sx;
-      src.sy = a.sy;
-      src.couplingWeight = P.etaW * a.effExposure * a.actionAim;
     }
 
-    // 8. Pure linear T1_WORLD_PHYSICS mutable world field step (exact exponential Euler via SpatialGridField)
-    fld.step(dt, this.sourcesBuf as readonly SpatialFieldSource[]);
+    // 8. Pure linear T1_WORLD_PHYSICS mutable world field step directly from already-splatted gridC/gridSx/gridSy
+    for (let gIdx = 0; gIdx < nCells; gIdx++) {
+      const lam = gridLam[gIdx]!;
+      const rate = lam + gridC[gIdx]!;
+      const invRate = rate > 1e-12 ? 1 / rate : 0;
+      const eqX = (lam * fld.envX[gIdx]! + this.gridSx[gIdx]!) * invRate;
+      const eqY = (lam * fld.envY[gIdx]! + this.gridSy[gIdx]!) * invRate;
+      const decay = Math.exp(-rate * dt);
+      gridZx[gIdx] = eqX + (gridZx[gIdx]! - eqX) * decay;
+      gridZy[gIdx] = eqY + (gridZy[gIdx]! - eqY) * decay;
+    }
 
     // 9. Commit all agent updates synchronously
     for (let i = 0; i < n; i++) {
@@ -2665,9 +3040,9 @@ export class Level1cModel {
     const kOut = this.state.kernelOut;
 
     if (P.envDriftSpeed !== 0) {
-      this.syncFieldTerrainAndEnv();
+      this.syncFieldEnvOnly();
     }
-    this.updateGeometryAndFieldState();
+    this.updateGeometryAndFieldState(true);
 
     const useBms = !P.commCut && !this.energy.isDisabled("social_belief_bms");
     const useConf = !P.commCut && !this.energy.isDisabled("social_conformity");
@@ -2687,12 +3062,22 @@ export class Level1cModel {
     const inv2rw2 = 0.5 * invRw2;
     const gridN = fld.gridN;
     const halfExt = fld.halfExtent;
-    const invDelta = 1 / fld.delta;
-    const stencilCells = Math.ceil((3.5 * P.worldRadius) * invDelta);
+    const delta = fld.delta;
+    const invDelta = 1 / delta;
+    const stencilCells = Math.ceil((3.2 * P.worldRadius) * invDelta);
     const spaceR = effectiveSpaceRadius(P.bodyRadius);
     const boundQueryR = Math.max(spaceR, P.bodyRadius);
     const cap = sp.slotCapacity;
     const slotGradW = this.gradBuf.dFdW;
+    const gWx = this.gaussWx;
+    const gWy = this.gaussWy;
+    const fldZx = fld.zx;
+    const fldZy = fld.zy;
+    const fldGridC = fld.gridC;
+    const fldLam = fld.lambda;
+    const posX = this.state.posX;
+    const posY = this.state.posY;
+    const fusedQueryR = Math.max(socialK.cutoffRadius, boundQueryR);
 
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
@@ -2741,9 +3126,17 @@ export class Level1cModel {
       }
 
       // Local grid stencil for world_likelihood + agency_empowerment
+      // Reuses cached horizon transmittance + derivatives from updateGeometryAndFieldState(true)
+      // and exact separable 1D Gaussians (wx[gx] * wy[gy]).
       let worldErr = 0;
+      let rWorldSum = 0;
+      let dRWorldDg = 0;
+      let dRWorldDx = 0;
+      let dRWorldDy = 0;
       if (useWorld || useAgency) {
-        const { geomExp, dGeomExpDx, dGeomExpDy } = evalHorizonTransmittance(this.state, i, true);
+        const geomExp = a.geomExposure;
+        const dGeomExpDx = this.dGeomDx[i]!;
+        const dGeomExpDy = this.dGeomDy[i]!;
         const rwPrefactor = P.etaW * a.actionAim;
         const baseCi = rwPrefactor * geomExp * gVal;
         const cxIdx = Math.floor((a.x + halfExt) * invDelta);
@@ -2753,27 +3146,33 @@ export class Level1cModel {
         const y0 = Math.max(0, cyIdx - stencilCells);
         const y1 = Math.min(gridN - 1, cyIdx + stencilCells);
 
+        for (let gx = x0; gx <= x1; gx++) {
+          const dx = a.x - (-halfExt + (gx + 0.5) * delta);
+          gWx[gx] = Math.exp(-dx * dx * inv2rw2);
+        }
+        for (let gy = y0; gy <= y1; gy++) {
+          const dy = a.y - (-halfExt + (gy + 0.5) * delta);
+          gWy[gy] = Math.exp(-dy * dy * inv2rw2);
+        }
+
         let wGradBx = 0;
         let wGradBy = 0;
         let wGradX = 0;
         let wGradY = 0;
-        let rWorldSum = 0;
-        let dRWorldDg = 0;
-        let dRWorldDx = 0;
-        let dRWorldDy = 0;
 
         for (let gy = y0; gy <= y1; gy++) {
           const row = gy * gridN;
+          const dy = a.y - (-halfExt + (gy + 0.5) * delta);
+          const wy = gWy[gy]!;
           for (let gx = x0; gx <= x1; gx++) {
             const g = row + gx;
-            const dx = a.x - fld.cellX[g]!;
-            const dy = a.y - fld.cellY[g]!;
-            const kw = Math.exp(-(dx * dx + dy * dy) * inv2rw2);
+            const dx = a.x - (-halfExt + (gx + 0.5) * delta);
+            const kw = wy * gWx[gx]!;
             const wK = wA * kw;
 
             if (useWorld) {
-              const ex = a.bx - fld.zx[g]!;
-              const ey = a.by - fld.zy[g]!;
+              const ex = a.bx - fldZx[g]!;
+              const ey = a.by - fldZy[g]!;
               const e2 = ex * ex + ey * ey;
               worldErr += wK * e2;
               wGradBx += wK * ex;
@@ -2783,9 +3182,9 @@ export class Level1cModel {
             }
             if (useAgency) {
               const cig = baseCi * kw;
-              const cOther = Math.max(0, fld.gridC[g]! - cig);
+              const cOther = Math.max(0, fldGridC[g]! - cig);
               const cg = cOther + cig;
-              const lam = fld.lambda[g]!;
+              const lam = fldLam[g]!;
               const denAll = lam + cg;
               const denOther = lam + cOther;
               if (denAll > 1e-12 && denOther > 1e-12) {
@@ -2812,41 +3211,80 @@ export class Level1cModel {
           dFdx += -0.5 * piWorldEff * invRw2 * wGradX + 0.5 * P.piWorld * gVal * worldErr * dGeomExpDx;
           dFdy += -0.5 * piWorldEff * invRw2 * wGradY + 0.5 * P.piWorld * gVal * worldErr * dGeomExpDy;
           dFdg += 0.5 * P.piWorld * geomExp * worldErr;
-        }
 
-        if (useAgency) {
-          let rSocSum = 0;
-          let dRSocDx = 0;
-          let dRSocDy = 0;
-          if (!P.commCut) {
-            idx.forEachNeighbor(i, this.state.posX, this.state.posY, socialK.cutoffRadius, (j, dx, dy, d2) => {
-              socialK.evalAndGradFactor(d2, kOut);
-              if (kOut.k <= 0) return;
-              const wji = sp.lookupWeight(j, i, 0);
-              if (wji <= 0) return;
-              const b = agents[j]!;
-              const coeff =
-                ((b.piBms * invZ0) * wji * level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2)) /
-                b.totalBeliefPrec;
-              rSocSum += coeff * kOut.k;
-              dRSocDx += coeff * kOut.dKFactor * dx;
-              dRSocDy += coeff * kOut.dKFactor * dy;
-            });
-          }
-          const rTotal = Math.tanh(P.gammaW * rWorldSum + P.wSoc * rSocSum);
-          const def = Math.max(0, a.ePref - a.actionAim * rTotal);
-          if (def > 0) {
-            const dFdu = -P.kappaE * def * a.actionAim * (1 - rTotal * rTotal);
-            dFdg += dFdu * (P.gammaW * dRWorldDg);
-            dFdx += dFdu * (P.gammaW * dRWorldDx + P.wSoc * dRSocDx);
-            dFdy += dFdu * (P.gammaW * dRWorldDy + P.wSoc * dRSocDy);
+          if (P.patchActive) {
+            const dxP = a.x - P.patchX;
+            const dyP = a.y - P.patchY;
+            const d2P = dxP * dxP + dyP * dyP;
+            const invRp2 = 1 / (P.patchRadius * P.patchRadius);
+            const kP = Math.exp(-0.5 * d2P * invRp2);
+            const piP = P.patchStrength * kP;
+            const dbxP = a.bx - P.patchBx;
+            const dbyP = a.by - P.patchBy;
+            const errP = 0.5 * (dbxP * dbxP + dbyP * dbyP);
+            dFdbx += piP * dbxP;
+            dFdby += piP * dbyP;
+            dFdx += -piP * errP * dxP * invRp2;
+            dFdy += -piP * errP * dyP * invRp2;
           }
         }
       }
 
+      // Single fused spatial-hash neighbor query for agency rSoc + physical body/space exclusion
+      let rSocSum = 0;
+      let dRSocDx = 0;
+      let dRSocDy = 0;
+      const needSocialAgency = useAgency && !P.commCut;
+      if (needSocialAgency || useBounds) {
+        const spaceR2 = spaceR * spaceR;
+        const socialCut2 = socialK.cutoffRadius2;
+        idx.forEachNeighbor(i, posX, posY, fusedQueryR, (j, dx, dy, d2) => {
+          if (needSocialAgency && d2 < socialCut2) {
+            socialK.evalAndGradFactor(d2, kOut);
+            if (kOut.k > 0) {
+              const wji = sp.lookupWeight(j, i, 0);
+              if (wji > 0) {
+                const b = agents[j]!;
+                const coeff =
+                  ((b.piBms * invZ0) * wji * level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2)) /
+                  b.totalBeliefPrec;
+                rSocSum += coeff * kOut.k;
+                dRSocDx += coeff * kOut.dKFactor * dx;
+                dRSocDy += coeff * kOut.dKFactor * dy;
+              }
+            }
+          }
+          if (useBounds && d2 < spaceR2) {
+            const d = Math.sqrt(d2);
+            if (d > 1e-8) {
+              const fs = -(SPACE_K * (spaceR - d)) / d;
+              dFdx += fs * dx;
+              dFdy += fs * dy;
+              if (d < P.bodyRadius) {
+                const fb = -(BODY_K * (P.bodyRadius - d)) / d;
+                dFdx += fb * dx;
+                dFdy += fb * dy;
+              }
+            }
+          }
+        });
+      }
+
+      a.worldResp = P.gammaW * rWorldSum;
+      a.socialResp = rSocSum;
+      a.responsiveness = Math.tanh(a.worldResp + P.wSoc * rSocSum);
+      a.empowerment = clamp(a.actionAim * a.responsiveness, 0, 1);
+      a.agencyDeficit = Math.max(0, a.ePref - a.empowerment);
+
+      if (useAgency && a.agencyDeficit > 0) {
+        const rTotal = a.responsiveness;
+        const dFdu = -P.kappaE * a.agencyDeficit * a.actionAim * (1 - rTotal * rTotal);
+        dFdg += dFdu * (P.gammaW * dRWorldDg);
+        dFdx += dFdu * (P.gammaW * dRWorldDx + P.wSoc * dRSocDx);
+        dFdy += dFdu * (P.gammaW * dRWorldDy + P.wSoc * dRSocDy);
+      }
+
       // Sparse Option-A social BMS + speech conformity over fixed active slot set
-      let sumKW = 0;
-      let sumKInW = 0;
       let sumKWSurprise = 0;
       const agentUseConf = useConf && a.piConformity > 0;
       if (useBms || agentUseConf) {
@@ -2876,8 +3314,6 @@ export class Level1cModel {
             const K = kOut.k;
             const dbx = a.bx - b.sx;
             const dby = a.by - b.sy;
-            sumKW += K * w;
-            sumKInW += K * sp.lookupWeight(j, i, 0);
             sumKWSurprise += K * w * (dbx * dbx + dby * dby);
 
             if (useBms) {
@@ -2917,21 +3353,8 @@ export class Level1cModel {
         }
       }
 
-      // Physical exclusion, personal spacing, arena & belief bounds
+      // Arena & belief bounds (pairwise body/space already fused above!)
       if (useBounds) {
-        idx.forEachNeighbor(i, this.state.posX, this.state.posY, boundQueryR, (_j, dx, dy, d2) => {
-          const d = Math.sqrt(d2);
-          if (d < spaceR && d > 1e-8) {
-            const fs = -(SPACE_K * (spaceR - d)) / d;
-            dFdx += fs * dx;
-            dFdy += fs * dy;
-          }
-          if (d < P.bodyRadius && d > 1e-8) {
-            const fb = -(BODY_K * (P.bodyRadius - d)) / d;
-            dFdx += fb * dx;
-            dFdy += fb * dy;
-          }
-        });
         const rArena = Math.hypot(a.x, a.y);
         if (rArena > P.arenaRadius && rArena > 1e-9) {
           const f = (ARENA_K * (rArena - P.arenaRadius)) / rArena;
@@ -3004,18 +3427,17 @@ export class Level1cModel {
       this.nBx[i] = bxNext;
       this.nBy[i] = byNext;
 
-      const socialMeanErr = sumKW > 0.05 ? sumKWSurprise / sumKW : 0;
-      const effPeers = sumKW / Z0;
-      const effEndorse = sumKInW / Z0;
+      let patchSurprise = 0;
+      if (P.patchActive) {
+        const d2P = (a.x - P.patchX) ** 2 + (a.y - P.patchY) ** 2;
+        const kP = Math.exp(-d2P / (2 * P.patchRadius * P.patchRadius));
+        patchSurprise = P.patchStrength * kP * ((a.bx - P.patchBx) ** 2 + (a.by - P.patchBy) ** 2);
+      }
+      const piW = P.piWorld * a.effExposure;
+      const socEnergy = (a.piBms / Z0) * sumKWSurprise;
       const vol =
-        0.018 +
-        1.45 * P.piWorld * a.effExposure * (0.14 + 0.86 * worldErr) +
-        0.55 * socialMeanErr;
-      const prec = Math.max(
-        0.45,
-        0.55 + 0.55 * P.piWorld * a.effExposure + 0.85 * effPeers + 1.15 * effEndorse,
-      );
-      const targetSig2 = clamp(vol / prec, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
+        LEVEL1C_MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise;
+      const targetSig2 = clamp(vol / a.totalBeliefPrec, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
       if (this.draggedConfidence && this.draggedConfidence.ids.has(i)) {
         this.nSig2[i] = clamp(this.draggedConfidence.sigma2, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
       } else if (a.pinnedSigma2 !== null) {
@@ -3219,6 +3641,40 @@ export class Level1cModel {
     this.updateGeometryAndFieldState();
   }
 
+  /** Fast O(1) bilinear lookup on the mutable world field + active patch at `(x, y)` for 60fps UI readouts. */
+  public sampleLocalWorldFast(x: number, y: number): { zx: number; zy: number } {
+    const P = this.state.params;
+    const fld = this.state.field;
+    const gridN = fld.gridN;
+    const fx = clamp((x + fld.halfExtent) / fld.delta - 0.5, 0, gridN - 1);
+    const fy = clamp((y + fld.halfExtent) / fld.delta - 0.5, 0, gridN - 1);
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    const x1 = Math.min(gridN - 1, x0 + 1);
+    const y1 = Math.min(gridN - 1, y0 + 1);
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const i00 = y0 * gridN + x0;
+    const i10 = y0 * gridN + x1;
+    const i01 = y1 * gridN + x0;
+    const i11 = y1 * gridN + x1;
+    const w00 = (1 - tx) * (1 - ty);
+    const w10 = tx * (1 - ty);
+    const w01 = (1 - tx) * ty;
+    const w11 = tx * ty;
+    let zx = w00 * fld.zx[i00]! + w10 * fld.zx[i10]! + w01 * fld.zx[i01]! + w11 * fld.zx[i11]!;
+    let zy = w00 * fld.zy[i00]! + w10 * fld.zy[i10]! + w01 * fld.zy[i01]! + w11 * fld.zy[i11]!;
+    if (P.patchActive) {
+      const dxP = x - P.patchX;
+      const dyP = y - P.patchY;
+      const kP = Math.exp(-(dxP * dxP + dyP * dyP) / (2 * P.patchRadius * P.patchRadius));
+      const mix = clamp((P.patchStrength * kP) / (Math.max(0.2, P.piWorld) + P.patchStrength * kP), 0, 1);
+      zx = zx + mix * (P.patchBx - zx);
+      zy = zy + mix * (P.patchBy - zy);
+    }
+    return { zx, zy };
+  }
+
   /** Sample the local Gaussian-weighted mutable world field + active patch at `(x, y)`. */
   public sampleLocalWorldAt(x: number, y: number): { zx: number; zy: number } {
     const P = this.state.params;
@@ -3386,13 +3842,9 @@ export class Level1cModel {
     this.nX = new Float64Array(nextN);
     this.nY = new Float64Array(nextN);
     this.nEll = new Float64Array(nextN * nextN);
-    this.sourcesBuf = Array.from({ length: nextN }, () => ({
-      x: 0,
-      y: 0,
-      sx: 0,
-      sy: 0,
-      couplingWeight: 0,
-    }));
+    this.dGeomDx = new Float64Array(nextN);
+    this.dGeomDy = new Float64Array(nextN);
+    this.pairK = new Float64Array(nextN * nextN);
     this.gradBuf = createLevel1cGrad(nextN);
 
     const expandedArena = Math.max(P.arenaRadius, recommendedArenaRadius(nextN, P.bodyRadius));

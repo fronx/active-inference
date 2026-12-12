@@ -218,10 +218,11 @@ describe("InBrowserSession (Level 1c on aif-ts + Tier-1 SpatialIndex2D + SparseC
 
     const prov0 = session.getProvenance();
     expect(prov0.score.graftDebtScore).toBe(0);
-    expect(prov0.score.counts.T0_PURE_AIF).toBe(6);
+    expect(prov0.score.counts.T0_PURE_AIF).toBe(5);
     expect(prov0.score.counts.T1_WORLD_PHYSICS).toBe(3);
-    expect(prov0.score.counts.T2_REGIME_PRIOR).toBe(3);
+    expect(prov0.score.counts.T2_REGIME_PRIOR).toBe(5);
     expect(prov0.score.counts.T3_GRAFT_DEBT).toBe(0);
+    expect(prov0.terms.some((t) => t.id === "laplace_posterior_variance")).toBe(true);
     expect(prov0.disabledTermIds).toEqual([]);
     expect(prov0.hasCommCut).toBe(true);
     expect(prov0.commCutActive).toBe(false);

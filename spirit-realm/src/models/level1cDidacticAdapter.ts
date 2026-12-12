@@ -15,8 +15,10 @@ import {
   LEVEL1C_MAX_SIG2,
   LEVEL1C_MIN_SIG2,
   LEVEL1C_PRESETS,
+  LEVEL1C_SPARSE_THRESHOLD,
   Level1cModel,
   hasCustomLevel1cOverrides,
+  recommendedArenaRadius,
   type Level1cAgentOverrides,
   type Level1cAgentState,
   type Level1cParams,
@@ -24,6 +26,10 @@ import {
   type Level1cSpawnAgentSpec,
   type Level1cTerrainMode,
 } from "./level1cModel.js";
+import {
+  createWorldFrameSoA,
+  type MutableWorldFrameSoA,
+} from "../../../packages/aif-ts/src/runtime/session.js";
 import { beliefVecColor, certaintyWord, clamp } from "../ui/colorMap.js";
 import type {
   RealmAgent,
@@ -122,7 +128,6 @@ export function didacticControlsToLevel1cPatch(
   if (controls.disagreementSensitivity !== undefined) {
     const v = clamp(controls.disagreementSensitivity, 0, 1);
     out.piBms = 1.2 + 9.8 * v;
-    out.c0 = 1.05 - 0.45 * v;
     out.eOut = 0.04 + 0.88 * v;
   }
   if (controls.certaintyDeference !== undefined) {
@@ -142,7 +147,7 @@ export function didacticControlsToLevel1cPatch(
   if (controls.agencyDrive !== undefined) {
     const v = clamp(controls.agencyDrive, 0, 1);
     out.ePref = 0.2 + 0.68 * v;
-    out.kappaE = 4.0 + 14.0 * v;
+    out.kappaE = 18.0 * v;
   }
   if (controls.terrainMode !== undefined) {
     out.terrainMode = controls.terrainMode;
@@ -161,7 +166,7 @@ export function level1cParamsToDidacticControls(
   const certaintyDeference = clamp(Math.log(sigSoc / SIGMA_SOC_LO) / LOG_SIGMA_SOC_RATIO, 0, 1);
   const binaryThinking = clamp(params.gBinary / 1.6, 0, 1);
   const conformityPressure = clamp((params.piConformity - 0.15) / 5.35, 0, 1);
-  const agencyDrive = clamp((params.ePref - 0.2) / 0.68, 0, 1);
+  const agencyDrive = params.kappaE <= 1e-6 ? 0 : clamp((params.ePref - 0.2) / 0.68, 0, 1);
 
   return {
     realityExposure,
@@ -208,14 +213,12 @@ export function agentOverridesFromDidactic(
   if (patch.disagreementSensitivity !== undefined) {
     if (patch.disagreementSensitivity === null) {
       out.piBms = null;
-      out.c0 = null;
       out.eOut = null;
     } else {
       const p = didacticControlsToLevel1cPatch({
         disagreementSensitivity: patch.disagreementSensitivity,
       });
       out.piBms = p.piBms ?? null;
-      out.c0 = p.c0 ?? null;
       out.eOut = p.eOut ?? null;
     }
   }
@@ -269,10 +272,14 @@ export const DIDACTIC_SCENARIOS: Record<DidacticExplainKey, DidacticScenarioSpec
 // Group & Outsider Spawners (driven by shared archetypes in src/data/)
 // ---------------------------------------------------------------------------
 
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+let outsiderSpawnCounter = 0;
+
 export function createOutsiderSpec(
   wx: number,
   wy: number,
   model?: Level1cModel,
+  diversityIndex?: number,
 ): Level1cSpawnAgentSpec {
   const arch = getAgentArchetype("outsider");
   let meanBx = 0;
@@ -286,8 +293,25 @@ export function createOutsiderSpec(
     meanBy /= model.state.agents.length;
   }
   const len = Math.hypot(meanBx, meanBy);
-  const bx = len > 0.12 ? -(meanBx / len) * 0.86 : (arch?.belief?.[0] ?? -0.82);
-  const by = len > 0.12 ? -(meanBy / len) * 0.86 : (arch?.belief?.[1] ?? 0.28);
+  const idx = diversityIndex ?? outsiderSpawnCounter++;
+  // First outsider directly opposes a tight consensus; rapid subsequent clicks sweep across
+  // the pluralistic 2D outside world via the golden angle so every outsider brings a distinct view/color.
+  const baseAng =
+    len > 0.12
+      ? Math.atan2(meanBy, meanBx) + Math.PI
+      : Math.atan2(arch?.belief?.[1] ?? 0.28, arch?.belief?.[0] ?? -0.82);
+  let ang = baseAng + idx * GOLDEN_ANGLE;
+  if (len > 0.35 && idx > 0) {
+    // Keep outside-world arrivals noticeably distinct from a tight consensus core (> 42° away)
+    const consAng = Math.atan2(meanBy, meanBx);
+    const diff = Math.atan2(Math.sin(ang - consAng), Math.cos(ang - consAng));
+    if (Math.abs(diff) < 0.75) {
+      ang += diff >= 0 ? 0.85 : -0.85;
+    }
+  }
+  const mag = 0.82 + 0.08 * ((idx % 3) / 2);
+  const bx = Math.cos(ang) * mag;
+  const by = Math.sin(ang) * mag;
   return {
     x: wx,
     y: wy,
@@ -386,8 +410,8 @@ export function describeLevel1cHover(
       layers: [
         {
           icon: { type: "fill", color: beliefVecColor(patch.bx, patch.by) },
-          name: "Signal",
-          text: `Pulls open-eyed nearby agents toward (${patch.bx.toFixed(2)}, ${patch.by.toFixed(2)}).`,
+          name: "Direct-contact signal",
+          text: `Un-gated exogenous evidence pulling nearby agents toward (${patch.bx.toFixed(2)}, ${patch.by.toFixed(2)}), bypassing shelter and voluntary eye-closing.`,
         },
         {
           icon: { type: "ring", color: "#fbbf24", dash: "3 2" },
@@ -503,6 +527,8 @@ export class Level1cDidacticController {
   private trailX: number[][] = [];
   private trailY: number[][] = [];
   private lastTrailRecordT = -1;
+  private soaBuf: MutableWorldFrameSoA | null = null;
+  private soaFrameId = 0;
 
   constructor(initialPresetId: DidacticPresetId = "flock", seed = 42) {
     this.seed = seed;
@@ -516,7 +542,43 @@ export class Level1cDidacticController {
     this.trailX = [];
     this.trailY = [];
     this.lastTrailRecordT = -1;
+    this.soaBuf = null;
     const warm = spec.warmupSteps ?? 20;
+    for (let k = 0; k < warm; k++) {
+      this.model.step(0.025);
+    }
+    this.syncTrailBuffers();
+  }
+
+  public setPopulation(nAgents: number): void {
+    const n = Math.max(2, Math.min(3000, Math.round(nAgents)));
+    const controls = this.getControls();
+    const cur = this.model.state.params;
+    const isLarge = n > LEVEL1C_SPARSE_THRESHOLD;
+    const bodyRadius = isLarge ? 0.09 : 0.145;
+    const arenaRadius = isLarge ? recommendedArenaRadius(n, bodyRadius) : Math.max(0.98, recommendedArenaRadius(n, bodyRadius));
+    const worldRadius = isLarge ? 0.46 : 0.22;
+    const senseRadius = isLarge ? 0.32 : 0.36;
+    const patch = didacticControlsToLevel1cPatch(controls);
+    this.glide = null;
+    this.trailX = [];
+    this.trailY = [];
+    this.lastTrailRecordT = -1;
+    this.soaBuf = null;
+    this.model = new Level1cModel(
+      {
+        ...cur,
+        ...patch,
+        nAgents: n,
+        arenaRadius,
+        bodyRadius,
+        worldRadius,
+        senseRadius,
+        presetLayout: "default",
+      },
+      this.seed,
+    );
+    const warm = isLarge ? 4 : 16;
     for (let k = 0; k < warm; k++) {
       this.model.step(0.025);
     }
@@ -569,19 +631,39 @@ export class Level1cDidacticController {
 
   public startPresetGlide(presetId: DidacticPresetId): void {
     const spec = DIDACTIC_PRESETS.find((p) => p.id === presetId) ?? DIDACTIC_PRESETS[0]!;
+
+    // Only Cult vs. Mainstream divides the room into two contrasting heterogeneous groups.
+    // All uniform regime presets smoothly glide the 7 sliders in-place without resetting the scene.
+    if (presetId === "cult_vs_mainstream") {
+      this.applyPreset(presetId);
+      return;
+    }
+
     const targetParams: Level1cParams = { ...DEFAULT_LEVEL1C_PARAMS, ...spec.params };
     const targetControls = level1cParamsToDidacticControls(targetParams, true);
 
-    const needsReset =
-      targetParams.nAgents !== this.model.state.agents.length ||
-      spec.params.presetLayout !== this.activePreset.params.presetLayout ||
-      presetId === "cult_vs_mainstream" ||
-      presetId === "tribes" ||
-      presetId === "evangelists";
-
-    if (needsReset) {
-      this.applyPreset(presetId);
-      return;
+    // Clear group-level cult/mainstream overrides when gliding into a uniform regime so every
+    // member responds to the gliding sliders (preserving any user-dropped outsiders).
+    const groupIdsToClear: number[] = [];
+    for (const a of this.model.state.agents) {
+      if (a.groupTag === "cult" || a.groupTag === "mainstream") {
+        a.groupTag = null;
+        groupIdsToClear.push(a.id);
+      }
+    }
+    if (groupIdsToClear.length > 0) {
+      this.model.setAgentOverrides(groupIdsToClear, {
+        piBms: null,
+        c0: null,
+        eOut: null,
+        igWeight: null,
+        sigmaSoc2: null,
+        piConformity: null,
+        piAuth: null,
+        g0: null,
+        ePref: null,
+        piSelf: null,
+      });
     }
 
     const startControls = this.getControls();
@@ -689,41 +771,75 @@ export class Level1cDidacticController {
     return ids;
   }
 
-  public buildSnapshot(selectedFocalId: number | null): RealmSnapshot {
+  public buildSnapshot(selectedFocalId: number | null, includeForces = true): RealmSnapshot {
     const st = this.model.state;
     const P = st.params;
     const rawAgents = st.agents;
     const N = rawAgents.length;
+
+    if (st.sparseMode) {
+      return this.buildSparseSnapshot(selectedFocalId, includeForces);
+    }
+
     const W = new Float64Array(N * N);
 
     if (!st.sparseMode && st.channel && !P.commCut) {
       W.set(st.channel.weights.subarray(0, N * N));
     }
 
+    // Compute symmetric spatial kernel K_ij ONCE (N*(N-1)/2 exp calls instead of 3*N^2)
+    const pairK = new Float64Array(N * N);
+    const rSense = Math.max(1e-4, P.senseRadius);
+    const inv2rSense2 = 1 / (2 * rSense * rSense);
+    for (let i = 0; i < N; i++) {
+      const ai = rawAgents[i]!;
+      const rowI = i * N;
+      for (let j = i + 1; j < N; j++) {
+        const aj = rawAgents[j]!;
+        const dx = ai.x - aj.x;
+        const dy = ai.y - aj.y;
+        const k = Math.exp(-(dx * dx + dy * dy) * inv2rSense2);
+        pairK[rowI + j] = k;
+        pairK[j * N + i] = k;
+      }
+    }
+
     const inTrust = new Float64Array(N);
     const outTrust = new Float64Array(N);
+    const kSum = new Float64Array(N);
     const parentId = new Int32Array(N).fill(-1);
     const bestOutW = new Float64Array(N);
 
     for (let i = 0; i < N; i++) {
+      const ai = rawAgents[i]!;
+      const rowI = i * N;
       let bestW = 0.24;
       let bestJ = -1;
       for (let j = 0; j < N; j++) {
         if (i === j) continue;
-        const w = W[i * N + j]!;
-        outTrust[i] += w;
-        inTrust[j] += w;
-        if (w > bestW && rawAgents[j]!.sigma2 < rawAgents[i]!.sigma2 * 0.94) {
+        const aj = rawAgents[j]!;
+        const w = W[rowI + j]!;
+        const K = pairK[rowI + j]!;
+        outTrust[i] += w * K;
+        inTrust[j] += w * K;
+        kSum[i] += K;
+        if (w > bestW && aj.sigma2 < ai.sigma2 * 0.94) {
           bestW = w;
           bestJ = j;
         }
       }
-      if (N > 1) {
-        outTrust[i] /= N - 1;
-        inTrust[i] /= N - 1;
-      }
       parentId[i] = bestJ;
       bestOutW[i] = bestJ >= 0 ? bestW : 0;
+    }
+    for (let i = 0; i < N; i++) {
+      const ks = kSum[i]!;
+      if (ks > 0.05) {
+        outTrust[i] /= ks;
+        inTrust[i] /= ks;
+      } else {
+        outTrust[i] = 0;
+        inTrust[i] = 0;
+      }
     }
 
     // Break any cycle when computing tree tier depth from anchor downward
@@ -751,7 +867,7 @@ export class Level1cDidacticController {
     for (let i = 0; i < N; i++) {
       const a = rawAgents[i]!;
       const cert = sigma2ToConfidence(a.sigma2);
-      const auth = clamp(0.45 * Math.min(1, inTrust[i]! * 3.0) + 0.55 * cert, 0, 1);
+      const auth = clamp(0.45 * Math.min(1, inTrust[i]! * 1.45) + 0.55 * cert, 0, 1);
       authority[i] = auth;
       if (auth > bestAuth) {
         bestAuth = auth;
@@ -790,14 +906,22 @@ export class Level1cDidacticController {
 
       const size = members.length;
       if (size >= 2) {
+        const memberSet = new Set(members);
         let mx = 0;
         let my = 0;
         let mbx = 0;
         let mby = 0;
         let meanGate = 0;
-        let meanPiBms = 0;
-        let meanConf = 0;
-        let meanSigSoc = 0;
+        let meanGeom = 0;
+        let meanMask = 0;
+        let minSig2 = Infinity;
+        let meanSig2 = 0;
+        let maxClInTrust = 0;
+        let sumClInTrust = 0;
+        let inWSum = 0;
+        let inWCount = 0;
+        let outWSum = 0;
+        let outWCount = 0;
         for (const m of members) {
           const am = rawAgents[m]!;
           mx += am.x;
@@ -805,18 +929,37 @@ export class Level1cDidacticController {
           mbx += am.bx;
           mby += am.by;
           meanGate += am.gate;
-          meanPiBms += am.piBms;
-          meanConf += am.piConformity;
-          meanSigSoc += am.sigmaSoc2;
+          meanGeom += am.geomExposure;
+          meanMask += am.maskGap;
+          if (am.sigma2 < minSig2) minSig2 = am.sigma2;
+          meanSig2 += am.sigma2;
+          if (inTrust[m]! > maxClInTrust) maxClInTrust = inTrust[m]!;
+          sumClInTrust += inTrust[m]!;
+          if (!P.commCut) {
+            for (let j = 0; j < N; j++) {
+              if (j === m) continue;
+              const w = W[m * N + j]!;
+              if (memberSet.has(j)) {
+                inWSum += w;
+                inWCount++;
+              } else {
+                outWSum += w;
+                outWCount++;
+              }
+            }
+          }
         }
         mx /= size;
         my /= size;
         mbx /= size;
         mby /= size;
         meanGate /= size;
-        meanPiBms /= size;
-        meanConf /= size;
-        meanSigSoc /= size;
+        meanGeom /= size;
+        meanMask /= size;
+        meanSig2 /= size;
+        const meanClInTrust = sumClInTrust / size;
+        const avgInW = inWCount > 0 ? inWSum / inWCount : 0;
+        const avgOutW = outWCount > 0 ? outWSum / outWCount : 0;
 
         let maxR = P.bodyRadius * 1.4;
         for (const m of members) {
@@ -824,18 +967,29 @@ export class Level1cDidacticController {
           maxR = Math.max(maxR, Math.hypot(am.x - mx, am.y - my) + P.bodyRadius * 0.75);
         }
 
+        // Pure emergent enclosure readout: zero parameter sniffing
         const coherence = clamp(Math.hypot(mbx, mby) / 0.78, 0, 1);
-        const shelterFactor = clamp((0.52 - meanGate) / 0.34, 0, 1);
-        const intoleranceFactor = clamp((meanPiBms - 3.2) / 4.2, 0, 1);
-        const conformFactor = clamp((meanConf - 1.6) / 3.2, 0, 1);
-        const asymFactor = clamp((0.45 - meanSigSoc) / 0.44, 0, 1);
+        const gateShelter = clamp((0.64 - meanGate) / 0.44, 0, 1);
+        const geomShelter = clamp((0.54 - meanGeom) / 0.32, 0, 1);
+        const shelterFactor =
+          gateShelter > 0
+            ? clamp(Math.pow(gateShelter, 0.75) * (0.55 + 0.45 * geomShelter), 0, 1)
+            : 0;
+        const apexCert = clamp((sigma2ToConfidence(minSig2) - 0.55) / 0.4, 0, 1);
+        const meanCert = clamp((sigma2ToConfidence(meanSig2) - 0.4) / 0.48, 0, 1);
+        const trustFocus = clamp((maxClInTrust - meanClInTrust) * 2.5, 0, 1);
+        const coreFactor = clamp(0.45 * apexCert + 0.35 * meanCert + 0.2 * trustFocus, 0, 1);
+        const maskFactor = clamp(meanMask / 0.22, 0, 1);
+        const insularity =
+          outWCount > 0
+            ? clamp((avgInW - avgOutW) / 0.4, 0, 1)
+            : clamp((avgInW - 0.46) / 0.22, 0, 1);
+        const socialClosure = clamp(0.65 * insularity + 0.35 * maskFactor, 0, 1);
         const rawEnc =
           size >= 4
-            ? coherence *
-              shelterFactor *
-              (0.45 * intoleranceFactor + 0.35 * conformFactor + 0.2 * asymFactor)
+            ? coherence * shelterFactor * (0.55 * coreFactor + 0.45 * socialClosure)
             : 0;
-        const enclosure = rawEnc > 0.06 ? clamp(rawEnc * 1.35, 0, 1) : 0;
+        const enclosure = rawEnc > 0.08 ? clamp(rawEnc * 1.25, 0, 1) : 0;
 
         clusters.push({
           id: nextCid,
@@ -853,31 +1007,50 @@ export class Level1cDidacticController {
 
     const pinnedBeliefId = this.model.getPinnedBeliefId();
     const edges: RealmEdge[] = [];
+    const effCutoff = N > 32 ? 0.12 : 0.08;
+    const maxPeerEdgesPerAgent = N > 32 ? 6 : N;
     for (let i = 0; i < N; i++) {
       const a = rawAgents[i]!;
+      const rowI = i * N;
+      const rowCandidates: RealmEdge[] = [];
       for (let j = 0; j < N; j++) {
         if (i === j) continue;
-        const w = W[i * N + j]!;
+        const w = W[rowI + j]!;
         const isBranch = parentId[i] === j;
-        if (w < 0.14 && !isBranch) continue;
+        const K = pairK[rowI + j]!;
+        const effWeight = w * K;
+        if (!isBranch && (w < 0.14 || effWeight < effCutoff)) continue;
         const b = rawAgents[j]!;
-        const K = st.channel ? st.channel.spatialKernel(a.x - b.x, a.y - b.y) : 1;
         const surprise = 0.5 * ((a.bx - b.sx) ** 2 + (a.by - b.sy) ** 2);
-        const maskStrain = b.maskGap;
-        edges.push({
+        const edge: RealmEdge = {
           from: i,
           to: j,
           weight: w,
-          effWeight: w * K,
+          effWeight,
           isPrimaryBranch: isBranch,
           surprise,
-          maskStrain,
-        });
+          maskStrain: b.maskGap,
+        };
+        if (isBranch) {
+          edges.push(edge);
+        } else {
+          rowCandidates.push(edge);
+        }
+      }
+      if (rowCandidates.length > maxPeerEdgesPerAgent) {
+        rowCandidates.sort((u, v) => v.effWeight - u.effWeight);
+        for (let k = 0; k < maxPeerEdgesPerAgent; k++) edges.push(rowCandidates[k]!);
+      } else {
+        for (let k = 0; k < rowCandidates.length; k++) edges.push(rowCandidates[k]!);
       }
     }
 
     this.syncTrailBuffers();
     const agents: RealmAgent[] = new Array(N);
+    const clusterEncById = new Float64Array(Math.max(1, nextCid));
+    for (const cl of clusters) {
+      clusterEncById[cl.id] = cl.enclosure;
+    }
     let maxTierDepth = 0;
     let maskingCount = 0;
     let isolatedCount = 0;
@@ -891,15 +1064,31 @@ export class Level1cDidacticController {
 
     for (let i = 0; i < N; i++) {
       const a = rawAgents[i]!;
-      const localZ = this.model.sampleLocalWorldAt(a.x, a.y);
+      const localZ = this.model.sampleLocalWorldFast(a.x, a.y);
       const speed = Math.hypot(a.vx, a.vy);
       const cid = clusterIdArr[i]!;
-      const clEnc = cid >= 0 ? clusters.find((c) => c.id === cid)?.enclosure ?? 0 : 0;
+      const clEnc = cid >= 0 ? clusterEncById[cid]! : 0;
       const wingMorph = clamp((speed / 0.32) * (1 - 0.65 * clEnc), 0, 1);
 
       const xiWorld = clamp(Math.hypot(a.bx - localZ.zx, a.by - localZ.zy) * a.effExposure, 0, 1.5);
       const xiMask = clamp(a.maskGap, 0, 1.5);
-      const xiPeers = clamp((1 - clamp(outTrust[i]! * 3, 0, 1)) * 0.6 + a.worldErr * 0.4, 0, 1.5);
+      let xiPeers = 0;
+      if (!P.commCut) {
+        const rowI = i * N;
+        let peerGapNum = 0;
+        let peerGapDen = 0;
+        for (let j = 0; j < N; j++) {
+          if (i === j) continue;
+          const K = pairK[rowI + j]!;
+          if (K < 0.135) continue; // exp(-2) = 0.135 -> equivalent to d <= 2 * rSense
+          const b = rawAgents[j]!;
+          peerGapNum += K * Math.hypot(a.bx - b.sx, a.by - b.sy);
+          peerGapDen += K;
+        }
+        if (peerGapDen > 1e-6) {
+          xiPeers = clamp(peerGapNum / peerGapDen, 0, 1.5);
+        }
+      }
       const realityStrain = clamp(a.worldErr * 0.65 + xiMask * 0.45, 0, 1);
 
       if (tierDepth[i]! > maxTierDepth) maxTierDepth = tierDepth[i]!;
@@ -1001,14 +1190,14 @@ export class Level1cDidacticController {
       avgIn += inTrust[i]!;
     }
     avgIn /= Math.max(1, N);
-    const hierarchyAsymmetry = clamp((maxIn - avgIn) * 2.2, 0, 1);
+    const hierarchyAsymmetry = clamp((maxIn - avgIn) * 3.8, 0, 1);
 
     const focalId =
       selectedFocalId !== null && selectedFocalId >= 0 && selectedFocalId < N
         ? selectedFocalId
         : apexId;
     const focalAgent = agents[focalId];
-    const breakdown = N > 0 ? this.model.evalTermBreakdown(focalId) : null;
+    const breakdown = includeForces && N > 0 ? this.model.evalTermBreakdown(focalId) : null;
     const focalForces: RealmForceItem[] = [];
     if (breakdown) {
       for (const term of breakdown.terms) {
@@ -1018,7 +1207,7 @@ export class Level1cDidacticController {
         const fx = -term.grad.dFdx;
         const fy = -term.grad.dFdy;
         const mag = Math.hypot(fx, fy);
-        if (!Number.isFinite(mag)) continue;
+        if (!Number.isFinite(mag) || mag <= 1e-6) continue;
         focalForces.push({
           id: term.id,
           label: meta.label,
@@ -1040,23 +1229,27 @@ export class Level1cDidacticController {
         ]
       : [];
 
+    const enclosedClusters = clusters.filter((c) => c.enclosure >= 0.18).length;
+    const openClusters = clusters.filter((c) => c.enclosure < 0.08).length;
     const maxEnclosure = clusters.reduce((m, c) => Math.max(m, c.enclosure), 0);
+    const localCoherence = N > 0 ? clamp(sumCoh / N, 0, 1) : 0;
+    const meanEmpowerment = N > 0 ? clamp(sumEmp / N, 0, 1) : 0;
     const regimeLabel =
       !this.model.isLoopEnabled()
         ? "Free drift"
         : P.commCut
           ? "Isolated minds"
-          : maxEnclosure > 0.35 && P.gBinary < 0.35
-            ? this.activePreset.id === "cult_vs_mainstream"
-              ? "Cult vs. Mainstream"
-              : "Enclosed cult"
-            : P.gBinary > 0.45
-              ? "Polarized tribes"
-              : hierarchyAsymmetry > 0.35
-                ? "Epistemic pyramid"
-                : P.ePref > 0.72
-                  ? "Evang. outreach"
-                  : "Open flock";
+          : enclosedClusters >= 1 && openClusters >= 1
+            ? "Cult vs. Mainstream"
+            : maxEnclosure >= 0.22
+              ? "Enclosed cult"
+              : meanEmpowerment > 0.55 && localCoherence > 0.48
+                ? "Evang. outreach"
+                : dimensionality < 1.18 && clusters.length >= 2
+                  ? "Polarized tribes"
+                  : hierarchyAsymmetry > 0.35
+                    ? "Epistemic pyramid"
+                    : "Open flock";
 
     const metrics: RealmMetrics = {
       aliveCount: N,
@@ -1067,8 +1260,8 @@ export class Level1cDidacticController {
       isolatedCount,
       clusterCount: clusters.length,
       dimensionality,
-      localCoherence: N > 0 ? clamp(sumCoh / N, 0, 1) : 0,
-      meanEmpowerment: N > 0 ? clamp(sumEmp / N, 0, 1) : 0,
+      localCoherence,
+      meanEmpowerment,
       worldCoverage,
       regimeLabel,
     };
@@ -1105,6 +1298,316 @@ export class Level1cDidacticController {
       focalId,
       focalForces,
       focalErrors,
+    };
+  }
+
+  /**
+   * O(N * k) zero-N^2-allocation snapshot builder for sparse crowds (`N > 120`, e.g. 1,000+ nodes).
+   * Populates a reusable `WorldFrameSoA` for single-call WebGL2 instanced rendering.
+   */
+  private buildSparseSnapshot(selectedFocalId: number | null, includeForces: boolean): RealmSnapshot {
+    const st = this.model.state;
+    const P = st.params;
+    const rawAgents = st.agents;
+    const N = rawAgents.length;
+    const fld = st.field;
+    const cellN = fld.cellCount;
+    const maxEdges = 4_096;
+
+    if (
+      !this.soaBuf ||
+      this.soaBuf.count !== N ||
+      this.soaBuf.grid?.gridN !== fld.gridN
+    ) {
+      this.soaBuf = createWorldFrameSoA(N, {
+        gridN: fld.gridN,
+        gridHalfExtent: fld.halfExtent,
+        edgeCapacity: maxEdges,
+        arenaRadius: P.arenaRadius,
+        commCutActive: P.commCut,
+      });
+    }
+    const soa = this.soaBuf;
+    this.soaFrameId += 1;
+    soa.frameId = this.soaFrameId;
+    soa.t = st.time;
+    soa.arenaRadius = P.arenaRadius;
+    soa.commCutActive = P.commCut;
+
+    // Fill SoA agent typed arrays + aggregate metrics in O(N)
+    const agents: RealmAgent[] = new Array(N);
+    let apexId = 0;
+    let bestCert = -Infinity;
+    let maskingCount = 0;
+    let sumEmp = 0;
+    let sumCoh = 0;
+    let covX = 0;
+    let covY = 0;
+    let sxx = 0;
+    let sxy = 0;
+    let syy = 0;
+
+    // Extract sparse trust edges & per-agent out/in trust in O(N * slotCapacity)
+    const inTrust = new Float32Array(N);
+    const outTrust = new Float32Array(N);
+    const outDeg = new Uint16Array(N);
+    const inDeg = new Uint16Array(N);
+    let edgeCount = 0;
+    const sp = st.sparseChannel;
+    if (sp && !P.commCut) {
+      const cap = sp.slotCapacity;
+      const peers = sp.slotPeer;
+      const weights = sp.slotW;
+      const eSrc = soa.edgeSrc!;
+      const eDst = soa.edgeDst!;
+      const eW = soa.edgeWeight!;
+      for (let i = 0; i < N; i++) {
+        const base = i * cap;
+        let topJ1 = -1;
+        let topW1 = 0.28;
+        let topJ2 = -1;
+        let topW2 = 0.28;
+        for (let s = 0; s < cap; s++) {
+          const j = peers[base + s]!;
+          if (j === -1) continue;
+          const w = weights[base + s]!;
+          outTrust[i] += w;
+          outDeg[i] += 1;
+          inTrust[j] += w;
+          inDeg[j] += 1;
+          if (w > topW1) {
+            topW2 = topW1;
+            topJ2 = topJ1;
+            topW1 = w;
+            topJ1 = j;
+          } else if (w > topW2) {
+            topW2 = w;
+            topJ2 = j;
+          }
+        }
+        if (topJ1 >= 0 && edgeCount < maxEdges) {
+          eSrc[edgeCount] = i;
+          eDst[edgeCount] = topJ1;
+          eW[edgeCount] = topW1;
+          edgeCount++;
+        }
+        if (topJ2 >= 0 && edgeCount < maxEdges) {
+          eSrc[edgeCount] = i;
+          eDst[edgeCount] = topJ2;
+          eW[edgeCount] = topW2;
+          edgeCount++;
+        }
+      }
+    }
+    soa.edgeCount = edgeCount;
+
+    let maxIn = 0;
+    let avgIn = 0;
+    let isolatedCount = 0;
+    const emptyTrail: number[] = [];
+
+    for (let i = 0; i < N; i++) {
+      const a = rawAgents[i]!;
+      const outT = outDeg[i]! > 0 ? outTrust[i]! / outDeg[i]! : 0;
+      const inT = inDeg[i]! > 0 ? inTrust[i]! / inDeg[i]! : 0;
+      if (inT > maxIn) maxIn = inT;
+      avgIn += inT;
+      if (inT < 0.08 && outT < 0.08) isolatedCount++;
+
+      soa.x[i] = a.x;
+      soa.y[i] = a.y;
+      soa.vx[i] = a.vx;
+      soa.vy[i] = a.vy;
+      soa.bx[i] = a.bx;
+      soa.by[i] = a.by;
+      soa.sx[i] = a.sx;
+      soa.sy[i] = a.sy;
+      soa.sigma2[i] = a.sigma2;
+      soa.empowerment[i] = a.empowerment;
+      soa.maskGap[i] = a.maskGap;
+      soa.gate[i] = a.gate;
+
+      const cert = sigma2ToConfidence(a.sigma2);
+      const auth = clamp(0.45 * Math.min(1, inT * 2.4) + 0.55 * cert, 0, 1);
+      if (auth > bestCert) {
+        bestCert = auth;
+        apexId = a.id;
+      }
+      if (a.maskGap > 0.16) maskingCount++;
+      sumEmp += a.empowerment;
+      sumCoh += Math.hypot(a.bx, a.by);
+      covX += a.bx;
+      covY += a.by;
+      sxx += a.bx * a.bx;
+      sxy += a.bx * a.by;
+      syy += a.by * a.by;
+
+      const localZ = this.model.sampleLocalWorldFast(a.x, a.y);
+      const xiWorld = clamp(Math.hypot(a.bx - localZ.zx, a.by - localZ.zy) * a.effExposure, 0, 1.5);
+      const xiMask = clamp(a.maskGap, 0, 1.5);
+
+      agents[i] = {
+        id: a.id,
+        alive: true,
+        x: a.x,
+        y: a.y,
+        vx: a.vx,
+        vy: a.vy,
+        bx: a.bx,
+        by: a.by,
+        sx: a.sx,
+        sy: a.sy,
+        sigma2: a.sigma2,
+        pinnedSigma2: a.pinnedSigma2,
+        isBeliefPinned: this.model.getPinnedBeliefId() === a.id,
+        gate: a.gate,
+        geomExposure: a.geomExposure,
+        effExposure: a.effExposure,
+        actionAim: a.actionAim,
+        empowerment: a.empowerment,
+        worldResp: a.worldResp,
+        socialResp: a.socialResp,
+        agencyDeficit: a.agencyDeficit,
+        freeEnergy: a.freeEnergy,
+        maskGap: a.maskGap,
+        inTrust: inT,
+        outTrust: outT,
+        authority: auth,
+        parentId: -1,
+        tierDepth: 0,
+        clusterId: -1,
+        wingMorph: 0,
+        localWorldBx: localZ.zx,
+        localWorldBy: localZ.zy,
+        realityStrain: clamp(a.worldErr * 0.65 + xiMask * 0.45, 0, 1),
+        xiWorld,
+        xiPeers: 0,
+        xiMask,
+        groupTag: a.groupTag,
+        hasCustomOverrides: hasCustomLevel1cOverrides(a),
+        trailX: emptyTrail,
+        trailY: emptyTrail,
+      };
+    }
+    avgIn /= Math.max(1, N);
+    const hierarchyAsymmetry = clamp((maxIn - avgIn) * 3.0, 0, 1);
+
+    let dimensionality = 1.0;
+    if (N >= 2) {
+      const mx = covX / N;
+      const my = covY / N;
+      const cxx = Math.max(0, sxx / N - mx * mx);
+      const cyy = Math.max(0, syy / N - my * my);
+      const cxy = sxy / N - mx * my;
+      const tr = cxx + cyy;
+      const det = Math.max(0, cxx * cyy - cxy * cxy);
+      const disc = Math.sqrt(Math.max(0, tr * tr - 4 * det));
+      const l1 = 0.5 * (tr + disc);
+      const l2 = 0.5 * (tr - disc);
+      dimensionality = l1 > 1e-5 ? clamp(1 + l2 / l1, 1, 2) : 1.0;
+    }
+
+    const gOut = soa.grid!;
+    let alphaSum = 0;
+    for (let g = 0; g < cellN; g++) {
+      gOut.zx[g] = fld.zx[g]!;
+      gOut.zy[g] = fld.zy[g]!;
+      const lam = fld.lambda[g]!;
+      gOut.lambda[g] = lam;
+      const cg = fld.gridC[g]!;
+      const den = lam + cg;
+      const aVal = den > 1e-9 ? clamp(cg / den, 0, 1) : 0;
+      gOut.alpha[g] = aVal;
+      alphaSum += aVal;
+    }
+    const worldCoverage = cellN > 0 ? clamp((alphaSum / cellN) * 2.8, 0, 1) : 0;
+
+    const focalId =
+      selectedFocalId !== null && selectedFocalId >= 0 && selectedFocalId < N
+        ? selectedFocalId
+        : apexId;
+    const focalAgent = agents[focalId];
+    const breakdown = includeForces && N > 0 ? this.model.evalTermBreakdown(focalId) : null;
+    const focalForces: RealmForceItem[] = [];
+    if (breakdown) {
+      for (const term of breakdown.terms) {
+        if (!term.enabled || !term.grad) continue;
+        const meta = TERM_FORCE_COLORS[term.id];
+        if (!meta) continue;
+        const fx = -term.grad.dFdx;
+        const fy = -term.grad.dFdy;
+        const mag = Math.hypot(fx, fy);
+        if (!Number.isFinite(mag) || mag <= 1e-6) continue;
+        focalForces.push({ id: term.id, label: meta.label, color: meta.color, x: fx, y: fy, mag });
+      }
+      focalForces.sort((a, b) => b.mag - a.mag);
+    }
+
+    const focalErrors: RealmErrorItem[] = focalAgent
+      ? [
+          { label: "World discrepancy ξ_world", color: "#34d399", val: focalAgent.xiWorld },
+          { label: "Peer disagreement ξ_peers", color: "#38bdf8", val: focalAgent.xiPeers },
+          { label: "Mask split |bᵢ − sᵢ|", color: "#fbbf24", val: focalAgent.xiMask },
+          { label: "Agency deficit ΔEᵢ", color: "#f472b6", val: focalAgent.agencyDeficit },
+        ]
+      : [];
+
+    const regimeLabel = !this.model.isLoopEnabled()
+      ? "Free drift"
+      : P.commCut
+        ? "Isolated minds"
+        : dimensionality < 1.18
+          ? "Polarized crowd"
+          : hierarchyAsymmetry > 0.35
+            ? "Epistemic pyramid"
+            : `WebGL2 crowd (${N})`;
+
+    return {
+      t: st.time,
+      arenaRadius: P.arenaRadius,
+      terrainMode: P.terrainMode,
+      loopEnabled: this.model.isLoopEnabled(),
+      commCut: P.commCut,
+      binaryActive: P.gBinary > 0.35,
+      agents,
+      clusters: [],
+      edges: [],
+      W: new Float64Array(0),
+      grid: {
+        gridN: fld.gridN,
+        halfExtent: fld.halfExtent,
+        zx: gOut.zx,
+        zy: gOut.zy,
+        lambda: gOut.lambda,
+        alpha: gOut.alpha,
+      },
+      patch: {
+        active: P.patchActive,
+        x: P.patchX,
+        y: P.patchY,
+        radius: P.patchRadius,
+        strength: P.patchStrength,
+        bx: P.patchBx,
+        by: P.patchBy,
+      },
+      metrics: {
+        aliveCount: N,
+        apexId,
+        hierarchyAsymmetry,
+        maxTierDepth: 0,
+        maskingCount,
+        isolatedCount,
+        clusterCount: 0,
+        dimensionality,
+        localCoherence: N > 0 ? clamp(sumCoh / N, 0, 1) : 0,
+        meanEmpowerment: N > 0 ? clamp(sumEmp / N, 0, 1) : 0,
+        worldCoverage,
+        regimeLabel,
+      },
+      focalId,
+      focalForces,
+      focalErrors,
+      soa,
     };
   }
 }

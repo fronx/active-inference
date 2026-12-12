@@ -33,7 +33,7 @@ Before proposing model changes or new UI controls, orient yourself with:
 1. **Incremental, iterative causal reduction — with multi-level readouts:**
    Whenever a slider or rule directly imposes a high-level behavior (e.g., explicit shunning thresholds, `hierFreeze`, ad-hoc certainty multiplier $\alpha$, `Outcast backlash`, or artificial Level-2 `turnoverRate`/`mutationRate`), ask *"Why does the agent do that?"* and push the cause down to a more primitive Active Inference mechanism. Keep high-level phenomena (*Living Flock*, *2D Plurality*, *Binary Tribes*, *Kalman Hierarchy*, *High-Control Cult*, *Masking / PIMO*, *Excommunication*, *Higher-Level Agent*) as **detected readouts and interpretations**, not hard-coded behavioral overrides.
 2. **Exact-gradient discipline:**
-   Every force in the reduced engines (`minimalSoup.ts`, `reducedEngine.ts`, and future reductions) MUST remain an exact analytical partial derivative of a single scalar Variational Free Energy $F_i$, verified numerically against central finite differences (`< 1e-6`) in Vitest.
+   Every force in the reduced engines (`minimalSoup.ts`, `level1cModel.ts`, `mutableWorldEngine.ts`, and future reductions) MUST remain an exact analytical partial derivative of a single scalar Variational Free Energy $F_i$, verified numerically against central finite differences (`< 1e-6`) in Vitest.
 3. **Zero hardcoded organizational modes:**
    Never write `if (isCult)` or `if (isCraft)` branches. Organizational forms must emerge from one uniform agent rule interacting with genuine physical asymmetries in the environment.
 4. **Math + headless empirical loop first:**
@@ -53,12 +53,11 @@ Before proposing model changes or new UI controls, orient yourself with:
 
 ## Spirit Realm Architecture (`spirit-realm/`)
 
-The app exposes four views in the top bar (**`Spirit Realm | 1c · Lab | 1b | Level 2`**):
+The app exposes three views in the top bar (**`Spirit Realm | 1c · Lab | Level 2`**):
 
-- **Shared UI & Palette (`src/ui/`):** Engine-agnostic, reusable Level-1 UI library (`RealmCanvas`, `LearnPanel`, `ComposableLoop`, `ExplainerPanel`, `MathDiagrams`, `RightLensDock`, `SelectionDock`, `EntityToolbar`, `ContextMenu`, `HoverTooltip`, `TimelineDock`, `Controls`, `colorMap`, `MathTypeset`, `mathRoles`, `ui.css`) used across `Spirit Realm`, `1b`, and `Level 2` (with shared `colorMap` alignment in `1c · Lab`).
+- **Shared UI & Palette (`src/ui/`):** Engine-agnostic, reusable Level-1 UI library (`RealmCanvas`, `LearnPanel`, `ComposableLoop`, `ExplainerPanel`, `MathDiagrams`, `RightLensDock`, `SelectionDock`, `EntityToolbar`, `ContextMenu`, `HoverTooltip`, `TimelineDock`, `Controls`, `colorMap`, `MathTypeset`, `mathRoles`, `ui.css`) used across `Spirit Realm` and `Level 2` (with shared `colorMap` alignment in `1c · Lab`).
 - **Default Landing — `Spirit Realm` (`src/levels/SpiritRealmView.tsx` + `src/models/level1cDidacticAdapter.ts` + `src/models/level1cModel.ts` on `packages/aif-ts/`):** Simple, didactic public interface built directly on the verified, zero-graft-debt Level `1c` physics (`Level1cModel`, `graftDebtScore === 0`, dense $O(N^2)$ and sparse cutoff/grid paths up to 1,000+ agents), featuring 6 core presets (`Flock`, `Tribes`, `Hierarchy`, `Evangelists`, `Cult`, `Cult vs. Mainstream`), interactive `Outsider ▲` / `Reality ◎` / `Paint world ✦` tools, multi-group context-menu placement, and world-shaping agency metrics.
 - **Internal Research Workbench — `1c · Lab` (`src/lab/LabShell.tsx`):** Full low-level parameter sweeps, equation-formulation comparisons, live energy/gradient ratchets, and performance profiling built directly on `packages/aif-ts/`.
-- **Level `1b` (`src/engine/reducedEngine.ts` + `Level1b*.tsx` on `src/ui/`):** Historical single-functional causal-reduction engine reference (one scalar $F_i$ with $\operatorname{IG}_{2\text{D}}$, Kalman responsiveness, empowerment $E_i$, generalized-coordinates flocking, bounded Welsch spatial shunning, spatial reality field).
 - **Level `2` (`src/engine/level2Engine.ts` + `Level2*.tsx` on `src/ui/`):** Higher-level collective emergence prototype (Core vs. Boundary Markov-blanket partition, Ship-of-Theseus turnover, norm inheritance, live collective roster & sparkline inspector). *Known open reduction:* `Member turnover` and `Cultural drift` are still grafted ALife dials and are slated to be replaced by emergent viable-range agency from `docs/research/agency-and-mutable-world-action-space.md`.
 - **Historical Engine References (`src/engine/fieldEngine.ts`, `src/engine/minimalSoup.ts`):** Kept tested (`fieldEngine.test.ts`, `minimalAndLevel2.test.ts`) as baseline / Step-A ablation references while all public UI runs on `Level1cModel` + `src/ui/`.
 

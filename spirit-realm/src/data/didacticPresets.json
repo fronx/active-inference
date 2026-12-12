@@ -5,7 +5,22 @@
       "label": "Flock",
       "summary": "Open 24-agent swarm roaming freely with shared movement and flat trust.",
       "basePresetId": "living_flock",
-      "warmupSteps": 28
+      "warmupSteps": 28,
+      "params": {
+        "arenaRadius": 0.98,
+        "lambdaBase": 1.45,
+        "envAmp": 0.28,
+        "envGrainMode": "smooth_field",
+        "envDriftSpeed": 0.08,
+        "c0": 1.0,
+        "piSelf": 0.45,
+        "kRing": 1.65,
+        "kappaG": 0.12,
+        "cruiseSpeed": 0.42,
+        "velAlign": 4.5,
+        "noiseX": 0.01,
+        "noiseB": 0.08
+      }
     },
     {
       "id": "tribes",
@@ -150,9 +165,7 @@
     "social_belief_bms": { "label": "Peer social pull", "color": "#38bdf8" },
     "world_likelihood": { "label": "World observation", "color": "#34d399" },
     "agency_empowerment": { "label": "Agency & world outreach", "color": "#f472b6" },
-    "kinetic_self_propulsion": { "label": "Flocking flow", "color": "#a78bfa" },
     "body_space_arena": { "label": "Personal space & room", "color": "#fb923c" },
-    "social_conformity": { "label": "Social conformity", "color": "#fbbf24" },
-    "sensory_gate_kl": { "label": "Openness gate", "color": "#22d3ee" }
+    "social_conformity": { "label": "Social conformity", "color": "#fbbf24" }
   }
 }

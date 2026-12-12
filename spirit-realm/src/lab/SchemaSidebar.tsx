@@ -6,7 +6,7 @@
  * with ZERO hardcoded engine equations and ZERO `../engine/*` imports.
  */
 
-import { useMemo, type ChangeEvent } from "react";
+import { useMemo, useState, type ChangeEvent } from "react";
 import type {
   ParameterField,
   ParameterSchema,
@@ -68,6 +68,8 @@ export function SchemaSidebar<TParams extends object>({
   onLoadReplayBytes,
   onGenerateDemoReplay,
 }: SchemaSidebarProps<TParams>) {
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+
   const grouped = useMemo(() => {
     const map = new Map<string, ParameterField<TParams>[]>();
     for (const field of schema) {
@@ -204,12 +206,68 @@ export function SchemaSidebar<TParams extends object>({
           )}
         </div>
 
-        {grouped.map(([groupName, fields]) => (
-          <div key={groupName} className="lab-group-card">
-            <div className="lab-section-title" style={{ marginBottom: 0 }}>
-              {groupName}
-            </div>
-            {fields.map((field) => {
+        {grouped.map(([groupName, fields]) => {
+          const isCollapsible = groupName.startsWith("Advanced");
+          const isExpanded = !isCollapsible || Boolean(expandedGroups[groupName]);
+
+          return (
+            <div key={groupName} className="lab-group-card" style={{ flexShrink: 0 }}>
+              {isCollapsible ? (
+                <button
+                  type="button"
+                  className="lab-section-title"
+                  aria-expanded={isExpanded}
+                  onClick={() =>
+                    setExpandedGroups((prev) => ({
+                      ...prev,
+                      [groupName]: !prev[groupName],
+                    }))
+                  }
+                  style={{
+                    marginBottom: 0,
+                    padding: 0,
+                    border: "none",
+                    background: "transparent",
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "6px",
+                    cursor: "pointer",
+                    textAlign: "left",
+                    flexShrink: 0,
+                  }}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                    <span aria-hidden="true" style={{ fontSize: "10px", color: "#64748b" }}>
+                      {isExpanded ? "▾" : "▸"}
+                    </span>
+                    <span>{groupName}</span>
+                  </span>
+                  <span
+                    style={{
+                      fontSize: "9.5px",
+                      fontWeight: 700,
+                      padding: "1px 6px",
+                      borderRadius: "999px",
+                      background: "rgba(148, 163, 184, 0.14)",
+                      border: "1px solid rgba(148, 163, 184, 0.24)",
+                      color: "#cbd5e1",
+                      fontVariantNumeric: "tabular-nums",
+                      letterSpacing: "0.02em",
+                      textTransform: "none",
+                    }}
+                  >
+                    {fields.length}
+                  </span>
+                </button>
+              ) : (
+                <div className="lab-section-title" style={{ marginBottom: 0, flexShrink: 0 }}>
+                  {groupName}
+                </div>
+              )}
+              {isExpanded &&
+                fields.map((field) => {
               const tierStyle = field.provenance ? PROVENANCE_STYLES[field.provenance] : null;
               const rawVal = (params as Record<string, unknown>)[field.key];
 
@@ -345,8 +403,9 @@ export function SchemaSidebar<TParams extends object>({
                 </div>
               );
             })}
-          </div>
-        ))}
+            </div>
+          );
+        })}
       </div>
     </aside>
   );

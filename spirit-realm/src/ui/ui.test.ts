@@ -163,11 +163,16 @@ describe("Shared UI library & Level 1c didactic adapter", () => {
 
     const outsiderIds = ctrl.spawnOutsiderAt(0.45, 0.15);
     expect(outsiderIds.length).toBe(1);
+    const outsiderIds2 = ctrl.spawnOutsiderAt(-0.45, 0.15);
+    const o1 = ctrl.model.state.agents[outsiderIds[0]!]!;
+    const o2 = ctrl.model.state.agents[outsiderIds2[0]!]!;
+    // Rapidly spawned outsiders should bring distinct outside-world belief directions/colors
+    expect(Math.hypot(o1.bx - o2.bx, o1.by - o2.by)).toBeGreaterThan(0.5);
     const cultIds = ctrl.spawnCultGroupAt(-0.4, 0.2, 6);
     expect(cultIds.length).toBe(6);
     const mainIds = ctrl.spawnMainstreamGroupAt(0.4, -0.3, 6);
     expect(mainIds.length).toBe(6);
-    expect(ctrl.model.state.agents.length).toBe(startN + 13);
+    expect(ctrl.model.state.agents.length).toBe(startN + 14);
 
     ctrl.model.paintWorldField(0.1, 0.1, 0.85, -0.25, 0.24, 0.5);
     ctrl.model.setPinnedBelief(0, 0.5, -0.5);
@@ -204,5 +209,38 @@ describe("Shared UI library & Level 1c didactic adapter", () => {
       );
       expect(hoverEdge?.title).toContain("→");
     }
+
+    // Verify uniform regime presets glide sliders in-place without resetting the scene
+    const glideCtrl = new Level1cDidacticController("flock", 42);
+    const originalModel = glideCtrl.model;
+    const originalN = originalModel.state.agents.length;
+    glideCtrl.spawnOutsiderAt(0.4, 0.2);
+    expect(glideCtrl.model.state.agents.length).toBe(originalN + 1);
+    for (const nextPreset of ["hierarchy", "cult", "tribes", "evangelists", "flock"] as const) {
+      glideCtrl.startPresetGlide(nextPreset);
+      expect(glideCtrl.model).toBe(originalModel);
+      expect(glideCtrl.model.state.agents.length).toBe(originalN + 1);
+      for (let k = 0; k < 15; k++) glideCtrl.step(0.025, 0.1);
+    }
+    // Cult vs. Mainstream divides the room into two contrasting groups
+    glideCtrl.startPresetGlide("cult_vs_mainstream");
+    expect(glideCtrl.model).not.toBe(originalModel);
+    expect(glideCtrl.model.state.agents.filter((a) => a.groupTag === "cult").length).toBe(10);
+    expect(glideCtrl.model.state.agents.filter((a) => a.groupTag === "mainstream").length).toBe(14);
+    // Gliding from Cult vs. Mainstream back to Flock clears group overrides in-place without resetting
+    const cvmModel = glideCtrl.model;
+    glideCtrl.startPresetGlide("flock");
+    expect(glideCtrl.model).toBe(cvmModel);
+    expect(glideCtrl.model.state.agents.every((a) => a.groupTag === null)).toBe(true);
+
+    // 1,000-node sparse WebGL2 crowd mode builds zero-N^2 SoA snapshot cleanly
+    glideCtrl.setPopulation(1000);
+    glideCtrl.step(0.016, 0.016);
+    const snap1k = glideCtrl.buildSnapshot(null, false);
+    expect(snap1k.metrics.aliveCount).toBe(1000);
+    expect(snap1k.W.length).toBe(0);
+    expect(snap1k.soa).toBeDefined();
+    expect(snap1k.soa!.count).toBe(1000);
+    expect(snap1k.soa!.grid?.gridN).toBe(48);
   });
 });

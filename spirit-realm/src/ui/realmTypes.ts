@@ -5,6 +5,7 @@
  */
 
 import type { ReactNode } from "react";
+import type { WorldFrameSoA } from "../../../packages/aif-ts/src/runtime/protocol.js";
 import type { AifRole } from "./mathRoles.js";
 
 export type ViewProjection = "space" | "belief" | "tree";
@@ -143,6 +144,8 @@ export interface RealmSnapshot {
   readonly focalId: number;
   readonly focalForces: readonly RealmForceItem[];
   readonly focalErrors: readonly RealmErrorItem[];
+  /** Optional zero-copy typed-array SoA frame populated for large sparse crowds (`N > 120`) for WebGL2 instanced rendering. */
+  readonly soa?: WorldFrameSoA;
 }
 
 export interface RealmPresetChip {

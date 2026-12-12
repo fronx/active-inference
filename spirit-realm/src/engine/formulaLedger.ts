@@ -593,11 +593,12 @@ export const HISTORICAL_MILESTONES: MilestoneEntry[] = [
 
   // =========================================================================
   // 3. Level 1b — ReducedSoupEngine (Kalman + Empowerment + Living Flocks)
+  //    [Historical Pareto record — `reducedEngine.ts` retired after Level 1c superseded it]
   // =========================================================================
   {
     id: "level_1b",
-    label: "Level 1b — Kalman IG_2D + Empowerment + Living Flocks",
-    engineFile: "spirit-realm/src/engine/reducedEngine.ts",
+    label: "Level 1b — Kalman IG_2D + Empowerment + Living Flocks (retired)",
+    engineFile: "spirit-realm/src/engine/reducedEngine.ts (retired; superseded by models/level1cModel.ts)",
     phase: "EXPAND",
     maxGradErr: 2.228e-10,
     verifiedPhenomena: [
@@ -1585,7 +1586,7 @@ export const HISTORICAL_MILESTONES: MilestoneEntry[] = [
   },
 ];
 
-export type Level1bCanonicalCheckId =
+export type CanonicalCheckId =
   | "living_flock"
   | "plurality_2d"
   | "binary_tribes"
@@ -1597,19 +1598,19 @@ export interface LooAblationRow {
   id: string;
   label: string;
   tier: ProvenanceTier;
-  brokenPhenomena: readonly Level1bCanonicalCheckId[];
+  brokenPhenomena: readonly CanonicalCheckId[];
 }
 
 /**
- * Source-verified empirical 7x6 Leave-One-Out (LOO) Ablation Matrix on ReducedSoupEngine (Level 1b).
+ * Source-verified empirical 7x6 Leave-One-Out (LOO) Ablation Matrix on `Level1cModel` (Level 1c).
  * Cell-for-cell equality against the live engine is enforced automatically in `formulaRatchet.test.ts`.
  */
-export const LEVEL_1B_LOO_MATRIX: readonly LooAblationRow[] = [
+export const LEVEL_1C_LOO_MATRIX: readonly LooAblationRow[] = [
   {
     id: "igWeight",
     label: "KL(W || IG_2D) = 0",
     tier: "T0_PURE_VFE",
-    brokenPhenomena: ["hierarchy_insulation", "mask_snap_excomm", "vitality_breakout"],
+    brokenPhenomena: ["living_flock", "hierarchy_insulation"],
   },
   {
     id: "eOut",
@@ -1621,19 +1622,19 @@ export const LEVEL_1B_LOO_MATRIX: readonly LooAblationRow[] = [
     id: "velAlign",
     label: "Vel Alignment = 0",
     tier: "T0_PURE_VFE",
-    brokenPhenomena: ["living_flock", "binary_tribes"],
+    brokenPhenomena: ["living_flock", "plurality_2d", "binary_tribes"],
   },
   {
     id: "piConformity",
     label: "Conformity Pi_c = 0",
     tier: "T0_PURE_VFE",
-    brokenPhenomena: ["hierarchy_insulation", "mask_snap_excomm"],
+    brokenPhenomena: ["plurality_2d", "hierarchy_insulation", "mask_snap_excomm"],
   },
   {
     id: "kRing",
     label: "Conviction Ring k_ring = 0",
     tier: "T2_EXPLICIT_PRIOR",
-    brokenPhenomena: ["plurality_2d", "binary_tribes", "mask_snap_excomm"],
+    brokenPhenomena: ["plurality_2d"],
   },
   {
     id: "gBinary",
@@ -1642,10 +1643,10 @@ export const LEVEL_1B_LOO_MATRIX: readonly LooAblationRow[] = [
     brokenPhenomena: ["binary_tribes"],
   },
   {
-    id: "vitality",
-    label: "Vitality Floor/Spread = 0",
-    tier: "T3_GRAFT_DEBT",
-    brokenPhenomena: ["vitality_breakout"],
+    id: "kappaE",
+    label: "Agency Deficit κ_E = 0",
+    tier: "T2_EXPLICIT_PRIOR",
+    brokenPhenomena: ["living_flock", "plurality_2d", "vitality_breakout"],
   },
 ] as const;
 

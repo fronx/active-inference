@@ -50,6 +50,7 @@ export function MarkedSlider({
   onChange,
   explainOpen,
   onExplain,
+  overrideNote,
 }: {
   label: string;
   value: number;
@@ -61,6 +62,11 @@ export function MarkedSlider({
   onChange: (v: number) => void;
   explainOpen?: boolean;
   onExplain?: (from: HTMLElement) => void;
+  overrideNote?: {
+    readonly count: number;
+    readonly total: number;
+    readonly onApplyAll: () => void;
+  };
 }) {
   const safeVal = clamp(value, 0, 1);
   return (
@@ -85,6 +91,28 @@ export function MarkedSlider({
         <span>{left}</span>
         <span>{right}</span>
       </div>
+      {overrideNote && overrideNote.count > 0 && (
+        <div className="sr-marked-override-row">
+          <span
+            className="sr-marked-override-pill"
+            title={`${overrideNote.count} of ${overrideNote.total} agents have custom per-agent overrides for this setting`}
+          >
+            {overrideNote.count}/{overrideNote.total} custom
+          </span>
+          <span className="sr-marked-override-sep" aria-hidden="true">
+            ·
+          </span>
+          <button
+            type="button"
+            className="sr-marked-override-apply"
+            disabled={disabled}
+            onClick={overrideNote.onApplyAll}
+            title="Clear custom overrides for this setting and apply the current global value to every agent"
+          >
+            Apply to all
+          </button>
+        </div>
+      )}
     </div>
   );
 }

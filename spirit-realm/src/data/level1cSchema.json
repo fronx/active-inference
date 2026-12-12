@@ -170,7 +170,7 @@
     "step": 0.5,
     "leftHint": "Off",
     "rightHint": "High Drive",
-    "provenance": "T0_PURE_AIF"
+    "provenance": "T2_REGIME_PRIOR"
   },
   {
     "key": "ePref",
@@ -180,7 +180,7 @@
     "min": 0.1,
     "max": 0.95,
     "step": 0.01,
-    "provenance": "T0_PURE_AIF"
+    "provenance": "T2_REGIME_PRIOR"
   },
   {
     "key": "cruiseSpeed",
@@ -190,7 +190,7 @@
     "min": 0.04,
     "max": 0.65,
     "step": 0.02,
-    "provenance": "T0_PURE_AIF"
+    "provenance": "T2_REGIME_PRIOR"
   },
   {
     "key": "velAlign",
@@ -241,5 +241,137 @@
     "group": "Counterfactual",
     "description": "Atlas Tile 01 falsification: disables all inter-agent social coupling while preserving world sensing and horizon occlusion.",
     "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "g0",
+    "kind": "number",
+    "label": "Default Openness Prior (g_0)",
+    "group": "Advanced Calibration",
+    "min": 0.05,
+    "max": 0.95,
+    "step": 0.01,
+    "description": "Baseline prior for each agent's active sensory gate g_i inside kappa_g * KL(g_i || g_0).",
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "kappaG",
+    "kind": "number",
+    "label": "Gate Prior Stiffness (κ_g)",
+    "group": "Advanced Calibration",
+    "min": 0,
+    "max": 0.5,
+    "step": 0.01,
+    "description": "Bernoulli KL stiffness pulling active sensory gates g_i back toward prior openness g_0.",
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "igWeight",
+    "kind": "number",
+    "label": "Info-Gain Weight (w_IG)",
+    "group": "Advanced Calibration",
+    "min": 0,
+    "max": 2.5,
+    "step": 0.05,
+    "description": "Weight on 2D Gaussian Bayesian information-gain asymmetry (IG_ij - IG_ji) in trust priors.",
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "gammaW",
+    "kind": "number",
+    "label": "World Agency Gain (γ_w)",
+    "group": "Advanced Calibration",
+    "min": 0.5,
+    "max": 10.0,
+    "step": 0.1,
+    "description": "Gain converting counterfactual marginal world work (sum w_A * DeltaPhi) into agency responsiveness.",
+    "provenance": "T2_REGIME_PRIOR"
+  },
+  {
+    "key": "wSoc",
+    "kind": "number",
+    "label": "Social Agency Weight (w_soc)",
+    "group": "Advanced Calibration",
+    "min": 0,
+    "max": 6.0,
+    "step": 0.1,
+    "description": "Weight converting precision-normalized Kalman social reach (R_soc) into agency responsiveness.",
+    "provenance": "T2_REGIME_PRIOR"
+  },
+  {
+    "key": "worldRadius",
+    "kind": "number",
+    "label": "World Sensing Radius (r_w)",
+    "group": "Advanced Calibration",
+    "min": 0.1,
+    "max": 0.8,
+    "step": 0.02,
+    "description": "Spatial kernel radius for world field sensing, mutable-terrain crafting, and 8-ray horizon occlusion.",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "lambdaLow",
+    "kind": "number",
+    "label": "Soft Pocket Stubbornness (λ_low)",
+    "group": "Advanced Calibration",
+    "min": 0.05,
+    "max": 1.5,
+    "step": 0.05,
+    "description": "Terrain restoring rate inside soft personal pockets under pockets_and_basins mode.",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "lambdaHigh",
+    "kind": "number",
+    "label": "Basin Stubbornness (λ_high)",
+    "group": "Advanced Calibration",
+    "min": 0.4,
+    "max": 3.0,
+    "step": 0.05,
+    "description": "Terrain restoring rate in the stubborn collective basin outside soft pockets under pockets_and_basins mode.",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "envAmp",
+    "kind": "number",
+    "label": "World Baseline Strength (A_env)",
+    "group": "Advanced Calibration",
+    "min": 0,
+    "max": 0.9,
+    "step": 0.02,
+    "description": "Magnitude of the natural environmental baseline vector z_env(x, t) toward which terrain relaxes.",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "priorLearnRate",
+    "kind": "number",
+    "label": "Identity Drift Rate (η_0)",
+    "group": "Advanced Calibration",
+    "min": 0,
+    "max": 0.2,
+    "step": 0.005,
+    "description": "Slow consolidation rate shifting each agent's personal identity anchor b_0 toward current belief b_i.",
+    "provenance": "T2_REGIME_PRIOR"
+  },
+  {
+    "key": "noiseX",
+    "kind": "number",
+    "label": "Spatial Noise (σ_x)",
+    "group": "Advanced Calibration",
+    "min": 0,
+    "max": 0.05,
+    "step": 0.002,
+    "description": "Stochastic spatial exploration noise applied to agent motion.",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "noiseB",
+    "kind": "number",
+    "label": "Belief Noise (σ_b)",
+    "group": "Advanced Calibration",
+    "min": 0,
+    "max": 0.25,
+    "step": 0.01,
+    "description": "Stochastic belief fluctuation noise perturbing private conviction updates.",
+    "provenance": "T1_WORLD_PHYSICS"
   }
 ]

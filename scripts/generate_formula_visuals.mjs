@@ -26,7 +26,7 @@ const ASSETS_DIR = resolve(REPO_ROOT, "docs/research/assets");
 
 const {
   HISTORICAL_MILESTONES,
-  LEVEL_1B_LOO_MATRIX,
+  LEVEL_1C_LOO_MATRIX,
   LEVEL_1C_PASS1_PROBES,
   checkStrokeRatchet,
   scoreMilestone,
@@ -445,7 +445,7 @@ function buildCausalityMatrixSvg() {
     })
     .join("");
 
-  const matrixRows = LEVEL_1B_LOO_MATRIX.map((row, rIdx) => {
+  const matrixRows = LEVEL_1C_LOO_MATRIX.map((row, rIdx) => {
     const ry = rowStartY + rIdx * rowPitch;
     const tierColor = COLORS[row.tier];
     const brokenSet = new Set(row.brokenPhenomena);
@@ -518,13 +518,13 @@ function buildCausalityMatrixSvg() {
   <rect width="${W}" height="${H}" rx="14" fill="${COLORS.bg}" />
 
   <!-- Header -->
-  <text x="28" y="36" fill="${COLORS.text}" font-family="${FONT_SANS}" font-size="19.5" font-weight="700">Causal Ablation Matrix (Level 1b) &amp; Empirical Probe Scorecard (Level 1c Pass 1)</text>
-  <text x="28" y="58" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12">Every ablated Level-1b term breaks ≥1 phenomenon (zero dead weight); Pass-1 closes Gaps A &amp; B, full parity, and Atlas checks with ZERO T3 debt</text>
+  <text x="28" y="36" fill="${COLORS.text}" font-family="${FONT_SANS}" font-size="19.5" font-weight="700">Causal Ablation Matrix (Level 1c) &amp; Empirical Probe Scorecard (Level 1c Pass 1)</text>
+  <text x="28" y="58" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12">Every ablated Level-1c term breaks ≥1 phenomenon (zero dead weight, zero T3 rows); Pass-1 closes Gaps A &amp; B, full parity, and Atlas checks</text>
 
   <!-- Left Panel -->
   <rect x="${lpX}" y="${lpY}" width="${lpW}" height="${lpH}" rx="10" fill="${COLORS.panel}" stroke="${COLORS.border}" stroke-width="1.2" />
-  <text x="${lpX + 16}" y="${lpY + 26}" fill="${COLORS.text}" font-family="${FONT_SANS}" font-size="13.5" font-weight="700">Level 1b — 7×6 LOO Ablation Causality Matrix</text>
-  <text x="${lpX + 16}" y="${lpY + 43}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="9.8">ReducedSoupEngine · verified cell-for-cell in formulaRatchet.test.ts</text>
+  <text x="${lpX + 16}" y="${lpY + 26}" fill="${COLORS.text}" font-family="${FONT_SANS}" font-size="13.5" font-weight="700">Level 1c — 7×6 LOO Ablation Causality Matrix</text>
+  <text x="${lpX + 16}" y="${lpY + 43}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="9.8">Level1cModel (Level 1c) · verified cell-for-cell in formulaRatchet.test.ts</text>
 
   ${colHeaders}
   <text x="${sumColX + 14}" y="${lpY + 68}" text-anchor="middle" fill="${COLORS.textSec}" font-family="${FONT_SANS}" font-size="10" font-weight="700">Row</text>
@@ -534,11 +534,11 @@ function buildCausalityMatrixSvg() {
 
   <rect x="${lpX + 14}" y="${lpY + lpH - 114}" width="${lpW - 28}" height="44" rx="7" fill="${COLORS.panelAlt}" stroke="${COLORS.grid}" stroke-width="1" />
   <text x="${lpX + 26}" y="${lpY + lpH - 96}" fill="${COLORS.textSec}" font-family="${FONT_SANS}" font-size="11" font-weight="600">Unification breadth finding:</text>
-  <text x="${lpX + 26}" y="${lpY + lpH - 80}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="9.5">T0 core terms break 2–3 phenomena each; the T3 vitality graft broke only 1 (narrow debt)</text>
+  <text x="${lpX + 26}" y="${lpY + lpH - 80}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="9.3">All 4 T0 terms + T2 κ_E unify 2–3 phenomena each (κ_E replaces Level 1b&apos;s T3 graft)</text>
 
   <rect x="${lpX + 14}" y="${lpY + lpH - 60}" width="${lpW - 28}" height="46" rx="7" fill="#0d2620" stroke="${COLORS.REDUCE}" stroke-opacity="0.5" stroke-width="1" />
   <text x="${lpX + 26}" y="${lpY + lpH - 42}" fill="${COLORS.REDUCE}" font-family="${FONT_SANS}" font-size="11" font-weight="700">Pass-1 Zero-Debt Closure:</text>
-  <text x="${lpX + 26}" y="${lpY + lpH - 25}" fill="#a7f3d0" font-family="${FONT_MONO}" font-size="9.3">8-ray C^3 occlusion + DeltaPhi + J_auth delete ALL T3 grafts; Vitality rim/core = 8.90x</text>
+  <text x="${lpX + 26}" y="${lpY + lpH - 25}" fill="#a7f3d0" font-family="${FONT_MONO}" font-size="9.3">8-ray C^3 occlusion + DeltaPhi + J_auth delete ALL T3 grafts; zero-bias rim breakout = 2.04x</text>
 
   <!-- Right Panel -->
   <rect x="${rpX}" y="${rpY}" width="${rpW}" height="${rpH}" rx="10" fill="${COLORS.panel}" stroke="${COLORS.border}" stroke-width="1.2" />

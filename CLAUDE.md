@@ -4,7 +4,11 @@ Guidance for coding agents entering this repository.
 
 ## Current Project Focus
 
-This repository is an **Active Inference modeling & causal-reduction research lab**. The primary active work is **Spirit Realm** (`spirit-realm/`) — an interactive 60fps continuous multi-agent Active Inference studio — together with its analytical derivations, headless empirical logs, and literature synthesis in `docs/research/`.
+This repository is a **dual learning space and Active Inference causal-reduction lab**:
+1. **Learning Active Inference itself** from minimal, transparent variational equations.
+2. **Understanding multi-level agency, social cohesion, and identity** — from individual vitality and masking to craft collectives, cults, competition, specialization, and emergent higher-level agents.
+
+The primary active work is **Spirit Realm** (`spirit-realm/`) — an interactive 60fps continuous multi-agent Active Inference studio — together with its analytical derivations, headless empirical logs, formula-space telemetry, and literature synthesis in `docs/research/`.
 
 Earlier tracks still live in the repo as secondary/historical references:
 - `psychology/` — Octave energy/self-efficacy Active Inference model (`run_psychology.m`, `psychology.md`)
@@ -17,9 +21,10 @@ Earlier tracks still live in the repo as secondary/historical references:
 
 Before proposing model changes or new UI controls, orient yourself with:
 1. [`docs/research/minimal-soup-and-level2-emergence.md`](docs/research/minimal-soup-and-level2-emergence.md) — Scaffolding audit of Level 1, exact single-functional derivations (`Step A` & `Level 1b`), multi-pass discovery logs, and archived filmstrips.
-2. [`docs/research/agency-and-mutable-world-action-space.md`](docs/research/agency-and-mutable-world-action-space.md) — **Next active research direction**: *"Taking care of what you care about"* — expanding the action space from read-only locomotion/speech to mutable world projects ($\mathbf{z}_m$) + convertible minds so craft collectives, evangelical outreach cults, and defensive bunkers emerge from one uniform equation with zero hardcoded modes.
-3. [`docs/research/literature-review.md`](docs/research/literature-review.md) — Published literature positioning and reviewer guardrails (notably Bruineberg et al. 2022, Aguilera et al. 2022, and Biehl et al. 2021 on why geometric occlusion alone does not prove a Friston NESS Markov blanket).
-4. [`.claude/session-logs/notes.md`](.claude/session-logs/notes.md) — Ongoing Spirit Realm UI simplification decisions and open polish threads.
+2. [`docs/research/agency-and-mutable-world-action-space.md`](docs/research/agency-and-mutable-world-action-space.md) — **Active research direction**: *"Taking care of what you care about"* — expanding the action space from read-only locomotion/speech to a continuous mutable world field $\mathbf{z}(\mathbf{x}, t)$, active sensory gating $g_i$, and convertible minds so solo craftspeople, open craft collectives, evangelical movements, defensive bunkers, competition, and specialization emerge from one uniform equation with zero hardcoded modes.
+3. [`docs/research/formula-evolution.md`](docs/research/formula-evolution.md) — **Living Formula-Space Telemetry**: Pareto trajectory (`Effective Complexity` vs. `Verified Emergent Phenomena`), Leave-One-Out ablation causality matrix, and provenance breakdown (`T0/T1/T2/T3`) across milestones.
+4. [`docs/research/literature-review.md`](docs/research/literature-review.md) — Published literature positioning and reviewer guardrails (notably Bruineberg et al. 2022, Aguilera et al. 2022, and Biehl et al. 2021 on why geometric occlusion alone does not prove a Friston NESS Markov blanket).
+5. [`.claude/session-logs/notes.md`](.claude/session-logs/notes.md) — Ongoing Spirit Realm UI simplification decisions and open polish threads.
 
 ---
 
@@ -36,14 +41,26 @@ Before proposing model changes or new UI controls, orient yourself with:
 
 ---
 
+## Engineering Principles: Minimalism & Reusability
+
+- **Avoid code duplication:** Before adding a helper, slider, badge, diagram, math primitive, or panel layout, check whether an equivalent exists in `spirit-realm/src/ui/` or `packages/aif-ts/`. Extract shared pieces rather than copying them across levels or views.
+- **Minimal implementations:** Write the smallest, clearest code that captures the phenomenon cleanly. Prefer a single parameterized component or shared mathematical operator over parallel branches and ad-hoc special cases.
+- **Reusable patterns first:** Shared UI controls, canvases, explainers, color maps, and KaTeX formatters belong in `spirit-realm/src/ui/`; generic active-inference primitives belong in `packages/aif-ts/`.
+- **Separate data from logic:** Store presets, initial spatial layouts, agent archetypes, scenarios, and declarative parameter schemas in pure JSON data files under `spirit-realm/src/data/`, loaded by small generic interpreters (e.g., `level1cLayoutLoader.ts`) rather than embedding data tables or hardcoded coordinate loops inside simulation logic.
+- **Strict layer boundary:** Modules in `spirit-realm/src/models/`, `spirit-realm/src/ui/`, `spirit-realm/src/levels/`, and `spirit-realm/src/lab/` must NEVER import from `../engine/*` — only from `@active-inference/aif-ts`, React, or sibling shared UI modules.
+
+---
+
 ## Spirit Realm Architecture (`spirit-realm/`)
 
-The app exposes three simulation levels in the top bar (**`Level 1 | 1b | Level 2`**):
+The app exposes four views in the top bar (**`Spirit Realm | 1c · Lab | 1b | Level 2`**):
 
-- **Level `1` (`1a` — `src/engine/fieldEngine.ts`)**: Teaching and hands-on exploration sandbox (`Flat` / `Model` views via `LabSidebar.tsx` / `LearnPanel.tsx`, progressive-disclosure `SlotExplainer.tsx`, hover decomposition tooltips via `mapHover.ts` + `MapHoverTooltip.tsx`, draggable Predator / Counter-Reality / Influence toolbar in `EntityToolbar.tsx`, live draggable/pinnable Confidence slider in `SelectionDock.tsx`).
-- **Level `1b` (`src/engine/reducedEngine.ts`)**: Individual-level causal reduction of Level `1` — ONE scalar $F_i(\mathbf{b}_i, \mathbf{s}_i, \mathbf{x}_i, \mathbf{v}_i, W_{i\cdot})$ with exact 2D Bayesian Information Gain $\operatorname{IG}_{2\text{D}}$ in $\operatorname{KL}(W \| \pi_{\text{prior}})$ (zero $\alpha$ knob), symmetric-limit Kalman responsiveness, local Empowerment $E_i$ & agency-deficit breakout, generalized-coordinates flocking (zero `hierFreeze`), bounded Welsch spatial shunning (zero `if (shun)`), spatial reality field $\mathbf{y}(\mathbf{x}, t)$, and soft personal breathing space. UI: `Level1bCanvas.tsx`, `Level1bSidebar.tsx`, `Level1bInspector.tsx`.
-- **Level `2` (`src/engine/level2Engine.ts`)**: Initial higher-level collective emergence prototype (Core vs. Boundary Markov-blanket partition, Ship-of-Theseus turnover, norm inheritance, live collective roster & sparkline inspector in `Level2Canvas.tsx`, `Level2Sidebar.tsx`, `Level2Inspector.tsx`). *Known open reduction:* `Member turnover` and `Cultural drift` are still grafted ALife dials and are slated to be replaced by emergent viable-range agency from `docs/research/agency-and-mutable-world-action-space.md`.
-- **Step A reference (`src/engine/minimalSoup.ts`)**: Bare overdamped single-functional $F_i$ ablation reference kept alongside `reducedEngine.ts` and covered by `src/engine/minimalAndLevel2.test.ts`.
+- **Shared UI & Palette (`src/ui/`):** Engine-agnostic, reusable Level-1 UI library (`RealmCanvas`, `LearnPanel`, `ComposableLoop`, `ExplainerPanel`, `MathDiagrams`, `RightLensDock`, `SelectionDock`, `EntityToolbar`, `ContextMenu`, `HoverTooltip`, `TimelineDock`, `Controls`, `colorMap`, `MathTypeset`, `mathRoles`, `ui.css`) used across `Spirit Realm`, `1b`, and `Level 2` (with shared `colorMap` alignment in `1c · Lab`).
+- **Default Landing — `Spirit Realm` (`src/levels/SpiritRealmView.tsx` + `src/models/level1cDidacticAdapter.ts` + `src/models/level1cModel.ts` on `packages/aif-ts/`):** Simple, didactic public interface built directly on the verified, zero-graft-debt Level `1c` physics (`Level1cModel`, `graftDebtScore === 0`, dense $O(N^2)$ and sparse cutoff/grid paths up to 1,000+ agents), featuring 6 core presets (`Flock`, `Tribes`, `Hierarchy`, `Evangelists`, `Cult`, `Cult vs. Mainstream`), interactive `Outsider ▲` / `Reality ◎` / `Paint world ✦` tools, multi-group context-menu placement, and world-shaping agency metrics.
+- **Internal Research Workbench — `1c · Lab` (`src/lab/LabShell.tsx`):** Full low-level parameter sweeps, equation-formulation comparisons, live energy/gradient ratchets, and performance profiling built directly on `packages/aif-ts/`.
+- **Level `1b` (`src/engine/reducedEngine.ts` + `Level1b*.tsx` on `src/ui/`):** Historical single-functional causal-reduction engine reference (one scalar $F_i$ with $\operatorname{IG}_{2\text{D}}$, Kalman responsiveness, empowerment $E_i$, generalized-coordinates flocking, bounded Welsch spatial shunning, spatial reality field).
+- **Level `2` (`src/engine/level2Engine.ts` + `Level2*.tsx` on `src/ui/`):** Higher-level collective emergence prototype (Core vs. Boundary Markov-blanket partition, Ship-of-Theseus turnover, norm inheritance, live collective roster & sparkline inspector). *Known open reduction:* `Member turnover` and `Cultural drift` are still grafted ALife dials and are slated to be replaced by emergent viable-range agency from `docs/research/agency-and-mutable-world-action-space.md`.
+- **Historical Engine References (`src/engine/fieldEngine.ts`, `src/engine/minimalSoup.ts`):** Kept tested (`fieldEngine.test.ts`, `minimalAndLevel2.test.ts`) as baseline / Step-A ablation references while all public UI runs on `Level1cModel` + `src/ui/`.
 
 ---
 
@@ -65,12 +82,12 @@ The app exposes three simulation levels in the top bar (**`Level 1 | 1b | Level 
 ### Spirit Realm (Primary)
 ```bash
 cd spirit-realm
-npm run dev      # Vite dev server on http://localhost:5174
-npm run build    # tsc -b && vite build
-npm test         # vitest run (fieldEngine.test.ts + minimalAndLevel2.test.ts)
-npx eslint <touched-files>
+./node_modules/.bin/tsc -p tsconfig.app.json --noEmit
+./node_modules/.bin/vitest run   # full suite (engine + packages/aif-ts + models + lab + ui)
+./node_modules/.bin/eslint src/ui src/models src/levels src/lab src/components src/App.tsx
+./node_modules/.bin/vite build
 ```
-*(Note: `App.tsx`, `FieldCanvas.tsx`, and `RightLensDock.tsx` have a few pre-existing lint errors tracked in `.claude/session-logs/notes.md`; keep all new and modified files clean.)*
+*(Keep all new and modified files clean across TypeScript, Vitest, ESLint, and Vite production builds.)*
 
 Before claiming a Spirit Realm change complete:
 1. Run `tsc -b`, `vite build`, `eslint` on touched files, and the full `vitest run` suite.
@@ -81,3 +98,23 @@ Before claiming a Spirit Realm change complete:
 - **Morphogenesis (Octave):** `octave --gui run_morphogenesis.m` (`spm12/spm_platform.m` patched for Apple Silicon arm64)
 - **Psychology (Octave):** `octave --gui run_psychology.m`
 - **Python toolkit / Explorer:** `cd python && uv sync --extra dev`; web explorer runs from `web/server` and `web/client` on `http://localhost:5173`.
+
+---
+
+## Causal-Reduction Ratchet & Formula Ledger
+
+**Why this ratchet exists:** Grafts and scaffolds have a legitimate first-stage use — showing that certain dynamics are expressible and observable at all. Left unreduced, however, an increasingly complex scaffold turns into a kind of movie: an animation that is *merely evidence of itself*, unable to serve as evidence for anything general or as a clear teaching tool. Causal reduction maps each demonstrated phenomenon back into a small, transparent mechanistic theory that does not need to be extended in order to reveal new possibilities within its scope — serving both scientific generality and the repository's dual learning space (Active Inference itself + multi-level agency, social cohesion, and identity).
+
+To keep every engine milestone scientifically auditable without relying on memory:
+
+- **Mandatory Term Provenance Accounting:** Classify every dynamical term in every engine milestone inside `spirit-realm/src/engine/formulaLedger.ts` using the four provenance tiers:
+  - `T0_PURE_VFE` — Textbook Variational Free Energy, Bayesian inference, or exact natural-gradient terms.
+  - `T1_WORLD_PHYSICS` — External world physics, geometry, sensor occlusion, and physical boundary constraints.
+  - `T2_EXPLICIT_PRIOR` — Explicit, isolated, falsifiable generative-model priors.
+  - `T3_GRAFT_DEBT` — Any heuristic weight, magic multiplier, non-variational override, or grafted ALife dial (with honest `dof` count and source `codeRef`).
+- **Strict Alternating Two-Stroke Discipline:**
+  1. **Bare `T0 + T1` Baseline First:** Before grafting any `T3` term for a new phenomenon, run the barest `T0 + T1` equation and record what quantitatively breaks.
+  2. **Phenomenon Stroke (`EXPAND`):** Target at most one new phenomenon per stroke; tag any temporary heuristic or approximation explicitly as `T3_GRAFT_DEBT`.
+  3. **Mandatory Reduction Stroke (`REDUCE`):** Before expanding to another phenomenon, eliminate or derive existing `T3_GRAFT_DEBT` (no consecutive `EXPAND` strokes carrying unresolved `T3` debt), run Leave-One-Out (LOO) ablations to purge silent dead weight, enforce `max |grad_analytic - grad_FD| < 1e-6`, and confirm zero regressions on all previously verified phenomena.
+- **Continuous Ratchet & Visual Audit:** Keep `spirit-realm/src/engine/formulaRatchet.test.ts` green on every change, and regenerate `docs/research/formula-evolution.md` via the visualizer script after each milestone.
+

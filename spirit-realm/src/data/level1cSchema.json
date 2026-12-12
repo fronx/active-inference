@@ -1,0 +1,245 @@
+[
+  {
+    "key": "nAgents",
+    "kind": "number",
+    "label": "Population (N)",
+    "group": "Scale & Geometry",
+    "min": 2,
+    "max": 5000,
+    "step": 1,
+    "leftHint": "Solo / Team",
+    "rightHint": "WebGL2 Ecosystem (<=5k)",
+    "description": "Auto-scales Arena Radius (~sqrt(N)) to preserve neighbor density; N > 120 engages SpatialIndex2D + Wendland C2; N > 300 switches to WebGL2 Instanced.",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "arenaRadius",
+    "kind": "number",
+    "label": "Arena Radius (R)",
+    "group": "Scale & Geometry",
+    "min": 0.6,
+    "max": 18.0,
+    "step": 0.1,
+    "leftHint": "Tight",
+    "rightHint": "Vast (R=18)",
+    "description": "Auto-scales with sqrt(N) when changing Population (to give bigger crowds room), or adjust manually anytime.",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "senseRadius",
+    "kind": "number",
+    "label": "Sensing Radius (r_s)",
+    "group": "Scale & Geometry",
+    "min": 0.16,
+    "max": 0.9,
+    "step": 0.02,
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "terrainMode",
+    "kind": "enum",
+    "label": "Terrain Stubbornness",
+    "group": "Mutable World Substrate",
+    "options": [
+      { "value": "pockets_and_basins", "label": "Pockets & Basin" },
+      { "value": "uniform", "label": "Uniform" }
+    ],
+    "description": "Soft personal pockets (low lambda) + stubborn collective basin (high lambda) vs uniform terrain.",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "piWorld",
+    "kind": "number",
+    "label": "World Precision (Π_w)",
+    "group": "Mutable World Substrate",
+    "min": 0,
+    "max": 3.0,
+    "step": 0.05,
+    "leftHint": "Detached",
+    "rightHint": "Empirical",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "etaW",
+    "kind": "number",
+    "label": "World Crafting Rate (η_w)",
+    "group": "Mutable World Substrate",
+    "min": 0,
+    "max": 3.0,
+    "step": 0.05,
+    "leftHint": "Passive",
+    "rightHint": "Sculpting",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "lambdaBase",
+    "kind": "number",
+    "label": "Uniform Stubbornness (λ)",
+    "group": "Mutable World Substrate",
+    "min": 0.15,
+    "max": 3.0,
+    "step": 0.05,
+    "leftHint": "Plastic",
+    "rightHint": "Stubborn",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "envDriftSpeed",
+    "kind": "number",
+    "label": "World Grain Drift (ω)",
+    "group": "Mutable World Substrate",
+    "min": 0,
+    "max": 0.25,
+    "step": 0.01,
+    "leftHint": "Static",
+    "rightHint": "Drifting",
+    "provenance": "T1_WORLD_PHYSICS"
+  },
+  {
+    "key": "piBms",
+    "kind": "number",
+    "label": "Social BMS Precision (Π_bms)",
+    "group": "Social Markov Blanket",
+    "min": 0,
+    "max": 14.0,
+    "step": 0.1,
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "c0",
+    "kind": "number",
+    "label": "Confirmation Affinity (C_0)",
+    "group": "Social Markov Blanket",
+    "min": 0.1,
+    "max": 2.0,
+    "step": 0.05,
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "eOut",
+    "kind": "number",
+    "label": "Out-Group Clash (E_out)",
+    "group": "Social Markov Blanket",
+    "min": 0,
+    "max": 1.6,
+    "step": 0.05,
+    "leftHint": "Tolerant",
+    "rightHint": "Shunning",
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "sigmaSoc2",
+    "kind": "number",
+    "label": "Epistemic Skepticism (σ_soc²)",
+    "group": "Social Markov Blanket",
+    "min": 0.005,
+    "max": 3.0,
+    "step": 0.005,
+    "scale": "log",
+    "leftHint": "Credulous",
+    "rightHint": "Skeptical",
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "piConformity",
+    "kind": "number",
+    "label": "Speech Conformity (Π_c)",
+    "group": "Social Markov Blanket",
+    "min": 0,
+    "max": 7.0,
+    "step": 0.1,
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "piAuth",
+    "kind": "number",
+    "label": "Authenticity Precision (Π_auth)",
+    "group": "Social Markov Blanket",
+    "min": 0.2,
+    "max": 3.0,
+    "step": 0.05,
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "kappaE",
+    "kind": "number",
+    "label": "Agency Deficit Drive (κ_E)",
+    "group": "Empowerment & Motion",
+    "min": 0,
+    "max": 24.0,
+    "step": 0.5,
+    "leftHint": "Off",
+    "rightHint": "High Drive",
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "ePref",
+    "kind": "number",
+    "label": "Viable Agency Target (E_pref)",
+    "group": "Empowerment & Motion",
+    "min": 0.1,
+    "max": 0.95,
+    "step": 0.01,
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "cruiseSpeed",
+    "kind": "number",
+    "label": "Active Cruise Speed (v_max)",
+    "group": "Empowerment & Motion",
+    "min": 0.04,
+    "max": 0.65,
+    "step": 0.02,
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "velAlign",
+    "kind": "number",
+    "label": "Velocity Alignment (γ_v)",
+    "group": "Empowerment & Motion",
+    "min": 0,
+    "max": 7.0,
+    "step": 0.1,
+    "provenance": "T0_PURE_AIF"
+  },
+  {
+    "key": "piSelf",
+    "kind": "number",
+    "label": "Identity Anchor (Π_self)",
+    "group": "Regime Priors",
+    "min": 0,
+    "max": 1.5,
+    "step": 0.05,
+    "provenance": "T2_REGIME_PRIOR"
+  },
+  {
+    "key": "kRing",
+    "kind": "number",
+    "label": "Conviction Ring (k_ring)",
+    "group": "Regime Priors",
+    "min": 0,
+    "max": 3.5,
+    "step": 0.1,
+    "provenance": "T2_REGIME_PRIOR"
+  },
+  {
+    "key": "gBinary",
+    "kind": "number",
+    "label": "Binary Well (g_bin)",
+    "group": "Regime Priors",
+    "min": 0,
+    "max": 3.0,
+    "step": 0.1,
+    "leftHint": "Isotropic 2D",
+    "rightHint": "Either-Or Tribes",
+    "provenance": "T2_REGIME_PRIOR"
+  },
+  {
+    "key": "commCut",
+    "kind": "boolean",
+    "label": "Sever Blanket (commCut)",
+    "group": "Counterfactual",
+    "description": "Atlas Tile 01 falsification: disables all inter-agent social coupling while preserving world sensing and horizon occlusion.",
+    "provenance": "T0_PURE_AIF"
+  }
+]

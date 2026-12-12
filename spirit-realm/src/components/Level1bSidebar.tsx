@@ -3,7 +3,7 @@ import {
   type ReducedPresetId,
   type ReducedSoupParams,
 } from "../engine/reducedEngine";
-import { AIF_ROLES } from "./mathRoles";
+import { MarkedSlider, PresetChipBar, StageHead } from "../ui/Controls";
 
 interface Props {
   params: ReducedSoupParams;
@@ -23,51 +23,6 @@ const PRESET_ORDER: ReducedPresetId[] = [
   "vitality",
   "flat",
 ];
-
-function StageHead({ role, children }: { role: keyof typeof AIF_ROLES; children: string }) {
-  return (
-    <div className="sr-flat-stage" style={{ color: AIF_ROLES[role].color }}>
-      {children}
-    </div>
-  );
-}
-
-function ReducedSlider({
-  label,
-  valueLabel,
-  value,
-  left,
-  right,
-  onChange,
-}: {
-  label: string;
-  valueLabel: string;
-  value: number;
-  left: string;
-  right: string;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <div className="sr-l2-slider">
-      <div className="sr-l2-slider-head">
-        <span>{label}</span>
-        <strong>{valueLabel}</strong>
-      </div>
-      <input
-        type="range"
-        min={0}
-        max={1}
-        step={0.01}
-        value={Math.max(0, Math.min(1, value))}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-      />
-      <div className="sr-l2-slider-scale">
-        <span>{left}</span>
-        <span>{right}</span>
-      </div>
-    </div>
-  );
-}
 
 // Log-mapped conversions between intuitive 0..1 sliders and Level 1b physical parameters
 const SIG_MIN = 0.008;
@@ -139,32 +94,23 @@ export function Level1bSidebar({
         </div>
 
         {/* Presets matching Level 1 for direct apples-to-apples comparison */}
-        <div className="sr-lab-preset-block sr-1b-presets">
-          <div className="sr-chip-group-label">Start from</div>
-          <div className="sr-quick-presets sr-compact-chips">
-            {PRESET_ORDER.map((id) => {
-              const spec = REDUCED_PRESETS[id];
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className={`sr-chip${activePreset === id ? " active" : ""}`}
-                  title={spec.description}
-                  onClick={() => onSelectPreset(id)}
-                >
-                  {spec.shortLabel}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <PresetChipBar
+          chips={PRESET_ORDER.map((id) => ({
+            id,
+            label: REDUCED_PRESETS[id].shortLabel,
+            title: REDUCED_PRESETS[id].description,
+          }))}
+          activeId={activePreset}
+          onSelect={(id) => onSelectPreset(id as ReducedPresetId)}
+        />
 
         <div className="sr-1b-controls">
           <StageHead role="world">World</StageHead>
-          <ReducedSlider
+          <MarkedSlider
             label="Contact with outside reality"
             valueLabel={`${Math.round(worldVal * 100)}%`}
             value={worldVal}
+            step={0.01}
             left="Sheltered"
             right="Open world"
             onChange={(v) => onChangeParams({ piWorld: 0.04 + v * 1.56 })}
@@ -197,44 +143,49 @@ export function Level1bSidebar({
           </div>
 
           <StageHead role="sense">Sensation</StageHead>
-          <ReducedSlider
+          <MarkedSlider
             label="Sensitivity to disagreement"
             valueLabel={`${Math.round(disagreeVal * 100)}%`}
             value={disagreeVal}
+            step={0.01}
             left="Thick-skinned"
             right="Thin-skinned"
             onChange={(v) => onChangeParams(sliderToDisagreement(v))}
           />
-          <ReducedSlider
+          <MarkedSlider
             label="Trust in confident peers"
             valueLabel={params.sigmaSoc2 < 0.05 ? "Kalman" : params.sigmaSoc2 > 0.8 ? "Skeptical" : "Mixed"}
             value={kalmanVal}
+            step={0.01}
             left="Skeptical equals"
             right="Exact Kalman gain"
             onChange={(v) => onChangeParams({ sigmaSoc2: sliderToSigmaSoc(v) })}
           />
 
           <StageHead role="internal">Model</StageHead>
-          <ReducedSlider
+          <MarkedSlider
             label="Black-and-white thinking"
             valueLabel={`${Math.round(binaryVal * 100)}%`}
             value={binaryVal}
+            step={0.01}
             left="Nuanced 2D"
             right="Black or white"
             onChange={(v) => onChangeParams({ gBinary: v * 2.6 })}
           />
-          <ReducedSlider
+          <MarkedSlider
             label="Need for agency"
             valueLabel={`${Math.round(params.vitalityFloor * 100)}%`}
             value={vitalityFloorVal}
+            step={0.01}
             left="Content in group"
             right="Must have agency"
             onChange={(v) => onChangeParams({ vitalityFloor: 0.12 + v * 0.74 })}
           />
-          <ReducedSlider
+          <MarkedSlider
             label="Individual curiosity spread"
             valueLabel={params.vitalitySpread < 0.02 ? "Uniform" : `${Math.round(vitalitySpreadVal * 100)}%`}
             value={vitalitySpreadVal}
+            step={0.01}
             left="Identical needs"
             right="Varied curiosity"
             onChange={(v) =>
@@ -245,10 +196,11 @@ export function Level1bSidebar({
           />
 
           <StageHead role="active">Action</StageHead>
-          <ReducedSlider
+          <MarkedSlider
             label="Pressure to fit in"
             valueLabel={`${Math.round(conformVal * 100)}%`}
             value={conformVal}
+            step={0.01}
             left="Say what you think"
             right="Hide behind a mask"
             onChange={(v) => onChangeParams(sliderToConformity(v))}

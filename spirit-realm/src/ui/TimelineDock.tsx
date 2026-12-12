@@ -85,7 +85,7 @@ export function TimelineDock({
       <button
         type="button"
         className="sr-speed-cycle"
-        onClick={() => onSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length])}
+        onClick={() => onSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]!)}
         title="Playback speed: click to change"
         aria-label={`Playback speed ${speed}×, click to change`}
       >

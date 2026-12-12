@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { beliefVecColor, beliefVecRGB } from "../engine/fieldEngine";
+import { beliefVecColor, beliefVecRGB } from "../ui/colorMap";
 import {
   L2_ARENA_X,
   L2_ARENA_Y,

@@ -1,0 +1,462 @@
+/**
+ * Verification suite for Spirit Realm Level 1c on `packages/aif-ts/` (`level1cModel.test.ts`).
+ *
+ * Verifies:
+ * 1. Strict Layer-2 boundary: ZERO imports from `../engine/*` inside `spirit-realm/src/models/`.
+ * 2. Exact central-FD gradient verification (`verifyGradients()`) `< 1e-6` across ALL 10 coordinate
+ *    groups (`bx, by, sx, sy, x, y, vx, vy, g, W`) — both per-term and total, with `commCut=false`,
+ *    `commCut=true`, active patch, binary well, agency deficit `def > 0` and `def === 0`, and
+ *    Tier-1 sparse mode (`SpatialIndex2D` + `wendlandC2Kernel` + `SparseCouplingChannel`).
+ * 3. `describeProvenance()` reports `graftDebtScore === 0` (`T3 = 0`) and strictly passes
+ *    `checkStrokeRatchet()` against the Pass-0 EXPLORE predecessor.
+ * 4. `evalTermBreakdown(agentId)` returns finite per-term energies & gradients, and live
+ *    `setTermEnabled(id, false)` ablations cleanly zero each term's energy and change total VFE/grad.
+ * 5. `commCut = true` cleanly severs inter-agent coupling while preserving world sensing & occlusion.
+ * 6. All 7 presets (including `crowd_1000_webgl2`, 1,000 agents) initialize and step cleanly with zero NaNs.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { checkStrokeRatchet } from "../../../packages/aif-ts/src/workbench/ratchet.js";
+import {
+  LEVEL1C_PASS0_EXPLORE_MILESTONE,
+  LEVEL1C_PRESETS,
+  LEVEL1C_SPARSE_THRESHOLD,
+  Level1cModel,
+  createLevel1cGrad,
+  recommendedArenaRadius,
+  recommendedGridN,
+  type Level1cAgentGrad,
+} from "./level1cModel.js";
+
+const MODELS_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+function gradL2Norm(g: Level1cAgentGrad): number {
+  let s =
+    g.dFdbx * g.dFdbx +
+    g.dFdby * g.dFdby +
+    g.dFdsx * g.dFdsx +
+    g.dFdsy * g.dFdsy +
+    g.dFdx * g.dFdx +
+    g.dFdy * g.dFdy +
+    g.dFdvx * g.dFdvx +
+    g.dFdvy * g.dFdvy +
+    g.dFdg * g.dFdg;
+  for (let i = 0; i < g.dFdW.length; i++) {
+    const v = g.dFdW[i]!;
+    s += v * v;
+  }
+  return Math.sqrt(s);
+}
+
+describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
+  it("enforces strict Layer-2 boundary: ZERO imports from ../engine/ in spirit-realm/src/models/", () => {
+    const files = fs
+      .readdirSync(MODELS_DIR)
+      .filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
+    expect(files.length).toBeGreaterThanOrEqual(2);
+    const forbidden = /from\s+["'][^"']*\.\.\/engine\//;
+    for (const file of files) {
+      const src = fs.readFileSync(path.join(MODELS_DIR, file), "utf8");
+      expect(forbidden.test(src), `Found forbidden ../engine/ import in ${file}`).toBe(false);
+    }
+  });
+
+  it("passes verifyGradients() < 1e-6 across all 10 coordinate groups (bx, by, sx, sy, x, y, vx, vy, g, W)", () => {
+    const model = new Level1cModel(
+      {
+        nAgents: 14,
+        piBms: 8.5,
+        c0: 1.05,
+        eOut: 0.65,
+        sigmaSoc2: 0.08,
+        piConformity: 2.2,
+        piAuth: 1.1,
+        piSelf: 0.45,
+        kRing: 1.4,
+        gBinary: 1.5,
+        piWorld: 0.85,
+        etaW: 1.45,
+        terrainMode: "pockets_and_basins",
+        envGrainMode: "smooth_field",
+        envDriftSpeed: 0.08,
+        gammaW: 4.6,
+        wSoc: 2.6,
+        kappaE: 14.0,
+        ePref: 0.85,
+        ePrefSpread: 0.2,
+        kappaG: 0.16,
+        g0: 0.55,
+        cruiseSpeed: 0.3,
+        velAlign: 4.5,
+        patchActive: true,
+        patchX: 0.15,
+        patchY: -0.1,
+        patchRadius: 0.22,
+        patchStrength: 3.0,
+        patchBx: -0.8,
+        patchBy: 0.3,
+      },
+      19,
+    );
+
+    for (let i = 0; i < model.state.agents.length; i++) {
+      model.configureAgent(i, {
+        sigmaSoc2: i % 3 === 0 ? 0.015 : i % 3 === 1 ? 0.35 : 2.1,
+        gateLogit: -1.4 + (i / model.state.agents.length) * 2.8,
+      });
+    }
+    model.reinitTrustFromState();
+    for (let k = 0; k < 20; k++) model.step(0.02);
+
+    // Exercise both def === 0 and def > 0 agency branches plus arena & belief boundary potentials
+    model.state.agents[0]!.ePref = 0.05; // def = 0
+    model.state.agents[3]!.ePref = 0.92; // def > 0
+    model.state.agents[7]!.x = 0.98; // outside arenaRadius = 0.92
+    model.state.agents[7]!.bx = 1.22; // outside BELIEF_BOUND_R = 1.15
+    model.state.agents[11]!.ePref = 0.92;
+    model.updateGeometryAndFieldState();
+
+    const coordPrefixes = new Set<string>();
+    for (const agentId of [0, 3, 7, 11]) {
+      const report = model.verifyAgentGradients(agentId, {
+        eps: 1e-6,
+        tol: 1e-6,
+        checkPerTerm: true,
+        includeTrust: true,
+      });
+      expect(report.ok, `FD failed on agent ${agentId}: worst=${report.worstCoord} err=${report.maxAbsErr}`).toBe(true);
+      expect(report.maxAbsErr).toBeLessThan(1e-6);
+      expect(report.termReports).toBeDefined();
+      for (const tr of report.termReports!) {
+        expect(tr.ok, `Term ${tr.termId} failed on agent ${agentId}: err=${tr.maxAbsErr}`).toBe(true);
+        expect(tr.maxAbsErr).toBeLessThan(1e-6);
+      }
+      for (const c of report.coords) {
+        if (c.name.startsWith("W[")) {
+          coordPrefixes.add("W");
+        } else {
+          const dot = c.name.lastIndexOf(".");
+          coordPrefixes.add(c.name.slice(dot + 1));
+        }
+      }
+    }
+
+    // Confirm all 10 coordinate groups were checked
+    expect(Array.from(coordPrefixes).sort()).toEqual([
+      "W",
+      "bx",
+      "by",
+      "g",
+      "sx",
+      "sy",
+      "vx",
+      "vy",
+      "x",
+      "y",
+    ]);
+
+    // Also verify exact gradients under commCut = true
+    model.setCommCut(true);
+    for (const agentId of [0, 3, 7, 11]) {
+      const cutReport = model.verifyAgentGradients(agentId, {
+        eps: 1e-6,
+        tol: 1e-6,
+        checkPerTerm: true,
+        includeTrust: true,
+      });
+      expect(cutReport.ok).toBe(true);
+      expect(cutReport.maxAbsErr).toBeLessThan(1e-6);
+    }
+  });
+
+  it("reports zero graft debt (T3 = 0) in describeProvenance() and passes checkStrokeRatchet()", () => {
+    const model = new Level1cModel({ nAgents: 10 }, 42);
+    for (let k = 0; k < 5; k++) model.step(0.02);
+
+    const provenance = model.describeProvenance();
+    expect(provenance.length).toBeGreaterThanOrEqual(11);
+    expect(model.energy.hasGraftDebt()).toBe(false);
+    expect(provenance.filter((t) => t.provenance === "T3_GRAFT_DEBT")).toHaveLength(0);
+    expect(provenance.filter((t) => t.provenance === "T0_PURE_AIF").length).toBe(6);
+    expect(provenance.filter((t) => t.provenance === "T1_WORLD_PHYSICS").length).toBe(3); // 2 energy + 1 SpatialGridField aux
+    expect(provenance.filter((t) => t.provenance === "T2_REGIME_PRIOR").length).toBe(3);
+
+    const gradReport = model.verifyAgentGradients(0, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
+    expect(gradReport.ok).toBe(true);
+
+    const score = model.scoreProvenance(gradReport.maxAbsErr);
+    expect(score.graftDebtScore).toBe(0);
+    expect(score.counts.T3_GRAFT_DEBT).toBe(0);
+    expect(score.exactGradShare).toBe(1);
+
+    const nextMilestone = model.buildMilestoneRecord(gradReport.maxAbsErr);
+    const ratchet = checkStrokeRatchet(LEVEL1C_PASS0_EXPLORE_MILESTONE, nextMilestone);
+    expect(ratchet.ok, `Ratchet violations: ${ratchet.violations.join("; ")}`).toBe(true);
+    expect(ratchet.prevScore.graftDebtScore).toBeGreaterThan(0);
+    expect(ratchet.nextScore.graftDebtScore).toBe(0);
+  });
+
+  it("returns finite per-term energies & gradients in evalTermBreakdown() and supports live setTermEnabled() ablation", () => {
+    const model = new Level1cModel(
+      {
+        nAgents: 10,
+        gBinary: 1.0,
+        ePref: 0.9,
+        piConformity: 2.0,
+      },
+      7,
+    );
+    for (let k = 0; k < 10; k++) model.step(0.02);
+    // Create non-trivial speech-belief gap & identity offset so every single term is non-zero
+    const a0 = model.state.agents[0]!;
+    a0.sx = a0.bx + 0.15;
+    a0.b0x = a0.bx - 0.12;
+    a0.x = 0.96; // trigger arena boundary inside body_space_arena
+    a0.vx = 0.3;
+    a0.ePref = 0.92;
+    model.updateGeometryAndFieldState();
+
+    const bd0 = model.evalTermBreakdown(0);
+    expect(bd0.hasGraftDebt).toBe(false);
+    expect(bd0.terms.length).toBe(11);
+    let sumTerms = 0;
+    for (const term of bd0.terms) {
+      expect(term.enabled).toBe(true);
+      expect(Number.isFinite(term.energy)).toBe(true);
+      expect(term.grad).toBeDefined();
+      expect(Number.isFinite(gradL2Norm(term.grad!))).toBe(true);
+      sumTerms += term.energy;
+    }
+    expect(bd0.totalEnergy).toBeCloseTo(sumTerms, 10);
+
+    // Ablate representative T0, T1, and T2 terms live and verify both VFE and total gradient change cleanly
+    const baseGrad = createLevel1cGrad(model.state.agents.length);
+    model.energy.grad(model.state, { agentIndex: 0 }, baseGrad);
+    const baseGradNorm = gradL2Norm(baseGrad);
+
+    for (const termId of [
+      "social_belief_bms",
+      "world_likelihood",
+      "agency_empowerment",
+      "conviction_ring",
+      "authenticity_cost",
+    ]) {
+      const before = bd0.terms.find((t) => t.id === termId)!;
+      expect(Math.abs(before.energy) + gradL2Norm(before.grad!)).toBeGreaterThan(1e-6);
+
+      model.setTermEnabled(termId, false);
+      const bdAbl = model.evalTermBreakdown(0);
+      const ablatedEntry = bdAbl.terms.find((t) => t.id === termId)!;
+      expect(ablatedEntry.enabled).toBe(false);
+      expect(ablatedEntry.energy).toBe(0);
+      expect(bdAbl.totalEnergy).toBeCloseTo(bd0.totalEnergy - before.energy, 10);
+
+      const ablGrad = createLevel1cGrad(model.state.agents.length);
+      model.energy.grad(model.state, { agentIndex: 0 }, ablGrad);
+      const diffNorm = Math.hypot(
+        ablGrad.dFdbx - baseGrad.dFdbx,
+        ablGrad.dFdby - baseGrad.dFdby,
+        ablGrad.dFdsx - baseGrad.dFdsx,
+        ablGrad.dFdsy - baseGrad.dFdsy,
+        ablGrad.dFdx - baseGrad.dFdx,
+        ablGrad.dFdy - baseGrad.dFdy,
+        ablGrad.dFdvx - baseGrad.dFdvx,
+        ablGrad.dFdvy - baseGrad.dFdvy,
+        ablGrad.dFdg - baseGrad.dFdg,
+      );
+      expect(diffNorm + Math.abs(gradL2Norm(ablGrad) - baseGradNorm)).toBeGreaterThan(1e-6);
+
+      model.setTermEnabled(termId, true);
+    }
+
+    expect(model.energy.disabledIds.size).toBe(0);
+  });
+
+  it("cleanly severs inter-agent coupling under commCut = true while preserving world sensing & occlusion", () => {
+    const model = new Level1cModel({ nAgents: 10, piWorld: 1.0, piConformity: 2.0 }, 11);
+    for (let k = 0; k < 5; k++) model.step(0.02);
+
+    const openBd = model.evalTermBreakdown(0);
+    expect(Math.abs(openBd.terms.find((t) => t.id === "social_belief_bms")!.energy)).toBeGreaterThan(0);
+    expect(model.state.agents[0]!.socialResp).toBeGreaterThan(0);
+
+    model.setCommCut(true);
+    expect(model.state.params.commCut).toBe(true);
+    expect(model.state.channel!.commCut).toBe(true);
+    expect(model.state.channel!.meanTrust()).toBe(0);
+    expect(model.state.agents[0]!.socialResp).toBe(0);
+    // Physical horizon occlusion and world sensing remain strictly active
+    expect(model.state.agents[0]!.geomExposure).toBeGreaterThan(0);
+    expect(model.state.agents[0]!.geomExposure).toBeLessThanOrEqual(1);
+
+    const cutBd = model.evalTermBreakdown(0);
+    expect(cutBd.terms.find((t) => t.id === "social_belief_bms")!.energy).toBe(0);
+    expect(cutBd.terms.find((t) => t.id === "social_conformity")!.energy).toBe(0);
+    expect(cutBd.terms.find((t) => t.id === "world_likelihood")!.energy).toBeGreaterThan(0);
+
+    // Stepping under commCut keeps all weights at zero
+    model.step(0.02);
+    expect(model.state.channel!.meanTrust()).toBe(0);
+
+    // Restoring commCut cleanly re-enables social trust
+    model.setCommCut(false);
+    expect(model.state.channel!.commCut).toBe(false);
+    expect(model.state.channel!.meanTrust()).toBeGreaterThan(0);
+  });
+
+  it("scales recommendedArenaRadius with sqrt(N) while preserving N <= 24 parity and upgrading gridN", () => {
+    expect(recommendedArenaRadius(7)).toBe(0.92);
+    expect(recommendedArenaRadius(24)).toBe(0.92);
+    expect(recommendedArenaRadius(1000)).toBeGreaterThanOrEqual(6.0);
+    expect(recommendedArenaRadius(5000)).toBeGreaterThanOrEqual(14.0);
+
+    expect(recommendedGridN(0.92)).toBe(16);
+    expect(recommendedGridN(2.5)).toBe(32);
+    expect(recommendedGridN(6.4)).toBe(48);
+    expect(recommendedGridN(11.2)).toBe(64);
+  });
+
+  it("initializes and steps all 9 presets (including cult_vs_mainstream, crowd_1000_webgl2 & crowd_3000_webgl2) cleanly with zero NaNs", () => {
+    expect(LEVEL1C_PRESETS.map((p) => p.id)).toEqual([
+      "craft_pockets",
+      "living_flock",
+      "kalman_hierarchy",
+      "bunker_vs_craft",
+      "evangelical_outreach",
+      "territorial_competition",
+      "cult_vs_mainstream",
+      "crowd_1000_webgl2",
+      "crowd_3000_webgl2",
+    ]);
+
+    for (const preset of LEVEL1C_PRESETS) {
+      const model = new Level1cModel(preset.params, 42);
+      const isCrowd1k = preset.id === "crowd_1000_webgl2";
+      const isCrowd3k = preset.id === "crowd_3000_webgl2";
+      expect(model.state.sparseMode).toBe(model.state.agents.length > LEVEL1C_SPARSE_THRESHOLD);
+
+      const steps = isCrowd3k ? 2 : isCrowd1k ? 4 : 10;
+      for (let s = 0; s < steps; s++) {
+        model.step(0.02);
+      }
+
+      // Verify zero NaNs across all agent channels and grid cells
+      for (const a of model.state.agents) {
+        expect(Number.isFinite(a.x), `${preset.id} agent ${a.id} x`).toBe(true);
+        expect(Number.isFinite(a.y), `${preset.id} agent ${a.id} y`).toBe(true);
+        expect(Number.isFinite(a.vx), `${preset.id} agent ${a.id} vx`).toBe(true);
+        expect(Number.isFinite(a.vy), `${preset.id} agent ${a.id} vy`).toBe(true);
+        expect(Number.isFinite(a.bx), `${preset.id} agent ${a.id} bx`).toBe(true);
+        expect(Number.isFinite(a.by), `${preset.id} agent ${a.id} by`).toBe(true);
+        expect(Number.isFinite(a.sx), `${preset.id} agent ${a.id} sx`).toBe(true);
+        expect(Number.isFinite(a.sy), `${preset.id} agent ${a.id} sy`).toBe(true);
+        expect(Number.isFinite(a.gate), `${preset.id} agent ${a.id} gate`).toBe(true);
+        expect(Number.isFinite(a.sigma2), `${preset.id} agent ${a.id} sigma2`).toBe(true);
+        expect(Number.isFinite(a.empowerment), `${preset.id} agent ${a.id} emp`).toBe(true);
+      }
+      for (let g = 0; g < model.state.field.cellCount; g++) {
+        expect(Number.isFinite(model.state.field.zx[g]!)).toBe(true);
+        expect(Number.isFinite(model.state.field.zy[g]!)).toBe(true);
+        expect(Number.isFinite(model.state.field.lambda[g]!)).toBe(true);
+      }
+
+      // Check breakdown and sparse-mode exact gradients too!
+      const bd = model.evalTermBreakdown(0);
+      expect(Number.isFinite(bd.totalEnergy)).toBe(true);
+      expect(bd.hasGraftDebt).toBe(false);
+
+      if (isCrowd1k) {
+        expect(model.state.agents.length).toBe(1000);
+        expect(model.state.params.arenaRadius).toBe(6.4);
+        expect(model.state.field.gridN).toBe(48);
+        expect(model.state.sparseChannel).not.toBeNull();
+        expect(model.state.spatialIndex).not.toBeNull();
+        expect(model.state.channel).toBeNull();
+        // Verify exact Option-A + Wendland C2 gradients even on the 1,000-agent crowd!
+        const crowdGrad = model.verifyAgentGradients(0, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
+        expect(crowdGrad.ok, `1000-agent crowd FD worst=${crowdGrad.worstCoord} err=${crowdGrad.maxAbsErr}`).toBe(true);
+        expect(crowdGrad.maxAbsErr).toBeLessThan(1e-6);
+      }
+      if (isCrowd3k) {
+        expect(model.state.agents.length).toBe(3000);
+        expect(model.state.params.arenaRadius).toBe(11.2);
+        expect(model.state.field.gridN).toBe(64);
+        expect(model.state.sparseChannel).not.toBeNull();
+        expect(model.state.spatialIndex).not.toBeNull();
+        expect(model.state.channel).toBeNull();
+      }
+    }
+  });
+
+  it("preserves exact FD < 1e-6 with heterogeneous per-agent overrides and supports cult_vs_mainstream + live didactic tools", () => {
+    const preset = LEVEL1C_PRESETS.find((p) => p.id === "cult_vs_mainstream")!;
+    const model = new Level1cModel(preset.params, 42);
+    expect(model.state.agents.length).toBe(24);
+    expect(model.state.agents.filter((a) => a.groupTag === "mainstream").length).toBe(14);
+    expect(model.state.agents.filter((a) => a.groupTag === "cult").length).toBe(10);
+
+    // Protect per-agent overrides when global parameters change
+    const prevCultPiBms = model.state.agents[14]!.piBms;
+    model.setParamsInPlace({ piBms: 3.1 });
+    expect(model.state.agents[14]!.piBms).toBe(prevCultPiBms);
+
+    // Override a mainstream agent explicitly, then clear back to global
+    model.setAgentOverrides([0], { piConformity: 5.5, g0: 0.22 });
+    expect(model.state.agents[0]!.piConformity).toBe(5.5);
+
+    for (let s = 0; s < 15; s++) model.step(0.02);
+
+    // Exact FD check across both heterogeneous groups
+    for (const aid of [0, 5, 14, 20]) {
+      const rep = model.verifyAgentGradients(aid, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
+      expect(rep.ok, `Heterogeneous FD failed on agent ${aid}: ${rep.worstCoord} (${rep.maxAbsErr})`).toBe(true);
+      expect(rep.maxAbsErr).toBeLessThan(1e-6);
+    }
+
+    // addAgents preserves existing weights and keeps FD exact
+    const prevW01 = model.state.channel!.weights[0 * 24 + 1]!;
+    const added = model.addAgents([
+      {
+        x: 0.0,
+        y: 0.55,
+        bx: 0.1,
+        by: -0.82,
+        sigma2: 0.04,
+        groupTag: "outsider",
+        overrides: { piBms: 4.0, igWeight: 0.9 },
+      },
+    ]);
+    expect(added).toEqual([24]);
+    expect(model.state.agents.length).toBe(25);
+    expect(model.state.channel!.weights[0 * 25 + 1]!).toBeCloseTo(prevW01, 12);
+    const repAdded = model.verifyAgentGradients(24, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
+    expect(repAdded.ok).toBe(true);
+    expect(repAdded.maxAbsErr).toBeLessThan(1e-6);
+
+    // Pin belief, pin confidence, paint world field, shock events, and loop toggle
+    model.setPinnedBelief(0, 0.9, -0.2);
+    model.setPinnedConfidence([14], true, 0.03);
+    model.paintWorldField(0, 0, -0.8, 0.2, 0.3, 0.6);
+    const localWorld = model.sampleLocalWorldAt(0, 0);
+    expect(Math.hypot(localWorld.zx, localWorld.zy)).toBeGreaterThan(0);
+    model.step(0.02);
+    expect(model.state.agents[0]!.bx).toBeCloseTo(0.9, 9);
+    expect(model.state.agents[14]!.sigma2).toBeCloseTo(0.03, 9);
+
+    model.setPinnedBelief(null);
+    model.setPinnedConfidence([14], false);
+    const expRes = model.triggerDidacticEvent("expose_apex");
+    expect(expRes.focalId).not.toBeNull();
+    expect(model.state.params.patchActive).toBe(true);
+    model.triggerDidacticEvent("wedge");
+
+    model.setLoopEnabled(false);
+    expect(model.isLoopEnabled()).toBe(false);
+    model.step(0.02);
+    model.setLoopEnabled(true);
+    expect(model.scoreProvenance(repAdded.maxAbsErr).graftDebtScore).toBe(0);
+  });
+});

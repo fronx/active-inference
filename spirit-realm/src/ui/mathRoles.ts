@@ -1,9 +1,6 @@
 /**
  * Canonical Active Inference / Markov Blanket roles.
- * One persistent 3Blue1Brown-style semantic palette shared across:
- *   1. The Action–Perception Loop diagram
- *   2. Every typeset equation term & underbrace
- *   3. The interactive Full Math Sheet
+ * One persistent semantic palette shared across all interactive levels and equations.
  */
 export type AifRole = "world" | "sense" | "internal" | "precision" | "active" | "energy";
 
@@ -28,7 +25,7 @@ export const AIF_ROLES: Record<AifRole, AifRoleMeta> = {
     tint: "rgba(251, 146, 60, 0.14)",
     border: "rgba(251, 146, 60, 0.45)",
     summary:
-      "Everything outside the agent's blanket: empirical Reality, peers in the arena, Predator, and influences.",
+      "Everything outside the agent's blanket: mutable world substrate, neighbors, and outside evidence.",
   },
   sense: {
     id: "sense",
@@ -39,7 +36,7 @@ export const AIF_ROLES: Record<AifRole, AifRoleMeta> = {
     tint: "rgba(103, 232, 249, 0.14)",
     border: "rgba(103, 232, 249, 0.45)",
     summary:
-      "Incoming signals crossing the blanket: empirical evidence yᵢ and local peers' public speech sⱼ.",
+      "Incoming signals crossing the blanket: local world evidence z(x) and peers' public speech s_j.",
   },
   internal: {
     id: "internal",
@@ -50,18 +47,18 @@ export const AIF_ROLES: Record<AifRole, AifRoleMeta> = {
     tint: "rgba(56, 189, 248, 0.14)",
     border: "rgba(56, 189, 248, 0.48)",
     summary:
-      "The agent's hidden generative model: private belief vector bᵢ ∈ ℝ² and posterior variance σᵢ².",
+      "The agent's hidden generative model: private belief vector b_i ∈ ℝ² and posterior variance σ_i².",
   },
   precision: {
     id: "precision",
     symbol: "Π, W",
     short: "Precision / Gate",
-    label: "Precision & Blanket Gate (Π, σ², W)",
+    label: "Precision & Blanket Gate (Π, σ², W, g)",
     color: "#fbbf24",
     tint: "rgba(251, 191, 36, 0.14)",
     border: "rgba(251, 191, 36, 0.48)",
     summary:
-      "Inverse variance weights (Π = 1/σ²) and Bayesian trust gates Wᵢⱼ deciding how strongly each sensation pulls.",
+      "Inverse variance weights, Bayesian trust gates W_ij, and active sensory gate g_i.",
   },
   active: {
     id: "active",
@@ -72,18 +69,18 @@ export const AIF_ROLES: Record<AifRole, AifRoleMeta> = {
     tint: "rgba(192, 132, 252, 0.15)",
     border: "rgba(192, 132, 252, 0.50)",
     summary:
-      "Outgoing actions crossing back into the world: public speech/mask sᵢ, spatial motion vᵢ, and policy π.",
+      "Outgoing actions crossing back into the world: public speech/work s_i, openness g_i, and motion v_i.",
   },
   energy: {
     id: "energy",
-    symbol: "F, G",
+    symbol: "F",
     short: "Free Energy",
-    label: "Variational & Expected Free Energy (F, G)",
+    label: "Variational Free Energy (F)",
     color: "#f8fafc",
     tint: "rgba(248, 250, 252, 0.10)",
     border: "rgba(226, 232, 240, 0.40)",
     summary:
-      "The single scalar objective unifying the entire loop: Perception & Action both descend F (or future G(π)).",
+      "The single scalar objective unifying perception, gating, trust, speech, and physical action.",
   },
 };
 

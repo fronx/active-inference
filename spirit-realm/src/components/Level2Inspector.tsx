@@ -1,4 +1,5 @@
-import { beliefVecColor } from "../engine/fieldEngine";
+import { beliefVecColor, certaintyWord } from "../ui/colorMap";
+import { MeterRow } from "../ui/Controls";
 import type {
   CollectiveSample,
   HigherLevelAgent,
@@ -10,12 +11,6 @@ interface Props {
   selectedCollectiveId: number | null;
   onShockCollective: (id: number) => void;
   onClearSelection: () => void;
-}
-
-function certaintyWord(sigma2: number): string {
-  if (sigma2 < 0.12) return "Certain";
-  if (sigma2 < 0.4) return "Fairly sure";
-  return "Unsure";
 }
 
 function Sparkline({
@@ -64,21 +59,6 @@ function Sparkline({
         <line x1="2" y1={h - 3} x2={w - 2} y2={h - 3} stroke="rgba(148,163,184,0.12)" strokeWidth="1" />
         {d && <path d={d} fill="none" stroke={color} strokeWidth="1.6" strokeLinecap="round" />}
       </svg>
-    </div>
-  );
-}
-
-function NormBar({ label, value }: { label: string; value: number }) {
-  const pct = Math.round(value * 100);
-  return (
-    <div className="sr-l2-norm">
-      <div className="sr-l2-norm-head">
-        <span>{label}</span>
-        <strong>{pct}%</strong>
-      </div>
-      <div className="sr-l2-norm-track">
-        <div className="sr-l2-norm-fill" style={{ width: `${pct}%` }} />
-      </div>
     </div>
   );
 }
@@ -266,12 +246,12 @@ export function Level2Inspector({
             <span>EVOLVED NORMS</span>
             <span>emergent</span>
           </div>
-          <NormBar label="Sensitivity to disagreement" value={col.meanNorms.sensitivity} />
-          <NormBar label="Trust in confident people" value={col.meanNorms.deference} />
-          <NormBar label="Pressure to fit in" value={col.meanNorms.conformity} />
-          <NormBar label="Identity rootedness" value={col.meanNorms.rootedness} />
-          <NormBar label="Ritual gathering pulse" value={col.meanNorms.ritualPull} />
-          <NormBar label="World openness" value={col.meanNorms.openness} />
+          <MeterRow label="Sensitivity to disagreement" value={col.meanNorms.sensitivity} color="#38bdf8" />
+          <MeterRow label="Trust in confident people" value={col.meanNorms.deference} color="#fbbf24" />
+          <MeterRow label="Pressure to fit in" value={col.meanNorms.conformity} color="#c084fc" />
+          <MeterRow label="Identity rootedness" value={col.meanNorms.rootedness} color="#a78bfa" />
+          <MeterRow label="Ritual gathering pulse" value={col.meanNorms.ritualPull} color="#67e8f9" />
+          <MeterRow label="World openness" value={col.meanNorms.openness} color="#34d399" />
         </section>
 
         {/* Probe Action */}

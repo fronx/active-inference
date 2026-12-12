@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { beliefVecColor, beliefVecRGB } from "../engine/fieldEngine";
+import { beliefVecColor, beliefVecRGB, certaintyWord } from "../ui/colorMap";
+import { MeterRow } from "../ui/Controls";
 import {
   describeReducedRegime,
   type ReducedAgent,
@@ -16,37 +17,6 @@ interface Props {
 
 const PIP_W = 256;
 const PIP_H = 144;
-
-function certaintyWord(sigma2: number): string {
-  if (sigma2 < 0.08) return "Certain";
-  if (sigma2 < 0.32) return "Fairly sure";
-  return "Unsure";
-}
-
-function MeterRow({
-  label,
-  value,
-  valueText,
-  color,
-}: {
-  label: string;
-  value: number;
-  valueText?: string;
-  color: string;
-}) {
-  const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
-  return (
-    <div className="sr-l2-norm">
-      <div className="sr-l2-norm-head">
-        <span>{label}</span>
-        <strong>{valueText ?? `${pct}%`}</strong>
-      </div>
-      <div className="sr-l2-norm-track">
-        <div className="sr-l2-norm-fill" style={{ width: `${pct}%`, background: color }} />
-      </div>
-    </div>
-  );
-}
 
 function BeliefSpaceMini({
   snapshot,

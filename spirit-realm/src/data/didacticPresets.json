@@ -1,0 +1,158 @@
+{
+  "presets": [
+    {
+      "id": "flock",
+      "label": "Flock",
+      "summary": "Open 24-agent swarm roaming freely with shared movement and flat trust.",
+      "basePresetId": "living_flock",
+      "warmupSteps": 28
+    },
+    {
+      "id": "tribes",
+      "label": "Tribes",
+      "summary": "Two rival belief camps dividing terrain and defending opposing ground.",
+      "basePresetId": "territorial_competition",
+      "warmupSteps": 24
+    },
+    {
+      "id": "hierarchy",
+      "label": "Hierarchy",
+      "summary": "Epistemic certainty asymmetry lets a sheltered core lead tiers below it.",
+      "basePresetId": "kalman_hierarchy",
+      "warmupSteps": 36
+    },
+    {
+      "id": "evangelists",
+      "label": "Evangelists",
+      "summary": "Agency-driven believers seek out unsure outsiders to expand their reach.",
+      "basePresetId": "evangelical_outreach",
+      "warmupSteps": 18
+    },
+    {
+      "id": "cult",
+      "label": "Cult",
+      "summary": "Tight, reality-buffered congregation with strong conformity masking around a sure apex.",
+      "warmupSteps": 24,
+      "params": {
+        "nAgents": 24,
+        "arenaRadius": 0.98,
+        "terrainMode": "uniform",
+        "lambdaBase": 1.45,
+        "etaW": 1.15,
+        "piWorld": 0.44,
+        "envAmp": 0.18,
+        "envGrainMode": "uniform",
+        "envDriftSpeed": 0.0,
+        "piBms": 7.5,
+        "c0": 1.15,
+        "eOut": 0.62,
+        "sigmaSoc2": 0.01,
+        "igWeight": 1.35,
+        "piConformity": 4.85,
+        "piAuth": 0.42,
+        "piSelf": 0.55,
+        "priorLearnRate": 0.04,
+        "kRing": 1.75,
+        "gBinary": 0.0,
+        "kappaE": 14.0,
+        "ePref": 0.62,
+        "kappaG": 0.06,
+        "g0": 0.2,
+        "cruiseSpeed": 0.12,
+        "velAlign": 3.2,
+        "noiseX": 0.004,
+        "noiseB": 0.025,
+        "commCut": false,
+        "presetLayout": "cult_24"
+      }
+    },
+    {
+      "id": "cult_vs_mainstream",
+      "label": "Cult vs. Mainstream",
+      "summary": "Side-by-side heterogeneous ecology: an open 14-agent mainstream beside a 10-agent cult.",
+      "basePresetId": "cult_vs_mainstream",
+      "warmupSteps": 20
+    }
+  ],
+  "scenarios": {
+    "exposure": {
+      "key": "exposure",
+      "label": "Try stronger reality pull",
+      "clearSelection": false,
+      "targetControls": { "realityExposure": 0.88, "terrainMode": "pockets_and_basins" },
+      "patch": {
+        "patchActive": true,
+        "patchX": 0.36,
+        "patchY": 0.0,
+        "patchRadius": 0.24,
+        "patchStrength": 3.4,
+        "patchBx": -0.82,
+        "patchBy": 0.2
+      },
+      "duration": 1.5,
+      "focusRole": "exposed"
+    },
+    "malleability": {
+      "key": "malleability",
+      "label": "Try shaping soft pockets",
+      "clearSelection": false,
+      "targetControls": {
+        "worldMalleability": 0.92,
+        "agencyDrive": 0.85,
+        "terrainMode": "pockets_and_basins"
+      },
+      "duration": 1.4
+    },
+    "intolerance": {
+      "key": "intolerance",
+      "label": "Split into wary camps",
+      "presetId": "tribes",
+      "clearSelection": true,
+      "targetControls": { "disagreementSensitivity": 0.86, "worldMalleability": 0.65 },
+      "duration": 1.5
+    },
+    "certainty": {
+      "key": "certainty",
+      "label": "Grow a certainty pyramid",
+      "presetId": "hierarchy",
+      "clearSelection": false,
+      "targetControls": { "certaintyDeference": 0.92, "conformityPressure": 0.72 },
+      "duration": 1.5,
+      "focusRole": "apex"
+    },
+    "binary": {
+      "key": "binary",
+      "label": "Snap into either-or poles",
+      "clearSelection": true,
+      "targetControls": { "binaryThinking": 0.9, "disagreementSensitivity": 0.72 },
+      "duration": 1.4
+    },
+    "mask": {
+      "key": "mask",
+      "label": "Reveal hidden conformity mask",
+      "presetId": "cult",
+      "clearSelection": false,
+      "targetControls": { "conformityPressure": 0.92, "certaintyDeference": 0.9 },
+      "duration": 1.4,
+      "focusRole": "exposed"
+    },
+    "agency": {
+      "key": "agency",
+      "label": "Unleash outreach & crafting",
+      "presetId": "evangelists",
+      "clearSelection": false,
+      "targetControls": { "agencyDrive": 0.95, "worldMalleability": 0.85 },
+      "duration": 1.5,
+      "focusRole": "apex"
+    }
+  },
+  "termForces": {
+    "social_belief_bms": { "label": "Peer social pull", "color": "#38bdf8" },
+    "world_likelihood": { "label": "World observation", "color": "#34d399" },
+    "agency_empowerment": { "label": "Agency & world outreach", "color": "#f472b6" },
+    "kinetic_self_propulsion": { "label": "Flocking flow", "color": "#a78bfa" },
+    "body_space_arena": { "label": "Personal space & room", "color": "#fb923c" },
+    "social_conformity": { "label": "Social conformity", "color": "#fbbf24" },
+    "sensory_gate_kl": { "label": "Openness gate", "color": "#22d3ee" }
+  }
+}

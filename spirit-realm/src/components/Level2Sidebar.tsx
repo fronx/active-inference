@@ -1,4 +1,5 @@
-import { beliefVecColor } from "../engine/fieldEngine";
+import { beliefVecColor } from "../ui/colorMap";
+import { MarkedSlider } from "../ui/Controls";
 import type {
   HigherLevelAgent,
   Level2Snapshot,
@@ -19,41 +20,6 @@ function statusLabel(status: HigherLevelAgent["status"]): string {
   if (status === "established") return "Established";
   if (status === "fading") return "Fading";
   return "Forming";
-}
-
-function WorldSlider({
-  label,
-  value,
-  leftHint,
-  rightHint,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  leftHint: string;
-  rightHint: string;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <div className="sr-l2-slider">
-      <div className="sr-l2-slider-head">
-        <span>{label}</span>
-        <strong>{Math.round(value * 100)}%</strong>
-      </div>
-      <input
-        type="range"
-        min={0}
-        max={1}
-        step={0.02}
-        value={value}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-      />
-      <div className="sr-l2-slider-scale">
-        <span>{leftHint}</span>
-        <span>{rightHint}</span>
-      </div>
-    </div>
-  );
 }
 
 export function Level2Sidebar({
@@ -159,25 +125,25 @@ export function Level2Sidebar({
           <div className="sr-l2-sec-head">
             <span>ENVIRONMENT CONDITIONS</span>
           </div>
-          <WorldSlider
+          <MarkedSlider
             label="World change rate"
             value={params.envVolatility}
-            leftHint="Calm & steady"
-            rightHint="Fast-shifting"
+            left="Calm & steady"
+            right="Fast-shifting"
             onChange={(v) => onChangeParams({ envVolatility: v })}
           />
-          <WorldSlider
+          <MarkedSlider
             label="Member turnover"
             value={params.turnoverRate}
-            leftHint="Immortal"
-            rightHint="Rapid churn"
+            left="Immortal"
+            right="Rapid churn"
             onChange={(v) => onChangeParams({ turnoverRate: v })}
           />
-          <WorldSlider
+          <MarkedSlider
             label="Cultural drift"
             value={params.mutationRate}
-            leftHint="Strict copy"
-            rightHint="High variation"
+            left="Strict copy"
+            right="High variation"
             onChange={(v) => onChangeParams({ mutationRate: v })}
           />
         </section>

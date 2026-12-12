@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { beliefVecColor, beliefVecRGB } from "../engine/fieldEngine";
+import { beliefVecColor, beliefVecRGB } from "../ui/colorMap";
 import { reducedWorldField, type ReducedSnapshot } from "../engine/reducedEngine";
 
 interface Props {

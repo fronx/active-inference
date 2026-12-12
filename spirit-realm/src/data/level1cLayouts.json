@@ -1,0 +1,223 @@
+{
+  "archetypes": {
+    "mainstream": {
+      "groupTag": "mainstream",
+      "sigma2": 0.24,
+      "gateLogit": 0.95,
+      "belief": [-0.68, 0.38],
+      "beliefSpread": [0.25, 0.3],
+      "overrides": {
+        "piBms": 1.9,
+        "c0": 0.85,
+        "eOut": 0.08,
+        "igWeight": 0.45,
+        "sigmaSoc2": 1.4,
+        "piConformity": 0.45,
+        "piAuth": 1.25,
+        "g0": 0.72,
+        "ePref": 0.56
+      }
+    },
+    "cult": {
+      "groupTag": "cult",
+      "sigma2": 0.15,
+      "gateLogit": -1.35,
+      "belief": [0.76, -0.22],
+      "overrides": {
+        "piBms": 7.6,
+        "c0": 1.15,
+        "eOut": 0.62,
+        "igWeight": 1.35,
+        "sigmaSoc2": 0.01,
+        "piConformity": 4.8,
+        "piAuth": 0.42,
+        "g0": 0.2,
+        "ePref": 0.78
+      }
+    },
+    "outsider": {
+      "groupTag": "outsider",
+      "sigma2": 0.055,
+      "gateLogit": 1.75,
+      "belief": [-0.82, 0.28],
+      "overrides": {
+        "g0": 0.86,
+        "piBms": 5.5,
+        "ePref": 0.84,
+        "piConformity": 0.25,
+        "piAuth": 1.35,
+        "sigmaSoc2": 1.8
+      }
+    },
+    "bunker_cult": {
+      "sigma2": 0.2,
+      "belief": [0.78, 0.0],
+      "overrides": {
+        "sigmaSoc2": 0.008,
+        "piAuth": 0.45,
+        "piSelf": 0.95,
+        "c0": 1.25,
+        "ePref": 0.48
+      }
+    },
+    "open_craft": {
+      "sigma2": 0.2,
+      "belief": [0.78, 0.0],
+      "overrides": {
+        "sigmaSoc2": 2.0,
+        "piAuth": 1.3,
+        "piSelf": 0.12,
+        "c0": 0.38,
+        "ePref": 0.68
+      }
+    }
+  },
+  "layouts": {
+    "craft_pockets": {
+      "expectedCount": 7,
+      "groups": [
+        {
+          "kind": "points",
+          "points": [[-0.48, 0.36]],
+          "belief": [0.78, 0.0],
+          "sigma2": 0.18
+        },
+        {
+          "kind": "ring",
+          "count": 6,
+          "center": [0.42, 0.0],
+          "rx": 0.18,
+          "ry": 0.18,
+          "belief": [0.78, 0.0],
+          "sigma2": 0.18
+        }
+      ]
+    },
+    "bunker_vs_craft": {
+      "expectedCount": 16,
+      "groups": [
+        {
+          "kind": "ring",
+          "count": 8,
+          "center": [-0.34, 0.0],
+          "innerCount": 2,
+          "innerRadius": 0.06,
+          "rx": 0.15,
+          "ry": 0.15,
+          "archetype": "bunker_cult"
+        },
+        {
+          "kind": "ring",
+          "count": 8,
+          "center": [0.34, 0.0],
+          "innerCount": 2,
+          "innerRadius": 0.06,
+          "rx": 0.16,
+          "ry": 0.16,
+          "archetype": "open_craft"
+        }
+      ]
+    },
+    "evangelical_outreach": {
+      "expectedCount": 12,
+      "groups": [
+        {
+          "kind": "points",
+          "points": [
+            [-0.28, 0.0, 0.018],
+            [-0.38, 0.08, 0.022],
+            [-0.38, -0.08, 0.022],
+            [-0.26, 0.14, 0.032],
+            [-0.26, -0.14, 0.032],
+            [-0.14, 0.12, 0.06],
+            [-0.14, -0.12, 0.06],
+            [-0.12, 0.0, 0.055]
+          ],
+          "belief": [0.78, 0.0],
+          "overrides": { "sigmaSoc2": 0.008 }
+        },
+        {
+          "kind": "points",
+          "points": [
+            [0.24, -0.22],
+            [0.28, -0.07],
+            [0.28, 0.07],
+            [0.24, 0.22]
+          ],
+          "belief": [-0.55, 0.55],
+          "sigma2": 0.75,
+          "overrides": { "sigmaSoc2": 0.02 }
+        }
+      ]
+    },
+    "territorial_competition": {
+      "expectedCount": 16,
+      "groups": [
+        {
+          "kind": "ring",
+          "count": 8,
+          "center": [-0.22, 0.0],
+          "rx": 0.14,
+          "ry": 0.18,
+          "belief": [0.78, 0.0],
+          "sigma2": 0.18
+        },
+        {
+          "kind": "ring",
+          "count": 8,
+          "center": [0.22, 0.0],
+          "rx": 0.14,
+          "ry": 0.18,
+          "belief": [-0.78, 0.0],
+          "sigma2": 0.18
+        }
+      ]
+    },
+    "cult_vs_mainstream": {
+      "expectedCount": 24,
+      "groups": [
+        {
+          "kind": "ring",
+          "count": 14,
+          "center": [-0.46, 0.0],
+          "innerCount": 4,
+          "innerRadius": 0.12,
+          "rx": 0.27,
+          "ry": 0.27,
+          "swirlSpeed": 0.08,
+          "archetype": "mainstream",
+          "pinOverrides": true,
+          "syncGateFromG0": true
+        },
+        {
+          "kind": "concentric",
+          "center": [0.48, 0.0],
+          "rings": [
+            { "count": 1, "r": 0.0, "sigma2": 0.025 },
+            { "count": 4, "r": 0.09, "sigma2": 0.05 },
+            { "count": 5, "r": 0.19, "sigma2": 0.15 }
+          ],
+          "archetype": "cult",
+          "pinOverrides": true,
+          "syncGateFromG0": true
+        }
+      ]
+    },
+    "cult_24": {
+      "expectedCount": 24,
+      "groups": [
+        {
+          "kind": "concentric",
+          "center": [0.0, 0.0],
+          "rings": [
+            { "count": 1, "r": 0.0, "sigma2": 0.022 },
+            { "count": 6, "r": 0.095, "sigma2": 0.055 },
+            { "count": 17, "r": 0.21, "sigma2": 0.16 }
+          ],
+          "belief": [0.76, -0.22],
+          "groupTag": "cult"
+        }
+      ]
+    }
+  }
+}

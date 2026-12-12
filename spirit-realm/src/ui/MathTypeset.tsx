@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AIF_ROLES, type AifRole, type MathSymbolInfo } from "./mathRoles";
+import { AIF_ROLES, type AifRole, type MathSymbolInfo } from "./mathRoles.js";
 
 /** Italic serif mathematical variable with optional subscript / superscript */
 export function MVar({
@@ -66,7 +66,7 @@ export function MOp({ children }: { children: ReactNode }) {
   return <span className="sr-m-op">{children}</span>;
 }
 
-/** 3Blue1Brown-style annotated underbrace grouping one conceptual chunk of an equation */
+/** Annotated underbrace grouping one conceptual chunk of an equation */
 export function MBrace({
   label,
   role,

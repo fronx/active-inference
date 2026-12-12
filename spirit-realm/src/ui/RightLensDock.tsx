@@ -115,6 +115,8 @@ function drawBeliefPip(
   ctx.restore();
 
   const { agents, edges, metrics } = snap;
+  const selSet = new Set(selectedIds);
+  const largeCrowd = agents.length > 160;
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
     if (!a.alive) continue;
@@ -127,6 +129,7 @@ function drawBeliefPip(
   if (!snap.commCut) {
     for (const e of edges) {
       if (e.effWeight < 0.2) continue;
+      if (largeCrowd && !selSet.has(e.from) && !selSet.has(e.to)) continue;
       const aFrom = agents[e.from];
       const aTo = agents[e.to];
       if (!aFrom?.alive || !aTo?.alive) continue;
@@ -139,9 +142,12 @@ function drawBeliefPip(
     }
   }
 
-  // Mask tethers for selected/masking agents
-  for (const a of agents) {
+  // Mask tethers for selected/masking agents (subsampled cleanly for large crowds)
+  const maskStride = largeCrowd ? 6 : 1;
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
     if (!a.alive || a.maskGap < 0.16) continue;
+    if (maskStride > 1 && i % maskStride !== 0 && !selSet.has(a.id)) continue;
     const sxP = clamp(cx + a.sx * unitR, 10, w - 10);
     const syP = clamp(cy - a.sy * unitR, 10, h - 10);
     ctx.save();
@@ -174,16 +180,22 @@ function drawBeliefPip(
   }
 
   const apexPresence = clamp((metrics.hierarchyAsymmetry - 0.18) / 0.22, 0, 1);
-  const selSet = new Set(selectedIds);
   for (const a of agents) {
     if (!a.alive) continue;
     const ax = hitX[a.id]!;
     const ay = hitY[a.id]!;
     const isSel = selSet.has(a.id);
     const isApex = metrics.apexId === a.id && apexPresence > 0.05;
-    const r = isApex ? 5.8 : isSel ? 5.2 : 4.0;
+    if (largeCrowd && !isSel && !isApex && !a.hasCustomOverrides && a.maskGap <= 0.16) {
+      ctx.fillStyle = beliefVecColor(a.bx, a.by, 0.88);
+      ctx.beginPath();
+      ctx.arc(ax, ay, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    const r = isApex ? 5.8 : isSel ? 5.2 : largeCrowd ? 3.0 : 4.0;
 
-    if (a.maskGap > 0.16) {
+    if (a.maskGap > 0.16 && (!largeCrowd || isSel || isApex)) {
       ctx.strokeStyle = "rgba(192, 132, 252, 0.88)";
       ctx.lineWidth = 1.4;
       ctx.beginPath();
@@ -232,6 +244,9 @@ function drawTreePip(
   const { agents, edges, metrics } = snap;
   const selSet = new Set(selectedIds);
   const N = agents.length;
+  const largeCrowd = N > 160;
+  hitX.fill(-999, 0, N);
+  hitY.fill(-999, 0, N);
   let maxDepth = 0;
   const byDepth: number[][] = [];
   const isolated: number[] = [];
@@ -239,8 +254,6 @@ function drawTreePip(
   for (let i = 0; i < N; i++) {
     const a = agents[i]!;
     if (!a.alive) {
-      hitX[i] = -999;
-      hitY[i] = -999;
       continue;
     }
     if (a.parentId < 0 && a.inTrust < 0.14 && a.outTrust < 0.18) {
@@ -257,19 +270,27 @@ function drawTreePip(
     const cx = w * 0.5;
     const cy = h * 0.5;
     const ringR = Math.min(w, h) * 0.35;
-    let aliveIdx = 0;
-    const aliveN = Math.max(1, metrics.aliveCount);
+    const flatMax = largeCrowd ? 64 : N;
+    const flatStep = largeCrowd ? Math.max(1, Math.floor(N / flatMax)) : 1;
+    const visibleFlat: number[] = [];
     for (let i = 0; i < N; i++) {
       if (!agents[i]?.alive) continue;
-      const ang = (aliveIdx / aliveN) * Math.PI * 2 - Math.PI * 0.5;
-      hitX[i] = cx + Math.cos(ang) * ringR;
-      hitY[i] = cy + Math.sin(ang) * ringR;
-      aliveIdx += 1;
+      if (!largeCrowd || i % flatStep === 0 || selSet.has(i) || i === metrics.apexId) {
+        visibleFlat.push(i);
+      }
+    }
+    const flatCount = Math.max(1, visibleFlat.length);
+    for (let k = 0; k < visibleFlat.length; k++) {
+      const id = visibleFlat[k]!;
+      const ang = (k / flatCount) * Math.PI * 2 - Math.PI * 0.5;
+      hitX[id] = cx + Math.cos(ang) * ringR;
+      hitY[id] = cy + Math.sin(ang) * ringR;
     }
 
-    if (!snap.commCut) {
+    if (!snap.commCut && (!largeCrowd || selectedIds.length > 0)) {
       for (const e of edges) {
         if (hitX[e.from]! < 0 || hitX[e.to]! < 0) continue;
+        if (largeCrowd && !selSet.has(e.from) && !selSet.has(e.to)) continue;
         ctx.strokeStyle = beliefVecColor(
           0.5 * (agents[e.from]!.sx + agents[e.to]!.sx),
           0.5 * (agents[e.from]!.sy + agents[e.to]!.sy),
@@ -283,21 +304,21 @@ function drawTreePip(
       }
     }
 
-    for (const a of agents) {
-      if (!a.alive) continue;
+    for (const id of visibleFlat) {
+      const a = agents[id]!;
       const isSel = selSet.has(a.id);
       if (a.hasCustomOverrides) {
         ctx.setLineDash([2, 2]);
         ctx.strokeStyle = "#38bdf8";
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(hitX[a.id]!, hitY[a.id]!, (isSel ? 5.2 : 3.9) + 2.8, 0, Math.PI * 2);
+        ctx.arc(hitX[a.id]!, hitY[a.id]!, (isSel ? 5.2 : largeCrowd ? 2.6 : 3.9) + 2.8, 0, Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
       }
       ctx.fillStyle = beliefVecColor(a.bx, a.by, 0.96);
       ctx.beginPath();
-      ctx.arc(hitX[a.id]!, hitY[a.id]!, isSel ? 5.2 : 3.9, 0, Math.PI * 2);
+      ctx.arc(hitX[a.id]!, hitY[a.id]!, isSel ? 5.2 : largeCrowd ? 2.6 : 3.9, 0, Math.PI * 2);
       ctx.fill();
       if (isSel) {
         ctx.strokeStyle = "#ffffff";
@@ -317,13 +338,41 @@ function drawTreePip(
   const padBot = isolated.length > 0 ? 32 : 16;
   const usableH = h - padTop - padBot;
 
+  const visibleIds: number[] = [];
   for (let d = 0; d <= maxDepth; d++) {
-    const row = byDepth[d] ?? [];
+    const rawRow = byDepth[d] ?? [];
+    let row = rawRow;
+    if (largeCrowd && rawRow.length > 20) {
+      const picked: number[] = [];
+      const pickedSet = new Set<number>();
+      let customKeep = 0;
+      for (const id of rawRow) {
+        const a = agents[id]!;
+        if (selSet.has(id) || id === metrics.apexId || (a.hasCustomOverrides && customKeep < 4)) {
+          picked.push(id);
+          pickedSet.add(id);
+          if (a.hasCustomOverrides) customKeep += 1;
+        }
+      }
+      const remaining = Math.max(0, 20 - picked.length);
+      if (remaining > 0) {
+        const step = Math.max(1, Math.floor(rawRow.length / remaining));
+        for (let idx = 0; idx < rawRow.length && picked.length < 20; idx += step) {
+          const id = rawRow[idx]!;
+          if (!pickedSet.has(id)) {
+            picked.push(id);
+            pickedSet.add(id);
+          }
+        }
+      }
+      row = picked;
+    }
+
     row.sort((ia, ib) => {
       const pa = agents[ia]!.parentId;
       const pb = agents[ib]!.parentId;
-      const xa = pa >= 0 ? hitX[pa]! : agents[ia]!.x * 100 + w * 0.5;
-      const xb = pb >= 0 ? hitX[pb]! : agents[ib]!.x * 100 + w * 0.5;
+      const xa = pa >= 0 && hitX[pa]! > 0 ? hitX[pa]! : agents[ia]!.x * 100 + w * 0.5;
+      const xb = pb >= 0 && hitX[pb]! > 0 ? hitX[pb]! : agents[ib]!.x * 100 + w * 0.5;
       return Math.abs(xa - xb) > 1 ? xa - xb : ia - ib;
     });
     const y = padTop + (d / Math.max(1, maxDepth)) * usableH;
@@ -353,14 +402,17 @@ function drawTreePip(
         hitX[id] = clamp(w * 0.52 + frac * span, 26, w - 12);
       }
       hitY[id] = y;
+      visibleIds.push(id);
     }
   }
 
-  for (let k = 0; k < isolated.length; k++) {
-    const id = isolated[k]!;
-    const frac = isolated.length === 1 ? 0 : k / (isolated.length - 1) - 0.5;
-    hitX[id] = clamp(w * 0.52 + frac * Math.min(w - 60, (isolated.length - 1) * 28), 26, w - 12);
+  const visIso = largeCrowd && isolated.length > 16 ? isolated.slice(0, 16) : isolated;
+  for (let k = 0; k < visIso.length; k++) {
+    const id = visIso[k]!;
+    const frac = visIso.length === 1 ? 0 : k / (visIso.length - 1) - 0.5;
+    hitX[id] = clamp(w * 0.52 + frac * Math.min(w - 60, (visIso.length - 1) * 28), 26, w - 12);
     hitY[id] = h - 13;
+    visibleIds.push(id);
   }
 
   if (!snap.commCut) {
@@ -374,7 +426,6 @@ function drawTreePip(
       const cx = hitX[e.from]!;
       const cy = hitY[e.from]!;
       const midY = py + (cy - py) * 0.55;
-      ctx.save();
       ctx.beginPath();
       ctx.moveTo(px, py);
       ctx.bezierCurveTo(px, midY, cx, midY, cx, cy);
@@ -382,22 +433,22 @@ function drawTreePip(
         child.maskGap > 0.16
           ? "rgba(192, 132, 252, 0.82)"
           : beliefVecColor(parent.sx, parent.sy, parent.tierDepth === 0 ? 0.8 : 0.58);
-      ctx.lineWidth = parent.tierDepth === 0 ? 2.0 : 1.2;
+      ctx.lineWidth = parent.tierDepth === 0 ? 2.0 : largeCrowd ? 0.9 : 1.2;
       ctx.stroke();
-      ctx.restore();
     }
   }
 
   const apexPresence = clamp((metrics.hierarchyAsymmetry - 0.18) / 0.22, 0, 1);
-  for (const a of agents) {
-    if (!a.alive || hitX[a.id]! < 0) continue;
-    const ax = hitX[a.id]!;
-    const ay = hitY[a.id]!;
+  for (const id of visibleIds) {
+    const a = agents[id]!;
+    const ax = hitX[id]!;
+    const ay = hitY[id]!;
+    if (ax < 0) continue;
     const isSel = selSet.has(a.id);
     const isApex = metrics.apexId === a.id && apexPresence > 0.05;
-    const r = isApex ? 5.8 : isSel ? 5.1 : 3.9;
+    const r = isApex ? (largeCrowd ? 4.4 : 5.8) : isSel ? (largeCrowd ? 4.0 : 5.1) : largeCrowd ? 2.6 : 3.9;
 
-    if (a.maskGap > 0.16) {
+    if (a.maskGap > 0.16 && (!largeCrowd || isSel || isApex)) {
       ctx.strokeStyle = "rgba(192, 132, 252, 0.88)";
       ctx.lineWidth = 1.4;
       ctx.beginPath();
@@ -425,9 +476,11 @@ function drawTreePip(
     ctx.beginPath();
     ctx.arc(ax, ay, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = isSel ? "#ffffff" : beliefVecColor(a.sx, a.sy, 0.92);
-    ctx.lineWidth = isSel ? 1.7 : 1.0;
-    ctx.stroke();
+    if (!largeCrowd || isSel || isApex) {
+      ctx.strokeStyle = isSel ? "#ffffff" : beliefVecColor(a.sx, a.sy, 0.92);
+      ctx.lineWidth = isSel ? 1.7 : 1.0;
+      ctx.stroke();
+    }
   }
 }
 

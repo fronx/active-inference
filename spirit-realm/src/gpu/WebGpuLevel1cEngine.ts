@@ -935,6 +935,8 @@ export class WebGpuLevel1cEngine {
   private denseFieldWorkBuf: GPUBuffer | null = null;
   private denseSelMaskBuf: GPUBuffer | null = null;
   private denseEdgesBuf: GPUBuffer | null = null;
+  private denseRingMetaBuf: GPUBuffer | null = null;
+  private readonly dummyRingMetaBuf: GPUBuffer;
   private exactReadAgentsBuf: GPUBuffer | null = null;
   private exactReadTelemBuf: GPUBuffer | null = null;
   private exactReadFieldBuf: GPUBuffer | null = null;
@@ -945,10 +947,19 @@ export class WebGpuLevel1cEngine {
   private denseAdvanceFieldBG: GPUBindGroup | null = null;
   private denseBuildEdgesBG: [GPUBindGroup, GPUBindGroup] | null = null;
   private exactRenderEdgesBG: GPUBindGroup | null = null;
+  private exactRenderAgentsBGPair: [GPUBindGroup, GPUBindGroup] | null = null;
 
   // CPU mirror state for Exact-Dense mode
   private exactMapPending = false;
   private exactReadSeq = 0;
+  private exactSnapVersion = 0;
+  private exactSnapCache: {
+    version: number;
+    focalId: number | null;
+    includeForces: boolean;
+    snapshot: RealmSnapshot;
+  } | null = null;
+  private lastParamsRef: Level1cParams | null = null;
   private latestExactAgents = new Float32Array(0);
   private latestExactTelem = new Float32Array(0);
   private exactOverridesCpu = new Float32Array(0);
@@ -1230,6 +1241,11 @@ export class WebGpuLevel1cEngine {
       size: MAX_EXTERNAL_GPU_EDGE_VERTS * EDGE_VERT_FLOATS * 4,
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
     });
+    this.dummyRingMetaBuf = device.createBuffer({
+      label: "dummyRingMeta",
+      size: 64,
+      usage: GPU_BUFFER_USAGE.STORAGE,
+    });
 
     // Allocate initial population ping-pong buffers
     const agentBytes = this.count * AGENT_STRIDE_BYTES;
@@ -1309,6 +1325,7 @@ export class WebGpuLevel1cEngine {
       entries: [
         { binding: 0, resource: { buffer: this.renderUniformBuf } },
         { binding: 1, resource: { buffer: this.extAgentsBuf } },
+        { binding: 2, resource: { buffer: this.dummyRingMetaBuf } },
       ],
     });
 
@@ -1425,12 +1442,16 @@ export class WebGpuLevel1cEngine {
     });
   }
 
-  private buildRenderAgentsBGFor(agentsBuf: GPUBuffer): GPUBindGroup {
+  private buildRenderAgentsBGFor(
+    agentsBuf: GPUBuffer,
+    ringBuf: GPUBuffer = this.dummyRingMetaBuf,
+  ): GPUBindGroup {
     return this.device.createBindGroup({
       layout: this.renderAgentsPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.renderUniformBuf } },
         { binding: 1, resource: { buffer: agentsBuf } },
+        { binding: 2, resource: { buffer: ringBuf } },
       ],
     });
   }
@@ -1511,6 +1532,7 @@ export class WebGpuLevel1cEngine {
       this.denseTrailsBuf?.destroy();
       this.denseSelMaskBuf?.destroy();
       this.denseEdgesBuf?.destroy();
+      this.denseRingMetaBuf?.destroy();
 
       this.exactCapacity = targetCap;
       this.exactEllStride = targetCap;
@@ -1555,6 +1577,11 @@ export class WebGpuLevel1cEngine {
         size: targetCap * EXACT_EDGE_SEGS_PER_AGENT * 2 * EDGE_VERT_FLOATS * 4,
         usage: GPU_BUFFER_USAGE.STORAGE,
       });
+      this.denseRingMetaBuf = this.device.createBuffer({
+        label: "denseRingMeta",
+        size: targetCap * 16,
+        usage: GPU_BUFFER_USAGE.STORAGE,
+      });
 
       const nextAgents = new Float32Array(targetCap * AGENT_STRIDE_FLOATS);
       if (this.latestExactAgents.length > 0) {
@@ -1596,7 +1623,8 @@ export class WebGpuLevel1cEngine {
       !this.denseTrailsBuf ||
       !this.denseFieldWorkBuf ||
       !this.denseSelMaskBuf ||
-      !this.denseEdgesBuf
+      !this.denseEdgesBuf ||
+      !this.denseRingMetaBuf
     ) {
       return;
     }
@@ -1668,9 +1696,16 @@ export class WebGpuLevel1cEngine {
           { binding: 3, resource: { buffer: this.denseSelMaskBuf! } },
           { binding: 4, resource: { buffer: this.denseTrailsBuf! } },
           { binding: 5, resource: { buffer: this.denseEdgesBuf! } },
+          { binding: 6, resource: { buffer: this.exactOverridesBuf! } },
+          { binding: 7, resource: { buffer: this.denseRingMetaBuf! } },
         ],
       });
     this.denseBuildEdgesBG = [mkEdges(0), mkEdges(1)];
+
+    this.exactRenderAgentsBGPair = [
+      this.buildRenderAgentsBGFor(this.agentsABuf, this.denseRingMetaBuf),
+      this.buildRenderAgentsBGFor(this.agentsBBuf, this.denseRingMetaBuf),
+    ];
 
     this.exactRenderEdgesBG = this.device.createBindGroup({
       layout: this.renderEdgesPipeline.getBindGroupLayout(0),
@@ -1742,6 +1777,11 @@ export class WebGpuLevel1cEngine {
     return this.computeMode === "exact";
   }
 
+  private bumpExactSnap(): void {
+    this.exactSnapVersion += 1;
+    this.exactSnapCache = null;
+  }
+
   public resizePopulation(
     newCount: number,
     presetId: DidacticPresetId,
@@ -1750,6 +1790,7 @@ export class WebGpuLevel1cEngine {
     if (this.disposed || this.deviceLost) return;
     this.computeMode = "swarm";
     this.exactReadSeq += 1;
+    this.bumpExactSnap();
     const nextGeom = computeGpuScaleGeometry(newCount);
     this.presetId = presetId;
     this.params = { ...params };
@@ -1803,9 +1844,13 @@ export class WebGpuLevel1cEngine {
   }
 
   public setParams(params: Level1cParams, loopEnabled: boolean): void {
+    const changed = this.lastParamsRef !== params || this.loopEnabled !== loopEnabled;
+    if (!changed) return;
+    this.lastParamsRef = params;
     const wasCut = this.params.commCut;
     this.params = { ...params };
     this.loopEnabled = loopEnabled;
+    this.bumpExactSnap();
     if (this.computeMode === "exact" && wasCut && !params.commCut && this.ellABuf) {
       this.reinitExactEllFromCpu();
       this.refreshExactEdges();
@@ -2364,6 +2409,7 @@ export class WebGpuLevel1cEngine {
     this.seedExactTelemFromCpu(ellUpload, ellStride);
     this.resetExactCpuTrails();
     this.refreshExactEdges();
+    this.bumpExactSnap();
   }
 
   public enterExactPopulation(count: number, presetId: DidacticPresetId, params: Level1cParams): void {
@@ -2473,6 +2519,7 @@ export class WebGpuLevel1cEngine {
     this.seedExactTelemFromCpu(n <= 256 ? ellUpload : null, ellStride);
     this.resetExactCpuTrails();
     this.refreshExactEdges();
+    this.bumpExactSnap();
   }
 
   public setExactSelection(selectedIds: readonly number[], errorsOn: boolean): void {
@@ -2486,6 +2533,7 @@ export class WebGpuLevel1cEngine {
     }
     this.device.queue.writeBuffer(this.denseSelMaskBuf, 0, this.exactSelMaskCpu, 0, this.count);
     this.refreshExactEdges();
+    this.bumpExactSnap();
   }
 
   public setExactAgentOverrides(
@@ -2524,6 +2572,8 @@ export class WebGpuLevel1cEngine {
 
     if (maxId >= minId) {
       this.uploadOverrideRange(minId, maxId);
+      this.refreshExactEdges();
+      this.bumpExactSnap();
     }
   }
 
@@ -2534,6 +2584,8 @@ export class WebGpuLevel1cEngine {
       this.packAgentOverrideAt(i);
     }
     this.uploadOverrideRange(0, this.count - 1);
+    this.refreshExactEdges();
+    this.bumpExactSnap();
   }
 
   public applyPresetToExactSelection(presetId: DidacticPresetId, ids: readonly number[]): boolean {
@@ -2622,6 +2674,8 @@ export class WebGpuLevel1cEngine {
       if (prevPinned !== null && prevPinned >= 0 && prevPinned < this.count) {
         this.packAgentOverrideAt(prevPinned);
         this.uploadOverrideRange(prevPinned, prevPinned);
+        this.refreshExactEdges();
+        this.bumpExactSnap();
       }
       return;
     }
@@ -2645,6 +2699,8 @@ export class WebGpuLevel1cEngine {
     }
     this.packAgentOverrideAt(agentId);
     this.uploadOverrideRange(agentId, agentId);
+    this.refreshExactEdges();
+    this.bumpExactSnap();
   }
 
   public setExactDraggedConfidence(ids: readonly number[] | null, sigma2?: number): void {
@@ -2693,6 +2749,7 @@ export class WebGpuLevel1cEngine {
       if (id > maxId) maxId = id;
     }
     if (maxId >= minId) this.uploadOverrideRange(minId, maxId);
+    this.bumpExactSnap();
   }
 
   public setExactPinnedConfidence(ids: readonly number[], pinned: boolean, sigma2?: number): void {
@@ -2721,6 +2778,7 @@ export class WebGpuLevel1cEngine {
       if (id > maxId) maxId = id;
     }
     if (maxId >= minId) this.uploadOverrideRange(minId, maxId);
+    this.bumpExactSnap();
   }
 
   public flipExactAgentBeliefs(ids: readonly number[]): void {
@@ -2742,6 +2800,8 @@ export class WebGpuLevel1cEngine {
         this.uploadOverrideRange(id, id);
       }
     }
+    this.refreshExactEdges();
+    this.bumpExactSnap();
   }
 
   public spawnExactAgents(specs: readonly Level1cSpawnAgentSpec[]): number[] {
@@ -2929,6 +2989,7 @@ export class WebGpuLevel1cEngine {
 
     this.seedExactTelemFromCpu(null, stride);
     this.refreshExactEdges();
+    this.bumpExactSnap();
     return addedIds;
   }
 
@@ -3309,6 +3370,7 @@ export class WebGpuLevel1cEngine {
           fRead.unmap();
           this.exactMapPending = false;
           this.updateExactCpuTrails();
+          this.bumpExactSnap();
         })
         .catch(() => {
           try {
@@ -3415,7 +3477,10 @@ export class WebGpuLevel1cEngine {
     }
 
     // Pass B: Single instanced draw(4, N) reading active agents buffer directly on GPU
-    const agentsBG = isExact ? this.renderAgentsBGPair[this.exactParity] : this.renderAgentsBGPair[0];
+    const agentsBG =
+      isExact && this.exactRenderAgentsBGPair
+        ? this.exactRenderAgentsBGPair[this.exactParity]
+        : this.renderAgentsBGPair[0];
     pass.setPipeline(this.renderAgentsPipeline);
     pass.setBindGroup(0, agentsBG);
     pass.draw(4, this.count);
@@ -3566,6 +3631,14 @@ export class WebGpuLevel1cEngine {
   }
 
   public buildExactSnapshot(selectedFocalId: number | null, includeForces = true): RealmSnapshot {
+    if (
+      this.exactSnapCache &&
+      this.exactSnapCache.version === this.exactSnapVersion &&
+      this.exactSnapCache.focalId === selectedFocalId &&
+      this.exactSnapCache.includeForces === includeForces
+    ) {
+      return this.exactSnapCache.snapshot;
+    }
     const P = this.params;
     const N = this.count;
     const aBuf = this.latestExactAgents;
@@ -4207,7 +4280,7 @@ export class WebGpuLevel1cEngine {
                     ? "Epistemic pyramid"
                     : "Open flock";
 
-    return {
+    const snapshot: RealmSnapshot = {
       t: this.simTime,
       arenaRadius: this.geom.arenaRadius,
       terrainMode: P.terrainMode,
@@ -4256,6 +4329,13 @@ export class WebGpuLevel1cEngine {
       focalForces,
       focalErrors,
     };
+    this.exactSnapCache = {
+      version: this.exactSnapVersion,
+      focalId: selectedFocalId,
+      includeForces,
+      snapshot,
+    };
+    return snapshot;
   }
 
   /**
@@ -4482,6 +4562,8 @@ export class WebGpuLevel1cEngine {
     this.denseFieldWorkBuf?.destroy();
     this.denseSelMaskBuf?.destroy();
     this.denseEdgesBuf?.destroy();
+    this.denseRingMetaBuf?.destroy();
+    this.dummyRingMetaBuf.destroy();
     this.exactReadAgentsBuf?.destroy();
     this.exactReadTelemBuf?.destroy();
     this.exactReadFieldBuf?.destroy();

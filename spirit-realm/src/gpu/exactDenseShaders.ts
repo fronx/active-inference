@@ -170,9 +170,11 @@ fn dense_prepass(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let senseR = max(1e-4, sim.f1.x);
   let inv2Rs2 = 0.5 / (senseR * senseR);
+  let senseCut2 = 16.0 * senseR * senseR;
   let worldR = max(1e-4, sim.f1.w);
   let invRw2 = 1.0 / (worldR * worldR);
   let inv2rw2 = 0.5 * invRw2;
+  let occCut2 = 16.0 * worldR * worldR;
   let velScale = max(0.5, sim.f9.w);
 
   var tauRay = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -192,30 +194,32 @@ fn dense_prepass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dy = y - b.posVel.y;
     let d2 = dx * dx + dy * dy;
 
-    let kOcc = exp(-clamp(d2 * inv2rw2, 0.0, 30.0));
-    let invREps = 1.0 / sqrt(d2 + OCC_EPS_D2);
-    let dxHat = dx * invREps;
-    let dyHat = dy * invREps;
-    let dKOccDx = -invRw2 * kOcc * dx;
-    let dKOccDy = -invRw2 * kOcc * dy;
+    if (d2 < occCut2) {
+      let kOcc = exp(-clamp(d2 * inv2rw2, 0.0, 30.0));
+      let invREps = 1.0 / sqrt(d2 + OCC_EPS_D2);
+      let dxHat = dx * invREps;
+      let dyHat = dy * invREps;
+      let dKOccDx = -invRw2 * kOcc * dx;
+      let dKOccDy = -invRw2 * kOcc * dy;
 
-    for (var m: u32 = 0u; m < 8u; m = m + 1u) {
-      let ux = RAY_UX[m];
-      let uy = RAY_UY[m];
-      let cm = -(dxHat * ux + dyHat * uy);
-      if (cm > 0.0) {
-        let dCmDx = -(ux + cm * dxHat) * invREps;
-        let dCmDy = -(uy + cm * dyHat) * invREps;
-        let c2 = cm * cm;
-        let wm = c2 * c2;
-        let dWm = 4.0 * c2 * cm;
-        tauRay[m] = tauRay[m] + kOcc * wm;
-        dTauDx[m] = dTauDx[m] + dKOccDx * wm + kOcc * dWm * dCmDx;
-        dTauDy[m] = dTauDy[m] + dKOccDy * wm + kOcc * dWm * dCmDy;
+      for (var m: u32 = 0u; m < 8u; m = m + 1u) {
+        let ux = RAY_UX[m];
+        let uy = RAY_UY[m];
+        let cm = -(dxHat * ux + dyHat * uy);
+        if (cm > 0.0) {
+          let dCmDx = -(ux + cm * dxHat) * invREps;
+          let dCmDy = -(uy + cm * dyHat) * invREps;
+          let c2 = cm * cm;
+          let wm = c2 * c2;
+          let dWm = 4.0 * c2 * cm;
+          tauRay[m] = tauRay[m] + kOcc * wm;
+          dTauDx[m] = dTauDx[m] + dKOccDx * wm + kOcc * dWm * dCmDx;
+          dTauDy[m] = dTauDy[m] + dKOccDy * wm + kOcc * dWm * dCmDy;
+        }
       }
     }
 
-    if (!commCut) {
+    if (!commCut && d2 < senseCut2) {
       let K = exp(-clamp(d2 * inv2Rs2, 0.0, 30.0));
       if (K > 0.005) {
         nearPeers = nearPeers + 1u;
@@ -324,6 +328,7 @@ fn dense_splat_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let worldR = max(1e-4, sim.f1.w);
   let inv2rw2 = 0.5 / (worldR * worldR);
+  let splatCut2 = 16.0 * worldR * worldR;
   let count = sim.u0.x;
 
   var cSum: f32 = 0.0;
@@ -338,7 +343,11 @@ fn dense_splat_field(@builtin(global_invocation_id) gid: vec3<u32>) {
     let aj = agentsIn[j];
     let dx = aj.posVel.x - cx;
     let dy = aj.posVel.y - cy;
-    let ckg = baseCj * exp(-clamp((dx * dx + dy * dy) * inv2rw2, 0.0, 30.0));
+    let d2 = dx * dx + dy * dy;
+    if (d2 >= splatCut2) {
+      continue;
+    }
+    let ckg = baseCj * exp(-clamp(d2 * inv2rw2, 0.0, 30.0));
     cSum = cSum + ckg;
     sX = sX + ckg * aj.beliefSpeech.z;
     sY = sY + ckg * aj.beliefSpeech.w;
@@ -785,6 +794,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   var topIds = array<f32, 4>(-1.0, -1.0, -1.0, -1.0);
   var topWs = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
   var topEffs = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+  let senseCut2 = 16.0 * senseR * senseR;
 
   for (var j: u32 = 0u; j < count; j = j + 1u) {
     if (j == i) {
@@ -796,6 +806,24 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dx = x - b.posVel.x;
     let dy = y - b.posVel.y;
     let d2 = dx * dx + dy * dy;
+
+    if (count > 160u && d2 >= senseCut2) {
+      if (commCut) {
+        ellOut[rowOff + j] = -12.0;
+      } else {
+        var sigJ2 = clamp(b.anchorMeta.z, MIN_SIG2, MAX_SIG2);
+        var ellPrior = PRIOR_LOGIT_BIAS;
+        if (abs(ap.igWeight) > 1e-4) {
+          let igIJ = bayesianInfoGain2D(sigma2, sigJ2, ap.sigmaSoc2);
+          let igJI = bayesianInfoGain2D(sigJ2, sigma2, ap.sigmaSoc2);
+          ellPrior = clamp(PRIOR_LOGIT_BIAS + ap.igWeight * (igIJ - igJI), -5.5, 5.5);
+        }
+        let curEll = ellIn[rowOff + j];
+        ellOut[rowOff + j] = clamp(curEll + dt * 3.2 * (ellPrior - curEll), -6.0, 6.0);
+      }
+      continue;
+    }
+
     let K = exp(-clamp(d2 * inv2Rs2, 0.0, 30.0));
 
     if (commCut) {
@@ -1141,6 +1169,8 @@ struct EdgeVertex {
 @group(0) @binding(3) var<storage, read> selMask: array<u32>;
 @group(0) @binding(4) var<storage, read_write> trails: array<vec2<f32>>;
 @group(0) @binding(5) var<storage, read_write> edgeVerts: array<EdgeVertex>;
+@group(0) @binding(6) var<storage, read> overrides: array<AgentOverride>;
+@group(0) @binding(7) var<storage, read_write> ringMeta: array<vec4<f32>>;
 
 fn appendTrail(i: u32, px: f32, py: f32, stepIdx: u32) {
   let base = i * ${EXACT_TRAIL_STRIDE_VEC2}u;
@@ -1200,6 +1230,12 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
   let posA = a.posVel.xy;
   let selI = selMask[i] > 0u;
   let effCutoff = select(0.08, 0.12, count > 32u);
+
+  let strain = clamp(tm.t1.x * 0.65 + clamp(a.stateTag.y, 0.0, 1.5) * 0.45, 0.0, 1.0);
+  let ovFlags = u32(round(max(0.0, overrides[i].ov2.w)));
+  let isPinned = select(0.0, 1.0, (ovFlags & 1u) != 0u);
+  let isCustom = select(0.0, 1.0, (ovFlags & 2u) != 0u);
+  ringMeta[i] = vec4<f32>(strain, select(0.0, 1.0, selI), isCustom, isPinned);
 
   if (recordTrail) {
     appendTrail(i, posA.x, posA.y, sim.u0.y);

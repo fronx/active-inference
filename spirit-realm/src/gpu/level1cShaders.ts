@@ -1414,6 +1414,7 @@ ${WGSL_COLOR_HELPERS}
 
 @group(0) @binding(0) var<uniform> ren: RenderUniforms;
 @group(0) @binding(1) var<storage, read> agents: array<Agent>;
+@group(0) @binding(2) var<storage, read> ringMeta: array<vec4<f32>>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -1423,6 +1424,7 @@ struct VsOut {
   @location(3) agentMeta: vec4<f32>,     // sigma2, emp, maskGap, gate
   @location(4) radiusPx: f32,
   @location(5) headingMorph: vec4<f32>,  // cosH, sinH, wingMorph, groupTag
+  @location(6) ringInfo: vec4<f32>,      // strain, selApexBits, isCustom, isPinned
 };
 
 @vertex
@@ -1459,6 +1461,7 @@ fn vs_agents(
   let tagZ = a.stateTag.z;
   var wingMorph = smoothstep(0.05, 0.24, speed);
   var corePx = baseR * (0.88 + 0.30 * emp);
+  var ringOut = vec4<f32>(0.0, 0.0, 0.0, 0.0);
   if (tagZ > 1.5) {
     let rem = tagZ - 2.0;
     if (rem >= 3.5) {
@@ -1472,11 +1475,17 @@ fn vs_agents(
       corePx = baseR;
     }
   } else if (ren.r4.y > 0.5) {
-    if (ren.r4.w > 0.19 && i32(iid) == i32(round(ren.r4.z))) {
+    let rm = ringMeta[iid];
+    let isSel = rm.y > 0.5;
+    let isApex = (ren.r4.w > 0.19) && (i32(iid) == i32(round(ren.r4.z)));
+    if (isApex) {
       corePx = baseR * (12.5 / 9.4);
+    } else if (isSel) {
+      corePx = baseR * (11.2 / 9.4);
     } else {
       corePx = baseR * (0.94 + 0.16 * emp);
     }
+    ringOut = vec4<f32>(rm.x, rm.y + select(0.0, 2.0, isApex), rm.z, rm.w);
   }
 
   let haloMult = select(2.08, 1.65, corePx < 2.6);
@@ -1512,6 +1521,7 @@ fn vs_agents(
   );
   vOut.radiusPx = corePx;
   vOut.headingMorph = vec4<f32>(cosH, sinH, wingMorph, a.stateTag.w);
+  vOut.ringInfo = ringOut;
   return vOut;
 }
 
@@ -1634,6 +1644,60 @@ fn fs_agents(vIn: VsOut) -> @location(0) vec4<f32> {
     if (oRing > 0.005) {
       col = mix(col, vec3<f32>(0.48, 0.78, 0.92), clamp(oRing / max(alpha + oRing, 1e-4), 0.0, 1.0));
       alpha = max(alpha, oRing);
+    }
+  }
+
+  // GPU interactive & epistemic-strain rings in Exact-Dense mode (zero 2D canvas stroke overhead)
+  if (ren.r4.y > 0.5) {
+    let strain = vIn.ringInfo.x;
+    let selApexBits = u32(round(vIn.ringInfo.y));
+    let isSel = (selApexBits & 1u) != 0u;
+    let isApex = (selApexBits & 2u) != 0u;
+    let isCustom = vIn.ringInfo.z > 0.5;
+    let isPinned = vIn.ringInfo.w > 0.5;
+    let pulse = 0.5 + 0.5 * sin(ren.r2.w * 5.2);
+    let rW = max(0.055, 0.85 / max(rPx, 2.5)) + aa * 0.6;
+
+    if (isPinned) {
+      let dashP = step(0.0, sin(ang * 12.0));
+      let pRing = (1.0 - smoothstep(0.0, rW, abs(d - 1.68))) * (0.55 + 0.45 * pulse) * dashP * detailT;
+      if (pRing > 0.005) {
+        col = mix(col, vec3<f32>(0.984, 0.749, 0.141), clamp(pRing / max(alpha + pRing, 1e-4), 0.0, 1.0));
+        alpha = max(alpha, pRing);
+      }
+    } else if (strain > 0.18) {
+      let strongS = strain > 0.45;
+      let sCol = select(vec3<f32>(0.984, 0.749, 0.141), vec3<f32>(0.984, 0.443, 0.522), strongS);
+      let sBaseA = select(0.42 + 0.42 * pulse, 0.45 + 0.45 * pulse, strongS);
+      let crowdScale = select(1.0, 0.55, ren.r2.y > 200.0);
+      let dashS = step(0.0, sin(ang * 12.0));
+      let sRing = (1.0 - smoothstep(0.0, rW, abs(d - 1.64))) * sBaseA * crowdScale * dashS * detailT;
+      if (sRing > 0.005) {
+        col = mix(col, sCol, clamp(sRing / max(alpha + sRing, 1e-4), 0.0, 1.0));
+        alpha = max(alpha, sRing);
+      }
+    }
+    if (isCustom) {
+      let dashC = step(0.0, sin(ang * 16.0));
+      let cRing = (1.0 - smoothstep(0.0, rW * 0.9, abs(d - 1.78))) * 0.80 * dashC * detailT;
+      if (cRing > 0.005) {
+        col = mix(col, vec3<f32>(0.220, 0.741, 0.973), clamp(cRing / max(alpha + cRing, 1e-4), 0.0, 1.0));
+        alpha = max(alpha, cRing);
+      }
+    }
+    if (isApex) {
+      let aRing = (1.0 - smoothstep(0.0, rW * 1.15, abs(d - 1.40))) * 0.94 * detailT;
+      if (aRing > 0.005) {
+        col = mix(col, vec3<f32>(0.984, 0.749, 0.141), clamp(aRing / max(alpha + aRing, 1e-4), 0.0, 1.0));
+        alpha = max(alpha, aRing);
+      }
+    }
+    if (isSel) {
+      let selRing = (1.0 - smoothstep(0.0, rW * 1.2, abs(d - 1.54))) * 0.95 * detailT;
+      if (selRing > 0.005) {
+        col = mix(col, vec3<f32>(1.0, 1.0, 1.0), clamp(selRing / max(alpha + selRing, 1e-4), 0.0, 1.0));
+        alpha = max(alpha, selRing);
+      }
     }
   }
 

@@ -445,6 +445,8 @@ export function RealmCanvas({
     h: typeof window !== "undefined" ? Math.max(1, window.innerHeight) : 760,
   });
   const latestSnapRef = useRef<RealmSnapshot>(snapshot);
+  const lastDrawnSnapRef = useRef<RealmSnapshot | null>(null);
+  const lastDrawnOverlayKeyRef = useRef<string>("");
   const uiRef = useRef({
     selectedIds,
     selectedEntity,
@@ -546,6 +548,7 @@ export function RealmCanvas({
     if (!ctx) return;
 
     latestSnapRef.current = snap;
+    lastDrawnSnapRef.current = snap;
     const {
       selectedIds: selIds,
       selectedEntity: selEnt,
@@ -561,6 +564,7 @@ export function RealmCanvas({
       exactGpuMode: isExactGpuMode,
       webGpuReady: isWebGpuReady,
     } = uiRef.current;
+    lastDrawnOverlayKeyRef.current = `${selIds.join(",")}|${selEnt?.kind ?? ""}|${forcesOn ? 1 : 0}|${errorsOn ? 1 : 0}|${curProj}|${pActive ? 1 : 0}|${pRadius}|${pBx}|${pBy}|${isGpuMode ? 1 : 0}|${isExactGpuMode ? 1 : 0}|${isWebGpuReady ? 1 : 0}`;
 
     const selSet = new Set(selIds);
     const hasSel = selSet.size > 0;
@@ -1318,12 +1322,26 @@ export function RealmCanvas({
       });
       }
 
-      // Overlay crisp 2D interactive rings (selected, apex, pinned, realityStrain, custom) + #id labels
+      // Overlay crisp 2D interactive rings (when not rendered on GPU) + #id labels
+      const zoomScaleExact = clamp(Math.sqrt(vp.scale / 360), 0.72, 1.35);
       for (let i = 0; i < N; i++) {
         const a = agents[i]!;
         if (!a.alive) continue;
         const isApex = metrics.apexId === a.id && metrics.hierarchyAsymmetry > 0.19;
         const isSel = selSet.has(a.id);
+        if (useDirectExactGpu) {
+          if (!isSel && !isApex) continue;
+          const [ax, ay] = toScreen(disp.x[i]!, disp.y[i]!, vp);
+          const baseR =
+            N > 160
+              ? clamp(Math.max(2.6, 0.105 * vp.scale * 0.78), 2.6, 8.8) * (isApex ? 12.5 / 9.4 : 11.2 / 9.4)
+              : (isApex ? 12.5 : 11.2) * zoomScaleExact;
+          ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
+          ctx.fillStyle = "rgba(241, 245, 249, 0.85)";
+          ctx.textAlign = "center";
+          ctx.fillText(`#${a.id}`, ax, ay + baseR + 13);
+          continue;
+        }
         if (!isSel && !isApex && !a.isBeliefPinned && a.realityStrain <= 0.18 && !a.hasCustomOverrides) {
           continue;
         }
@@ -1624,6 +1642,10 @@ export function RealmCanvas({
   }, [registerScreenToWorld]);
 
   useEffect(() => {
+    const key = `${selectedIds.join(",")}|${selectedEntity?.kind ?? ""}|${showForces ? 1 : 0}|${showErrors ? 1 : 0}|${projection}|${paintActive ? 1 : 0}|${paintRadius}|${paintBx}|${paintBy}|${gpuMode ? 1 : 0}|${exactGpuMode ? 1 : 0}|${webGpuReady ? 1 : 0}`;
+    if (lastDrawnSnapRef.current === snapshot && lastDrawnOverlayKeyRef.current === key) {
+      return;
+    }
     drawFrame(snapshot);
   }, [
     drawFrame,

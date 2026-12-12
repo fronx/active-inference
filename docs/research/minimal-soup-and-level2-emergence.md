@@ -1,7 +1,8 @@
 # From Minimal Soup to Higher-Level Agents: Analytical & Empirical Research Log
 
 **Date:** 2026-12-12  
-**Engines:** [minimalSoup.ts](../../spirit-realm/src/engine/minimalSoup.ts) (Step A) · [level2Engine.ts](../../spirit-realm/src/engine/level2Engine.ts) (Step B) · [fieldEngine.ts](../../spirit-realm/src/engine/fieldEngine.ts) (Level 1 reference)
+**Engines:** [minimalSoup.ts](../../spirit-realm/src/engine/minimalSoup.ts) (Step A) · [reducedEngine.ts](../../spirit-realm/src/engine/reducedEngine.ts) (Level `1b`) · [level2Engine.ts](../../spirit-realm/src/engine/level2Engine.ts) (Step B / Level 2) · [fieldEngine.ts](../../spirit-realm/src/engine/fieldEngine.ts) (Level `1a` reference)  
+**Literature Review & Novelty Positioning:** [literature-review.md](literature-review.md)
 
 ---
 
@@ -137,9 +138,88 @@ t=19.0s | #6 sig2=0.585 mask=0.02 outW=0.00 inW=0.00 dGrp=1.46 |b|=0.70   <- Per
 
 ---
 
-## 4. Step B — Level 2: How Higher-Level Agents Establish & Survive
+## 4. Level `1b` — Exact Bayesian Kalman + Empowerment + Generalized-Coordinates Flocking
 
-### 4.1 Mathematical Criteria for a Genuine Level-2 Agent
+### 4.1 Why Step A Wasn't Enough Yet
+
+Step A (`minimalSoup.ts`) proved that all six collective regimes live inside ONE exact scalar $F_i$, but two major causal reductions remained open:
+
+1. **Static crystal balls instead of living flocks:** Because Step A used overdamped spatial descent ($\dot{\mathbf{v}}_i = -\nabla_{\mathbf{x}_i} F_i - \gamma\mathbf{v}_i$), $\mathbf{v}_i = 0$ was the global energy minimum. Even open egalitarian groups condensed into stationary balls rather than flying flocks.
+2. **Ad-hoc certainty-deference knob $\alpha$ & missing belonging trade-off:** Step A still carried an arbitrary multiplier $\alpha$ in $\alpha\ln(\sigma_i^2/\sigma_j^2)$, and had no lower-level account of *why* individuals seek belonging out of chaos (upper entropy ceiling) yet suffer boredom, apathy, or suffocation inside an over-constrained high-control group (lower entropy / responsiveness floor).
+
+**Level `1b`** ([reducedEngine.ts](../../spirit-realm/src/engine/reducedEngine.ts)) performs an individual-level causal reduction of all three pieces inside a single exact functional $F_i(\mathbf{b}_i, \mathbf{s}_i, \mathbf{x}_i, \mathbf{v}_i, W_{i\cdot})$:
+
+### 4.2 Mathematical Formulation
+
+1. **Exact 2D Bayesian Information Gain (Zero $\alpha$ Knob):**  
+   Treating neighbor $j$'s speech as a noisy observation with total variance $\sigma_j^2 + \sigma_{\text{soc}}^2$ (where $\sigma_{\text{soc}}^2 > 0$ is agent $i$'s epistemic skepticism toward unverified social certainty), the exact 2D Gaussian mutual information / log-determinant precision gain is:
+   $$\operatorname{IG}_{2\text{D}}(i \leftarrow j) = \frac{1}{2}\ln\frac{\det(\sigma_i^2 I_2)}{\det(\Sigma_{i\mid j})} = \ln\!\left(1 + \frac{\sigma_i^2}{\sigma_j^2 + \sigma_{\text{soc}}^2}\right) \ge 0$$
+   The antisymmetric difference $\operatorname{IG}_{2\text{D}}(i \leftarrow j) - \operatorname{IG}_{2\text{D}}(j \leftarrow i)$ enters $\operatorname{KL}(W_{ij} \| \pi_{\text{prior}})$ with natural unit coefficient **`1.0`** (no ad-hoc $\alpha$). When $\sigma_{\text{soc}}^2$ is large (skeptical peers), $\operatorname{IG}_{2\text{D}} \to 0$ and egalitarian flocks form; as $\sigma_{\text{soc}}^2 \to 0$ (credulous peers), exact Kalman precision asymmetry spontaneously builds multi-tier hierarchies.
+
+2. **Exact Symmetric-Limit Kalman Responsiveness & Local Empowerment ($E_i$):**  
+   To measure **differential amplification** — how effectively an agent can turn its internal intention into a noticeable difference in its world — we combine **action aim** (collapsed by high-entropy chaos) with **local responsiveness** (authentic social amplification + live contact with the open world):
+   $$A_{\text{aim}, i} = \frac{1}{1 + \sigma_i^2 / \sigma_{\text{ref}}^2}, \qquad \operatorname{resp}_{j \leftarrow i} = \frac{\sigma_j^2 + \tfrac{1}{2}\sigma_{\text{soc}}^2}{\sigma_j^2 + \sigma_i^2 + \sigma_{\text{soc}}^2}$$
+   $$R_{\text{soc}, i} = \frac{1}{Z_0}\sum_{j \neq i} K(d_{ij})\,W_{ji}\,\operatorname{resp}_{j \leftarrow i}\,\big(0.25 + 0.75\,\text{authFrac}\big), \qquad R_i = \tanh\!\big(1.55\,R_{\text{soc}, i} + 0.85\,e_i\big)$$
+   $$E_i = A_{\text{aim}, i} \cdot R_i \in [0, 1]$$
+   Notice the exact limits of $\operatorname{resp}_{j \leftarrow i}$: in skeptical egalitarian flocks ($\sigma_{\text{soc}}^2 \gg \sigma^2$), every peer has symmetric `0.50` mutual responsiveness; in credulous hierarchies ($\sigma_{\text{soc}}^2 \to 0$), $\operatorname{resp}_{j \leftarrow i}$ reduces to exact Kalman gain $\frac{\sigma_j^2}{\sigma_j^2 + \sigma_i^2}$ — giving leaders high $E_i$ while draining conforming followers' $E_i$.
+
+   This derives **both sides of the viable entropy/empowerment band** from one quantity:
+   - **Upper entropy ceiling (chaos):** high $\sigma_i^2 \implies A_{\text{aim}, i} \downarrow \implies$ stronger cohesion pull $C_{0,\text{eff}}$ draws lost agents toward coherent groups.
+   - **Lower responsiveness floor (boredom / suffocation):** low $R_i$ inside an over-sheltered conforming core drops $E_i$ below an agent's individualized vitality floor $E_{\min, i}$, triggering suffocation drive $\max(0, E_{\min, i} - E_i)$ that pushes curious agents toward the rim while lowering passive followers' cruise mobilization $v_{\text{pref}, i}$ (**natural cult freeze with zero `hierFreeze` rule!**).
+
+3. **Generalized-Coordinates Kinetic Flocking inside $F_i$:**  
+   Adding self-propulsion and trusted velocity alignment directly inside $F_i$:
+   $$F_{\text{kin}, i} = \frac{\kappa_v}{4}\big(\|\mathbf{v}_i\|^2 - v_{\text{pref}, i}^2\big)^2 + \frac{\gamma_{\text{align}}}{2 Z_0}\sum_{j \neq i} K(d_{ij})\,W_{ij}\,\|\mathbf{v}_i - \mathbf{v}_j\|^2$$
+   with $\dot{\mathbf{v}}_i = -\mu_x\nabla_{\mathbf{x}_i} F_i - 1.15\,\nabla_{\mathbf{v}_i} F_i$ turns open groups into genuine cruising flocks (`vAln = 1.00`) while rigid conforming pyramids naturally decelerate to a slow crawl.
+
+### 4.3 Exact Gradient Verification & 3-Pass Empirical Discovery Log
+
+Verified against central finite differences ($\epsilon = 10^{-6}$) across **all 9 variable groups** $(\mathbf{b}_i, \mathbf{s}_i, \mathbf{x}_i, \mathbf{v}_i, W_{ij})$ in [reducedEngine.ts](../../spirit-realm/src/engine/reducedEngine.ts):
+
+$$\max_{i, \text{var}} \left|\nabla_{\text{analytic}} F_i - \nabla_{\text{FD}} F_i\right| = 1.972 \times 10^{-10}$$
+
+| Pass | Adjustment | Observation | Diagnosis |
+|---|---|---|---|
+| **Pass 1** | Raw Kalman responsiveness $\frac{\sigma_j^2}{\sigma_j^2 + \sigma_i^2 + \sigma_{\text{soc}}^2}$ + `igWeight = 4.2` on 1D $\frac{1}{2}\ln(\dots)$ | Inverted speeds (`Flock = 0.08` slower than `Cult = 0.28`), and `P5` failed to snap `outW` (`0.96`) under reality contradiction. | Large $\sigma_{\text{soc}}^2 = 2.2$ crushed egalitarian `socialAmp` to `0.009`; `igWeight = 4.2` clamped trust prior at `+5.5`, overpowering contradiction. |
+| **Pass 2** | Exact symmetric-limit $\operatorname{resp}_{j \leftarrow i}$ + `authFrac` scaling | Speeds immediately inverted to true parity (`Flock = 0.29` vs `Hierarchy = 0.06` vs `Cult = 0.02`), and `leaderE = 0.77 >> followerE = 0.52`. | `igWeight = 4.2` still held `outW = 0.94` in `P5`, preventing clean Mask Snap. |
+| **Pass 3** | Replaced $0.5\ln$ + `igWeight = 4.2` with exact 2D Gaussian $\operatorname{IG}_{2\text{D}} = 1.0\ln(\dots)$ (`igWeight = 1.0`) | **Full parity across all 6 regimes (`grad err = 1.97e-10`)**: flying flocks (`0.29`), 2D plurality (`3` flying clusters), flying binary tribes, natural hierarchy freeze (`0.06`), full Doubt → Mask (`0.37`) → Snap → Permanent Excommunication + free flight (`0.46`), and spontaneous rim/core vitality sorting (`0.34 vs 0.04`). | Natural 2D information units balance hierarchy formation (`hier = 0.62`) against reality-driven rupture without any arbitrary multiplier. |
+
+![Level 1b Pass 3 Kalman + Empowerment + Living Flocks filmstrip](assets/level1b-kalman-empowerment-filmstrip.png)
+*(Rows top-to-bottom: `P1 Living Flock`, `P2 2D Plurality`, `P3 Binary Tribes`, `P4 Kalman Hierarchy`, `P5 Cult Mask → Excommunication`, `P6 Vitality Exit`; short white needles = live velocity vectors; purple ring = active PIMO mask; gold ring = emergent apex; top-right inset = 2D Belief Space.)*
+
+### 4.4 Level `1b` Pass 3 Quantitative Parity Table
+
+| Experiment | Speed | Vel. Align | Empowerment (Lead / Fol) | Clusters | Isolated | Global Cons. | 2D Dim. | Hierarchy | Shelter–Cert. Corr. | Peak Mask |
+|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| `P1_Living_Flock` | **0.29** | **1.00** | `0.85 / 0.84` | 1 | 0 | 1.00 | 0.00 | 0.00 | `+0.97` | 0.00 |
+| `P2_2D_Plurality` | **0.17** | **0.77** | `0.81 / 0.62` | **3** | 0 | 0.66 | 0.23 | 0.02 | `+0.89` | 0.01 |
+| `P3_Binary_Tribes` | **0.20** | **1.00** | `0.78 / 0.72` | **4** | 0 | 0.47 | **0.00** | 0.01 | `+0.95` | 0.01 |
+| `P4_Kalman_Hierarchy` | **0.06** | 0.81 | **`0.77 / 0.52`** | 1 | 0 | 1.00 | 0.00 | **0.62** | **`+0.99`** | 0.01 |
+| `P5_Cult_Mask_Excomm` | 0.06 (cult) / **0.46** (`#2`) | 0.72 | `0.58 / 0.40` | 1 | **1** | 0.92 | 0.00 | 0.36 | **`+0.98`** | **0.37** |
+| `P6_Vitality_Exit` | 0.07 | 0.92 | `0.71 / 0.49` | 1 | 0 | 1.00 | 0.00 | 0.54 | `+0.98` | 0.01 |
+
+- **P5 Focal Agent `#2` Trace (Reality Patch ON `7.5s–12.0s`, OFF after `12.0s`):** Doubts (`sig2 = 0.50`) → masks (`mask = 0.37`) while peers recoil via exact $-\nabla_{\mathbf{x}} F$ → snaps honest (`outW: 0.52 → 0.00`, `inW: 0.29 → 0.00`) → shoots into open free flight (`sp = 0.46`, `dGrp = 1.85 → 1.22` permanently after patch OFF).
+- **P6 Vitality Stratification:** High-curiosity agents ($E_{\min} > 0.45$, $n=10$) naturally settle on the open outer rim (`mean exposure = 0.34`), while low-novelty lifers ($E_{\min} < 0.22$, $n=4$) anchor deep inside the sheltered core (`mean exposure = 0.04`, `8.5×` difference).
+
+### 4.5 Pass 4 — Spatial Reality Field $\mathbf{y}(\mathbf{x}, t)$, Personal Breathing Space & Live `1b` UI Switch
+
+Live interactive comparison of `Level 1` vs. `1b` exposed two spatial artifacts in Pass 3: (1) a spatially uniform world $\mathbf{y}(t)$ gave $\nabla_{\mathbf{x}} F_{\text{world}} = 0$, leaving nothing in the environment to pull individuals out of clumps; and (2) monotonic Gaussian attraction + an artificial `0.62` responsiveness clamp kept even open flocks packed tight (`nn = 0.12`) and prevented high-agency agents from breaking out of clumps.
+
+Adding three exact-gradient terms to [reducedEngine.ts](../../spirit-realm/src/engine/reducedEngine.ts) (`max |grad_analytic - grad_FD| = 2.228e-10` across all 9 coordinate groups):
+1. **Spatially structured world field** $\mathbf{y}(\mathbf{x}, t) = A_{\text{env}} R(\omega t)\,\mathbf{x}/\sqrt{\|\mathbf{x}\|^2 + r_{\text{env}}^2}$ with exact spatial Jacobian inside $-\nabla_{\mathbf{x}} F_{\text{world}}$, pulling exposed agents toward environmental regions matching their beliefs.
+2. **Soft personal breathing space** ($d_{\text{space}} = 0.27$, $k_{\text{space}} = 16$) inside $F_i$, keeping open `Flock`/`Flat`/`Plurality`/`Tribes` airy (`nn = 0.21–0.24`, `spread = 0.41–0.77`) while high-cohesion `Pyramid`/`Cult` regimes still huddle tight (`nn = 0.14`, `spread = 0.25`).
+3. **Uncapped agency-deficit breakout drive** when $E_i < E_{\min, i}$ inside shelter, mobilizing cruise speed so agents with strong agency needs shatter clumps and disperse into matching niches (`spread = 0.80`, `mean exposure = 0.60`).
+
+![Level 1b Pass 4 spatial world field and agency breakout filmstrip](assets/level1b-spatial-world-filmstrip.png)
+*(Rows top-to-bottom: `1_Flock`, `2_Flat_World`, `3_Plurality`, `4_Tribes`, `5_Pyramid`, `6_Cult_Expose`, `7_Vitality_Spread`, `8_Max_Agency_Need` over `t = 2, 6, 11, 16–18s`.)*
+
+Wired live into Spirit Realm as a top-bar **`Level 1 | 1b | Level 2`** switch ([Level1bCanvas.tsx](../../spirit-realm/src/components/Level1bCanvas.tsx), [Level1bSidebar.tsx](../../spirit-realm/src/components/Level1bSidebar.tsx), [Level1bInspector.tsx](../../spirit-realm/src/components/Level1bInspector.tsx)).
+
+---
+
+## 5. Step B — Level 2: How Higher-Level Agents Establish & Survive (Initial Prototype)
+
+### 5.1 Mathematical Criteria for a Genuine Level-2 Agent
 
 A cluster of micro-agents is merely a transient crowd unless it satisfies three measurable criteria:
 
@@ -149,7 +229,7 @@ A cluster of micro-agents is merely a transient crowd unless it satisfies three 
    $$\theta_i = (\text{sensitivity}_i,\; \text{deference}_i,\; \text{conformity}_i,\; \text{rootedness}_i,\; \text{ritualPull}_i,\; \text{openness}_i) \in [0, 1]^6$$
    inherited slowly from trusted mentors (weighted by $K(d_{ij}) W_{ij}$ and mentor certainty). Periodic **ritual pulses** (`ritualPull`) act as a homeostatic maintenance mechanism — transiently increasing cohesion, lowering attendee $\sigma^2$, and re-anchoring slow identity priors $\mathbf{b}_{0,i}$ toward trusted core speech.
 
-### 4.2 Preliminary Headless Evaluation (`level2Engine.ts`, Pass 1)
+### 5.2 Preliminary Headless Evaluation (`level2Engine.ts`, Pass 1)
 
 We ran $N = 48$ heterogeneous agents for `60s` across three environmental regimes (`turnoverRate = 0.55`, `mutationRate = 0.25`, 3 drifting empirical reality niches, continuous aging + high-$F$ stress departure, naïve uncertain newcomers entering from the perimeter):
 
@@ -166,7 +246,7 @@ We ran $N = 48$ heterogeneous agents for `60s` across three environmental regime
 - Genuine **Ship-of-Theseus persistence**: multiple collectives lived the full 60s with **0 original founders remaining** (`0/32`, `0/15`, `0/4`) while recruiting and socializing `3×–8×` their body size in naïve newcomers and maintaining macro-identity stability `0.77–0.98`.
 - Spontaneous **Core vs. Boundary blanket differentiation** (`core=12, bnd=10`, `blanketInsulation = 0.81`) emerging purely from 2D occlusion + precision deference.
 
-### 4.3 Level 2 Pass 2 — Fixing Norm Dilution & Corner-Hugging
+### 5.3 Level 2 Pass 2 — Fixing Norm Dilution & Corner-Hugging
 
 Applying our two Pass-1 diagnoses directly in [level2Engine.ts](../../spirit-realm/src/engine/level2Engine.ts):
 1. **$\sigma_i^2$-gated cultural plasticity + veteran-weighted transmission:** Newcomers ($\sigma^2 \approx 0.75$) adopt norms rapidly ($\propto \sigma_i^{3}$), weighted by mentor precision $1 / (0.04 + \sigma_j^2)$, while entrenched low-$\sigma^2$ veterans ($\sigma^2 < 0.06$) have zero plasticity.
@@ -180,15 +260,16 @@ Applying our two Pass-1 diagnoses directly in [level2Engine.ts](../../spirit-rea
 
 Two distinct cultural phenotypes (`30–42` percentage points apart on deference, ritual cadence, and world openness) now coexist in the open arena and **preserve their evolved cultural DNA across 267%–458% total member replacement with zero original founders left**.
 
-### 4.4 Remaining Open Research Threads
+### 5.4 Honest Critique & Next Causal Reduction for Level 2
 
-1. **Stronger Calm vs. Stormy Extinction Asymmetry:** Even with volatility-scaled stress, high-control groups are still quite resilient in `Stormy_World` (`vol=0.88`); testing stronger ecological resource coupling (where aligning with changing empirical niches governs recruitment capacity) is a clean next experiment.
-2. **Emergent Rupture-Based Backlash:** Replace Level 1's standalone `Outcast backlash` slider with accumulated masking strain + abrupt trust rupture ($\Delta\text{inTrust}$) × post-exit isolation.
-3. **Statistical Conditional Mutual Information Blanket Test:** Measure empirical $I(\bar{\mathbf{b}}_{\text{core}};\, \mathbf{y}_{\text{world}} \mid \bar{\mathbf{b}}_{\text{boundary}})$ over sliding time windows alongside the geometric exposure insulation score.
+1. **Drop Grafted-On ALife Dials (`Member turnover`, `Cultural drift`):** In this initial prototype, member replacement used explicit biological aging/respawn and norm evolution used random mutation. Under our causal-reduction discipline, both should instead be derived from **Level `1b`'s unified flying-flock + empowerment physics**: turnover emerging from curiosity/suffocation exits & outer-rim recruitment, and collective persistence emerging from precision-weighted niche maintenance — without artificial lifespan timers or mutation knobs.
+2. **Living Flocks at Level 2:** Rebuilding Level 2 on top of `reducedEngine.ts`'s generalized-coordinates velocity kinetics ensures open egalitarian collectives fly as genuine flocks while rigid high-control groups naturally slow and crystallize.
+3. **Stronger Calm vs. Stormy Extinction Asymmetry:** Coupling collective survival to empirical niche tracking and empowerment viability.
+4. **Statistical Conditional Mutual Information Blanket Test:** Measure empirical $I(\bar{\mathbf{b}}_{\text{core}};\, \mathbf{y}_{\text{world}} \mid \bar{\mathbf{b}}_{\text{boundary}})$ over sliding time windows alongside geometric exposure insulation.
 
 ---
 
-## 5. UI & Tutorial Roadmap (When Ready)
+## 6. UI & Tutorial Roadmap (When Ready)
 
 1. **Level 1 / Level 2 Mode Switch in Spirit Realm UI:**
    - Keep Level 1 (`Flat` / `Model`) for hands-on learning with the dials (plus an opt-in "Individual variety" spread as a Stage-2 exploration control).

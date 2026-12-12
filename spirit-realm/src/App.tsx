@@ -15,7 +15,18 @@ import {
   type Level2Snapshot,
   type Level2WorldParams,
 } from "./engine/level2Engine";
+import {
+  DEFAULT_REDUCED_PARAMS,
+  REDUCED_PRESETS,
+  ReducedSoupEngine,
+  type ReducedPresetId,
+  type ReducedSnapshot,
+  type ReducedSoupParams,
+} from "./engine/reducedEngine";
 import { FieldCanvas, type ViewProjection } from "./components/FieldCanvas";
+import { Level1bCanvas } from "./components/Level1bCanvas";
+import { Level1bSidebar } from "./components/Level1bSidebar";
+import { Level1bInspector } from "./components/Level1bInspector";
 import { Level2Canvas } from "./components/Level2Canvas";
 import { Level2Sidebar } from "./components/Level2Sidebar";
 import { Level2Inspector } from "./components/Level2Inspector";
@@ -61,10 +72,18 @@ function smoothstep(x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+export type SimLevel = "1a" | "1b" | "2";
+
 export default function App() {
-  const [level, setLevel] = useState<1 | 2>(1);
+  const [level, setLevel] = useState<SimLevel>("1a");
   const [stepIdx, setStepIdx] = useState(0);
   const [params, setParams] = useState<FieldParams>(() => ({ ...DEFAULT_FIELD_PARAMS }));
+  const [rParams, setRParams] = useState<ReducedSoupParams>(() => ({
+    ...DEFAULT_REDUCED_PARAMS,
+    ...REDUCED_PRESETS.flock.params,
+  }));
+  const [rPreset, setRPreset] = useState<ReducedPresetId | null>("flock");
+  const [rSelectedId, setRSelectedId] = useState<number | null>(null);
   const [l2Params, setL2Params] = useState<Level2WorldParams>(() => ({ ...DEFAULT_LEVEL2_PARAMS }));
   const [selectedCollectiveId, setSelectedCollectiveId] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -84,20 +103,27 @@ export default function App() {
   const [speed, setSpeed] = useState(1);
 
   const seedRef = useRef(42);
+  const rSeedRef = useRef(42);
+  const rSyncedPresetRef = useRef<string | null>(null);
   const l2SeedRef = useRef(73);
   const l2WarmedRef = useRef(false);
   const engineRef = useRef<UnifiedFieldEngine | null>(null);
   if (!engineRef.current) {
     engineRef.current = new UnifiedFieldEngine(DEFAULT_FIELD_PARAMS, 42);
   }
+  const [rEngine] = useState<ReducedSoupEngine>(
+    () => new ReducedSoupEngine({ ...DEFAULT_REDUCED_PARAMS, ...REDUCED_PRESETS.flock.params }, 42),
+  );
   const [l2Engine] = useState<Level2SoupEngine>(
     () => new Level2SoupEngine(DEFAULT_LEVEL2_PARAMS, 73),
   );
 
   const [snapshot, setSnapshot] = useState<FieldSnapshot>(() => engineRef.current!.snapshot());
+  const [rSnapshot, setRSnapshot] = useState<ReducedSnapshot>(() => rEngine.snapshot());
   const [l2Snapshot, setL2Snapshot] = useState<Level2Snapshot>(() => l2Engine.snapshot());
 
-  const levelRef = useRef<1 | 2>(level);
+  const levelRef = useRef<SimLevel>(level);
+  const activePresetRef = useRef<string | null>(activePreset);
   const playingRef = useRef(playing);
   const speedRef = useRef(speed);
   const paramsRef = useRef(params);
@@ -105,8 +131,13 @@ export default function App() {
   const glideRef = useRef<ActiveGlide | null>(null);
   const canvasDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
   const pipDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
+  const rDrawRef = useRef<((snap: ReducedSnapshot) => void) | null>(null);
   const l2DrawRef = useRef<((snap: Level2Snapshot) => void) | null>(null);
   const screenToWorldRef = useRef<((clientX: number, clientY: number) => [number, number] | null) | null>(null);
+
+  const registerRDraw = useCallback((fn: (snap: ReducedSnapshot) => void) => {
+    rDrawRef.current = fn;
+  }, []);
 
   const registerL2Draw = useCallback((fn: (snap: Level2Snapshot) => void) => {
     l2DrawRef.current = fn;
@@ -141,6 +172,9 @@ export default function App() {
     levelRef.current = level;
   }, [level]);
   useEffect(() => {
+    activePresetRef.current = activePreset;
+  }, [activePreset]);
+  useEffect(() => {
     playingRef.current = playing;
   }, [playing]);
   useEffect(() => {
@@ -155,8 +189,10 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (levelRef.current === 2) {
+        if (levelRef.current === "2") {
           setSelectedCollectiveId(null);
+        } else if (levelRef.current === "1b") {
+          setRSelectedId(null);
         } else if (contextMenu) {
           setContextMenu(null);
         } else {
@@ -243,7 +279,18 @@ export default function App() {
       lastRenderTs = now;
 
       const dtSim = elapsed * BASE_TIME_SCALE * speedRef.current;
-      if (playingRef.current && levelRef.current === 2) {
+      if (playingRef.current && levelRef.current === "1b") {
+        rEngine.step(dtSim * 1.5);
+        const snap1b = rEngine.snapshot();
+        rDrawRef.current?.(snap1b);
+        if (now - lastUiTs >= 84) {
+          lastUiTs = now;
+          setRSnapshot(snap1b);
+        }
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
+      if (playingRef.current && levelRef.current === "2") {
         // Level 2 runs slightly faster (~1.5x) so generational turnover & blanket emergence feel alive
         l2Engine.step(dtSim * 1.5);
         const snap2 = l2Engine.snapshot();
@@ -295,7 +342,7 @@ export default function App() {
 
     rafId = window.requestAnimationFrame(frame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [playing, applyGlideAtProgress, l2Engine]);
+  }, [playing, applyGlideAtProgress, rEngine, l2Engine]);
 
   const handleChangeParams = useCallback((patch: Partial<FieldParams>, reset = false) => {
     setParams((prev) => {
@@ -696,9 +743,80 @@ export default function App() {
     setSnapshot(eng.snapshot());
   }, []);
 
+  const handleSelect1bPreset = useCallback(
+    (id: ReducedPresetId, warmupSteps = 60) => {
+      const spec = REDUCED_PRESETS[id];
+      const next: ReducedSoupParams = { ...DEFAULT_REDUCED_PARAMS, ...spec.params };
+      rEngine.reset(next, rSeedRef.current);
+      for (let k = 0; k < warmupSteps; k++) rEngine.step(0.02);
+      const snap1b = rEngine.snapshot();
+      setRParams(snap1b.params);
+      setRPreset(id);
+      setRSelectedId(null);
+      setRSnapshot(snap1b);
+      rDrawRef.current?.(snap1b);
+      rSyncedPresetRef.current = id;
+    },
+    [rEngine],
+  );
+
+  const handleChange1bParams = useCallback(
+    (patch: Partial<ReducedSoupParams>) => {
+      rEngine.setParams(patch);
+      const snap1b = rEngine.snapshot();
+      setRParams(snap1b.params);
+      setRPreset(null);
+      setRSnapshot(snap1b);
+      rDrawRef.current?.(snap1b);
+    },
+    [rEngine],
+  );
+
+  const handleMove1bPatch = useCallback(
+    (x: number, y: number) => {
+      rEngine.setParams({ patchX: x, patchY: y });
+      const snap1b = rEngine.snapshot();
+      setRParams(snap1b.params);
+      setRSnapshot(snap1b);
+      rDrawRef.current?.(snap1b);
+    },
+    [rEngine],
+  );
+
+  const handleExpose1bAgent = useCallback(
+    (id: number | null) => {
+      const targetId = rEngine.placePatchOnAgent(id);
+      const snap1b = rEngine.snapshot();
+      setRParams(snap1b.params);
+      if (targetId >= 0) setRSelectedId(targetId);
+      setRSnapshot(snap1b);
+      rDrawRef.current?.(snap1b);
+    },
+    [rEngine],
+  );
+
+  const handle1bAgentAction = useCallback(
+    (id: number, action: "flip" | "doubt" | "certain") => {
+      rEngine.applyAgentAction(id, action);
+      const snap1b = rEngine.snapshot();
+      setRSnapshot(snap1b);
+      rDrawRef.current?.(snap1b);
+    },
+    [rEngine],
+  );
+
   const handleSwitchLevel = useCallback(
-    (nextLevel: 1 | 2) => {
-      if (nextLevel === 2 && !l2WarmedRef.current) {
+    (nextLevel: SimLevel) => {
+      if (nextLevel === "1b") {
+        const cur1a = activePresetRef.current;
+        const matchId: ReducedPresetId | null =
+          cur1a && cur1a in REDUCED_PRESETS ? (cur1a as ReducedPresetId) : null;
+        if (matchId && rSyncedPresetRef.current !== matchId) {
+          handleSelect1bPreset(matchId, 70);
+        } else if (rSyncedPresetRef.current === null) {
+          handleSelect1bPreset("flock", 70);
+        }
+      } else if (nextLevel === "2" && !l2WarmedRef.current) {
         l2WarmedRef.current = true;
         // Brief 4s warmup on first visit so emerging collectives appear immediately in the roster
         for (let k = 0; k < 100; k++) l2Engine.step(0.04);
@@ -711,7 +829,7 @@ export default function App() {
       setContextMenu(null);
       setLevel(nextLevel);
     },
-    [l2Engine],
+    [l2Engine, handleSelect1bPreset],
   );
 
   const handleChangeL2Params = useCallback(
@@ -749,7 +867,14 @@ export default function App() {
 
   const handleStepOnce = useCallback(() => {
     setPlaying(false);
-    if (levelRef.current === 2) {
+    if (levelRef.current === "1b") {
+      rEngine.step(0.04);
+      const snap1b = rEngine.snapshot();
+      setRSnapshot(snap1b);
+      rDrawRef.current?.(snap1b);
+      return;
+    }
+    if (levelRef.current === "2") {
       l2Engine.step(0.06);
       const snap2 = l2Engine.snapshot();
       setL2Snapshot(snap2);
@@ -763,10 +888,20 @@ export default function App() {
     const live = eng.liveView();
     canvasDrawRef.current?.(live, paramsRef.current);
     pipDrawRef.current?.(live, paramsRef.current);
-  }, [l2Engine]);
+  }, [rEngine, l2Engine]);
 
   const handleReset = useCallback(() => {
-    if (levelRef.current === 2) {
+    if (levelRef.current === "1b") {
+      rEngine.reset(rEngine.params, rSeedRef.current);
+      const snap1b = rEngine.snapshot();
+      setRParams(snap1b.params);
+      setRSelectedId(null);
+      setRSnapshot(snap1b);
+      rDrawRef.current?.(snap1b);
+      setPlaying(true);
+      return;
+    }
+    if (levelRef.current === "2") {
       l2Engine.reset(l2Engine.params, l2SeedRef.current);
       const snap2 = l2Engine.snapshot();
       setL2Snapshot(snap2);
@@ -786,7 +921,7 @@ export default function App() {
     canvasDrawRef.current?.(live, paramsRef.current);
     pipDrawRef.current?.(live, paramsRef.current);
     setPlaying(true);
-  }, [l2Engine]);
+  }, [rEngine, l2Engine]);
 
   const eng = engineRef.current!;
   const primarySelectedId =
@@ -801,7 +936,7 @@ export default function App() {
 
   return (
     <div className="sr-app">
-      {level === 1 ? (
+      {level === "1a" ? (
         <>
           {/* ONE Unified 60fps Pure Free-Space Canvas */}
           <FieldCanvas
@@ -861,6 +996,16 @@ export default function App() {
             </div>
           )}
         </>
+      ) : level === "1b" ? (
+        <Level1bCanvas
+          snapshot={rSnapshot}
+          selectedAgentId={rSelectedId}
+          leftInsetPx={344}
+          rightInsetPx={288}
+          onSelectAgent={setRSelectedId}
+          onMovePatch={handleMove1bPatch}
+          registerDraw={registerRDraw}
+        />
       ) : (
         <Level2Canvas
           snapshot={l2Snapshot}
@@ -883,19 +1028,29 @@ export default function App() {
             <button
               type="button"
               role="tab"
-              aria-selected={level === 1}
-              className={level === 1 ? "active" : ""}
-              onClick={() => handleSwitchLevel(1)}
-              title="Level 1: 24 agents with direct sliders"
+              aria-selected={level === "1a"}
+              className={level === "1a" ? "active" : ""}
+              onClick={() => handleSwitchLevel("1a")}
+              title="Level 1: 24 agents with direct sliders, Predator, and Model tour"
             >
               Level 1
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={level === 2}
-              className={level === 2 ? "active" : ""}
-              onClick={() => handleSwitchLevel(2)}
+              aria-selected={level === "1b"}
+              className={level === "1b" ? "active" : ""}
+              onClick={() => handleSwitchLevel("1b")}
+              title="Level 1b: causal reduction — one exact free-energy equation with Bayesian Kalman gain & empowerment"
+            >
+              1b
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={level === "2"}
+              className={level === "2" ? "active" : ""}
+              onClick={() => handleSwitchLevel("2")}
               title="Level 2: emerging higher-level agents with member turnover"
             >
               Level 2
@@ -907,7 +1062,7 @@ export default function App() {
         <TimelineDock
           playing={playing}
           speed={speed}
-          simTime={level === 1 ? snapshot.t : l2Snapshot.t}
+          simTime={level === "1a" ? snapshot.t : level === "1b" ? rSnapshot.t : l2Snapshot.t}
           onTogglePlay={() => setPlaying((p) => !p)}
           onStep={handleStepOnce}
           onReset={handleReset}
@@ -915,7 +1070,7 @@ export default function App() {
         />
       </header>
 
-      {level === 1 ? (
+      {level === "1a" ? (
         <>
           {/* ONE Unified Left Sidebar */}
           <LearnPanel
@@ -991,6 +1146,24 @@ export default function App() {
             onSelectIds={(ids) => handleSelectMany(ids, false)}
             onAddInfluenceAt={handleAddInfluence}
             onResetAllOverrides={handleResetAllOverrides}
+          />
+        </>
+      ) : level === "1b" ? (
+        <>
+          <Level1bSidebar
+            params={rParams}
+            activePreset={rPreset}
+            selectedAgentId={rSelectedId}
+            onSelectPreset={(id) => handleSelect1bPreset(id, 50)}
+            onChangeParams={handleChange1bParams}
+            onExposeAgent={handleExpose1bAgent}
+          />
+          <Level1bInspector
+            snapshot={rSnapshot}
+            selectedAgentId={rSelectedId}
+            onSelectAgent={setRSelectedId}
+            onAgentAction={handle1bAgentAction}
+            onExposeAgent={(id) => handleExpose1bAgent(id)}
           />
         </>
       ) : (

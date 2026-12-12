@@ -138,6 +138,8 @@ export interface FieldAgent {
   bmsSelectivity: number | null;
   /** Optional per-node override for Pressure to Fit In / Mask (lambda_i in [0, 1]; null = inherit global params.conformityCost) */
   conformityCost: number | null;
+  /** Optional user-pinned posterior variance sigma_i^2 in [0.012, 0.92] (null = evolves live via Active Inference) */
+  pinnedSigma2: number | null;
   /** Continuous visual state derived strictly from live kinematics (zero binary mode snaps!) */
   wingMorph: number;
   heading: number;
@@ -216,6 +218,7 @@ export interface AgentOverridePatch {
   certaintyTrust?: number | null;
   bmsSelectivity?: number | null;
   conformityCost?: number | null;
+  pinnedSigma2?: number | null;
 }
 
 export type AgentContextAction = "certainty" | "doubt" | "flip_belief" | "reset_overrides";
@@ -224,7 +227,8 @@ export function hasCustomAgentOverrides(a: FieldAgent): boolean {
   return (
     a.certaintyTrust !== null ||
     a.bmsSelectivity !== null ||
-    a.conformityCost !== null
+    a.conformityCost !== null ||
+    a.pinnedSigma2 !== null
   );
 }
 
@@ -307,6 +311,21 @@ export interface FieldSnapshot {
 
 export function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+export const SIGMA2_MIN = 0.012;
+export const SIGMA2_MAX = 0.92;
+
+/** Map perceptual confidence in [0, 1] (Unsure -> Certain) to belief variance sigma^2 in [0.012, 0.92]. */
+export function confidenceToSigma2(confidence: number): number {
+  const c = clamp(confidence, 0, 1);
+  return SIGMA2_MIN + (1 - c) * (1 - c) * (SIGMA2_MAX - SIGMA2_MIN);
+}
+
+/** Inverse map: belief variance sigma^2 in [0.012, 0.92] -> perceptual confidence in [0, 1]. */
+export function sigma2ToConfidence(sigma2: number): number {
+  const norm = clamp((sigma2 - SIGMA2_MIN) / (SIGMA2_MAX - SIGMA2_MIN), 0, 1);
+  return clamp(1 - Math.sqrt(norm), 0, 1);
 }
 
 function mulberry32(seed: number): () => number {
@@ -466,11 +485,14 @@ export class UnifiedFieldEngine {
   private beaconDragged = false;
   private draggedCitizenId = -1;
   private draggedBeliefs = new Map<number, { bx: number; by: number; preservePrior: boolean }>();
+  private draggedSigma2 = new Map<number, number>();
   private beaconStrength = 0;
   private beaconTargetBx = -1;
   private beaconTargetBy = 0;
   private certaintyBoost = new Float64Array(FIELD_N);
   private doubtBoost = new Float64Array(FIELD_N);
+  private confidenceNudgeTarget = new Float64Array(FIELD_N);
+  private confidenceNudgeTimer = new Float64Array(FIELD_N);
   private predCooldown = 0;
   private apostateLogged = new Uint8Array(FIELD_N);
   private citizenStageLogged = new Uint8Array(12); // 0=citizen, 1=convert, 2=enraged
@@ -713,6 +735,65 @@ export class UnifiedFieldEngine {
   }
 
   /**
+   * Live-slider Confidence perturbation: hold selected agent(s)' variance sigma^2 at the dragged
+   * confidence while the pointer is down. Pass null to release back into live Active Inference
+   * (with a short smooth hold so quick clicks still give pairwise trust W_ij time to react).
+   */
+  public setDraggedConfidence(ids: number[] | null, confidence?: number): void {
+    if (!ids || ids.length === 0 || confidence === undefined) {
+      for (const [id, sig2] of this.draggedSigma2.entries()) {
+        const a = this.agents[id];
+        if (a && a.alive && a.pinnedSigma2 === null) {
+          this.confidenceNudgeTarget[id] = sig2;
+          this.confidenceNudgeTimer[id] = 2.6;
+        }
+      }
+      this.draggedSigma2.clear();
+      return;
+    }
+
+    const targetSig2 = confidenceToSigma2(confidence);
+    this.draggedSigma2.clear();
+    for (const id of ids) {
+      const a = this.agents[id];
+      if (!a || !a.alive) continue;
+      this.draggedSigma2.set(id, targetSig2);
+      a.sigma2 = targetSig2;
+      this.certaintyBoost[id] = 0;
+      this.doubtBoost[id] = 0;
+      this.confidenceNudgeTimer[id] = 0;
+      if (a.pinnedSigma2 !== null) {
+        a.pinnedSigma2 = targetSig2;
+      }
+    }
+  }
+
+  /**
+   * Lock or unlock selected agent(s)' confidence (pinnedSigma2). When pinned, sigma^2 stays fixed
+   * until unpinned or dragged; when unpinned, sigma^2 evolves live under Active Inference.
+   */
+  public setAgentsConfidencePin(ids: number[], pinned: boolean, confidence?: number): void {
+    for (const id of ids) {
+      const a = this.agents[id];
+      if (!a || !a.alive) continue;
+      if (pinned) {
+        const sig2 =
+          confidence !== undefined
+            ? confidenceToSigma2(confidence)
+            : clamp(a.sigma2, SIGMA2_MIN, SIGMA2_MAX);
+        a.pinnedSigma2 = sig2;
+        a.sigma2 = sig2;
+        this.certaintyBoost[id] = 0;
+        this.doubtBoost[id] = 0;
+        this.confidenceNudgeTimer[id] = 0;
+      } else {
+        a.pinnedSigma2 = null;
+        this.confidenceNudgeTimer[id] = 0;
+      }
+    }
+  }
+
+  /**
    * Configure an individual mind's Trust in Certainty (alpha_i in [0, 1]), or pass null to inherit the global slider.
    */
   public setAgentCertaintyTrust(agentId: number, value: number | null): void {
@@ -736,6 +817,16 @@ export class UnifiedFieldEngine {
       if (patch.conformityCost !== undefined) {
         a.conformityCost = patch.conformityCost === null ? null : clamp(patch.conformityCost, 0, 1);
       }
+      if (patch.pinnedSigma2 !== undefined) {
+        a.pinnedSigma2 =
+          patch.pinnedSigma2 === null ? null : clamp(patch.pinnedSigma2, SIGMA2_MIN, SIGMA2_MAX);
+        if (a.pinnedSigma2 !== null) {
+          a.sigma2 = a.pinnedSigma2;
+          this.certaintyBoost[id] = 0;
+          this.doubtBoost[id] = 0;
+          this.confidenceNudgeTimer[id] = 0;
+        }
+      }
     }
   }
 
@@ -753,7 +844,13 @@ export class UnifiedFieldEngine {
         certaintyTrust: null,
         bmsSelectivity: null,
         conformityCost: null,
+        pinnedSigma2: null,
       });
+      for (const a of valid) {
+        this.certaintyBoost[a.id] = 0;
+        this.doubtBoost[a.id] = 0;
+        this.confidenceNudgeTimer[a.id] = 0;
+      }
       this.pushEvent(
         valid.length === 1 ? `Reset Agent #${valid[0].id} to Global` : `Reset ${valid.length} Agents to Global`,
         "calm",
@@ -1042,11 +1139,14 @@ export class UnifiedFieldEngine {
     this.beaconDragged = false;
     this.draggedCitizenId = -1;
     this.draggedBeliefs.clear();
+    this.draggedSigma2.clear();
     this.beaconStrength = params.beaconActive ? 1 : 0;
     this.beaconTargetBx = -1;
     this.beaconTargetBy = 0;
     this.certaintyBoost.fill(0);
     this.doubtBoost.fill(0);
+    this.confidenceNudgeTarget.fill(0.25);
+    this.confidenceNudgeTimer.fill(0);
     this.apostateLogged.fill(0);
     this.citizenStageLogged.fill(0);
     this.citizenRippleCooldown.fill(0);
@@ -1157,6 +1257,7 @@ export class UnifiedFieldEngine {
         certaintyTrust: null,
         bmsSelectivity: null,
         conformityCost: null,
+        pinnedSigma2: null,
         wingMorph: 0.35,
         heading,
         decomp: emptyDecomp(),
@@ -1486,7 +1587,13 @@ export class UnifiedFieldEngine {
       this.nextBy[i] = byNext;
       this.nextSx[i] = a.sx + dt * 3.0 * (bxNext - a.sx);
       this.nextSy[i] = a.sy + dt * 3.0 * (byNext - a.sy);
-      this.nextSig2[i] = clamp(a.sigma2 + dt * 1.5 * (0.68 - a.sigma2), 0.012, 0.92);
+      const draggedSig2 = this.draggedSigma2.get(i);
+      this.nextSig2[i] =
+        draggedSig2 !== undefined
+          ? draggedSig2
+          : a.pinnedSigma2 !== null
+            ? a.pinnedSigma2
+            : clamp(a.sigma2 + dt * 1.5 * (0.68 - a.sigma2), SIGMA2_MIN, SIGMA2_MAX);
       a.isBeliefPinned = Boolean(pinnedB);
     }
 
@@ -2515,18 +2622,31 @@ export class UnifiedFieldEngine {
         0.012,
         0.92,
       );
-      let targetSig2 = varEq;
-      if (this.certaintyBoost[i] > 0) {
-        this.certaintyBoost[i] = Math.max(0, this.certaintyBoost[i] - dt);
-        const hold = clamp(this.certaintyBoost[i] / 2.0, 0, 1);
-        targetSig2 = varEq * (1 - hold) + 0.012 * hold;
+      const draggedSig2 = this.draggedSigma2.get(i);
+      let sig2Next: number;
+      if (draggedSig2 !== undefined) {
+        sig2Next = draggedSig2;
+      } else if (a.pinnedSigma2 !== null) {
+        sig2Next = a.pinnedSigma2;
+      } else {
+        let targetSig2 = varEq;
+        if (this.certaintyBoost[i] > 0) {
+          this.certaintyBoost[i] = Math.max(0, this.certaintyBoost[i] - dt);
+          const hold = clamp(this.certaintyBoost[i] / 2.0, 0, 1);
+          targetSig2 = varEq * (1 - hold) + SIGMA2_MIN * hold;
+        }
+        if (this.doubtBoost[i] > 0) {
+          this.doubtBoost[i] = Math.max(0, this.doubtBoost[i] - dt);
+          const hold = clamp(this.doubtBoost[i] / 2.2, 0, 1);
+          targetSig2 = Math.max(targetSig2, varEq * (1 - hold) + 0.88 * hold);
+        }
+        if (this.confidenceNudgeTimer[i] > 0) {
+          this.confidenceNudgeTimer[i] = Math.max(0, this.confidenceNudgeTimer[i] - dt);
+          const hold = clamp(this.confidenceNudgeTimer[i] / 1.5, 0, 1);
+          targetSig2 = varEq * (1 - hold) + this.confidenceNudgeTarget[i] * hold;
+        }
+        sig2Next = clamp(a.sigma2 + dt * 1.9 * (targetSig2 - a.sigma2), SIGMA2_MIN, SIGMA2_MAX);
       }
-      if (this.doubtBoost[i] > 0) {
-        this.doubtBoost[i] = Math.max(0, this.doubtBoost[i] - dt);
-        const hold = clamp(this.doubtBoost[i] / 2.2, 0, 1);
-        targetSig2 = Math.max(targetSig2, varEq * (1 - hold) + 0.88 * hold);
-      }
-      const sig2Next = clamp(a.sigma2 + dt * 1.9 * (targetSig2 - a.sigma2), 0.012, 0.92);
 
       // Sustained precision-weighted reality misalignment strain in [0, 1] (0 for calm aligned agents)
       const rawWorldDist = Math.hypot(bxNext - targetBx, byNext - targetBy);
@@ -2690,7 +2810,13 @@ export class UnifiedFieldEngine {
           nbVy += bond * b.vy;
           nbX += bond * b.x;
           nbY += bond * b.y;
-        } else if (selAmt > 0.55 && bond < 0.18 && d < 0.72) {
+        } else if (
+          selAmt > 0.55 &&
+          bond < 0.18 &&
+          d < 0.72 &&
+          (this.localMask[rowOff + j] === 1 ||
+            (a.sx - b.sx) * (a.sx - b.sx) + (a.sy - b.sy) * (a.sy - b.sy) > 0.25)
+        ) {
           const rep = 0.36 * selAmt * (0.72 - d);
           sepX -= rep * ux;
           sepY -= rep * uy;

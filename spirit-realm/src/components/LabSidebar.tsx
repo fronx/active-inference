@@ -135,6 +135,7 @@ export function LabSidebar({
                   binaryPrior: 0,
                   conformityCost: 0.16,
                   realityExposure: 0.18,
+                  apostateDrive: 0,
                   beaconActive: true,
                   beaconMode: "predator",
                   beaconX: 0.28,
@@ -160,6 +161,7 @@ export function LabSidebar({
                   binaryPrior: 0,
                   conformityCost: 0.30,
                   realityExposure: 0.06,
+                  apostateDrive: 0,
                   beaconActive: false,
                 },
                 duration: 1,
@@ -181,6 +183,7 @@ export function LabSidebar({
                   binaryPrior: 1.0,
                   conformityCost: 0.35,
                   realityExposure: 0.06,
+                  apostateDrive: 0,
                   beaconActive: false,
                 },
                 duration: 1,
@@ -202,6 +205,7 @@ export function LabSidebar({
                   binaryPrior: 0,
                   conformityCost: 0.82,
                   realityExposure: 0.78,
+                  apostateDrive: 0,
                   beaconActive: false,
                 },
                 duration: 1,
@@ -209,6 +213,28 @@ export function LabSidebar({
             }
           >
             Pyramid
+          </button>
+          <button
+            type="button"
+            className={`sr-chip${activePreset === "cult" ? " active" : ""}`}
+            onClick={() =>
+              triggerPreset({
+                id: "cult",
+                label: "High-Control Cult",
+                target: {
+                  certaintyFeedback: 0.94,
+                  bmsSelectivity: 0.68,
+                  binaryPrior: 0.44,
+                  conformityCost: 0.92,
+                  realityExposure: 0.46,
+                  apostateDrive: 0.70,
+                  beaconActive: false,
+                },
+                duration: 2.2,
+              })
+            }
+          >
+            Cult
           </button>
           <button
             type="button"
@@ -223,6 +249,7 @@ export function LabSidebar({
                   binaryPrior: 0,
                   conformityCost: 0.18,
                   realityExposure: 0.65,
+                  apostateDrive: 0,
                   beaconActive: false,
                 },
                 duration: 1,

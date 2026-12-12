@@ -9,7 +9,16 @@ import {
   type FieldParams,
   type FieldSnapshot,
 } from "./engine/fieldEngine";
+import {
+  DEFAULT_LEVEL2_PARAMS,
+  Level2SoupEngine,
+  type Level2Snapshot,
+  type Level2WorldParams,
+} from "./engine/level2Engine";
 import { FieldCanvas, type ViewProjection } from "./components/FieldCanvas";
+import { Level2Canvas } from "./components/Level2Canvas";
+import { Level2Sidebar } from "./components/Level2Sidebar";
+import { Level2Inspector } from "./components/Level2Inspector";
 import { EntityToolbar, type PlaceableEntityKind } from "./components/EntityToolbar";
 import { LearnPanel, type FieldTransitionRequest } from "./components/LearnPanel";
 import { RightLensDock, type RightDockState } from "./components/RightLensDock";
@@ -53,8 +62,11 @@ function smoothstep(x: number): number {
 }
 
 export default function App() {
+  const [level, setLevel] = useState<1 | 2>(1);
   const [stepIdx, setStepIdx] = useState(0);
   const [params, setParams] = useState<FieldParams>(() => ({ ...DEFAULT_FIELD_PARAMS }));
+  const [l2Params, setL2Params] = useState<Level2WorldParams>(() => ({ ...DEFAULT_LEVEL2_PARAMS }));
+  const [selectedCollectiveId, setSelectedCollectiveId] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [selectedEntity, setSelectedEntity] = useState<FieldEntitySelection | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -72,13 +84,20 @@ export default function App() {
   const [speed, setSpeed] = useState(1);
 
   const seedRef = useRef(42);
+  const l2SeedRef = useRef(73);
+  const l2WarmedRef = useRef(false);
   const engineRef = useRef<UnifiedFieldEngine | null>(null);
   if (!engineRef.current) {
     engineRef.current = new UnifiedFieldEngine(DEFAULT_FIELD_PARAMS, 42);
   }
+  const [l2Engine] = useState<Level2SoupEngine>(
+    () => new Level2SoupEngine(DEFAULT_LEVEL2_PARAMS, 73),
+  );
 
   const [snapshot, setSnapshot] = useState<FieldSnapshot>(() => engineRef.current!.snapshot());
+  const [l2Snapshot, setL2Snapshot] = useState<Level2Snapshot>(() => l2Engine.snapshot());
 
+  const levelRef = useRef<1 | 2>(level);
   const playingRef = useRef(playing);
   const speedRef = useRef(speed);
   const paramsRef = useRef(params);
@@ -86,7 +105,12 @@ export default function App() {
   const glideRef = useRef<ActiveGlide | null>(null);
   const canvasDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
   const pipDrawRef = useRef<((snap: FieldSnapshot, p: FieldParams) => void) | null>(null);
+  const l2DrawRef = useRef<((snap: Level2Snapshot) => void) | null>(null);
   const screenToWorldRef = useRef<((clientX: number, clientY: number) => [number, number] | null) | null>(null);
+
+  const registerL2Draw = useCallback((fn: (snap: Level2Snapshot) => void) => {
+    l2DrawRef.current = fn;
+  }, []);
 
   const registerCanvasDraw = useCallback(
     (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => {
@@ -114,6 +138,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    levelRef.current = level;
+  }, [level]);
+  useEffect(() => {
     playingRef.current = playing;
   }, [playing]);
   useEffect(() => {
@@ -128,7 +155,9 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (contextMenu) {
+        if (levelRef.current === 2) {
+          setSelectedCollectiveId(null);
+        } else if (contextMenu) {
           setContextMenu(null);
         } else {
           if (selectedIdsRef.current.length > 0) setSelectedIds([]);
@@ -213,9 +242,22 @@ export default function App() {
       lastTs = now;
       lastRenderTs = now;
 
+      const dtSim = elapsed * BASE_TIME_SCALE * speedRef.current;
+      if (playingRef.current && levelRef.current === 2) {
+        // Level 2 runs slightly faster (~1.5x) so generational turnover & blanket emergence feel alive
+        l2Engine.step(dtSim * 1.5);
+        const snap2 = l2Engine.snapshot();
+        l2DrawRef.current?.(snap2);
+        if (now - lastUiTs >= 90) {
+          lastUiTs = now;
+          setL2Snapshot(snap2);
+        }
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
+
       const eng = engineRef.current;
       if (eng && playingRef.current) {
-        const dtSim = elapsed * BASE_TIME_SCALE * speedRef.current;
         const g = glideRef.current;
         let morphed: FieldParams | null = null;
 
@@ -253,7 +295,7 @@ export default function App() {
 
     rafId = window.requestAnimationFrame(frame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [playing, applyGlideAtProgress]);
+  }, [playing, applyGlideAtProgress, l2Engine]);
 
   const handleChangeParams = useCallback((patch: Partial<FieldParams>, reset = false) => {
     setParams((prev) => {
@@ -581,6 +623,29 @@ export default function App() {
     setPlaying(true);
   }, []);
 
+  const handleDragConfidence = useCallback((ids: number[] | null, confidence?: number) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.setDraggedConfidence(ids, confidence);
+    setSnapshot(eng.snapshot());
+    const live = eng.liveView();
+    canvasDrawRef.current?.(live, paramsRef.current);
+    pipDrawRef.current?.(live, paramsRef.current);
+  }, []);
+
+  const handlePinConfidence = useCallback(
+    (ids: number[], pinned: boolean, confidence?: number) => {
+      const eng = engineRef.current;
+      if (!eng || ids.length === 0) return;
+      eng.setAgentsConfidencePin(ids, pinned, confidence);
+      setSnapshot(eng.snapshot());
+      const live = eng.liveView();
+      canvasDrawRef.current?.(live, paramsRef.current);
+      pipDrawRef.current?.(live, paramsRef.current);
+    },
+    [],
+  );
+
   const handleResetAllOverrides = useCallback(() => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -631,18 +696,85 @@ export default function App() {
     setSnapshot(eng.snapshot());
   }, []);
 
+  const handleSwitchLevel = useCallback(
+    (nextLevel: 1 | 2) => {
+      if (nextLevel === 2 && !l2WarmedRef.current) {
+        l2WarmedRef.current = true;
+        // Brief 4s warmup on first visit so emerging collectives appear immediately in the roster
+        for (let k = 0; k < 100; k++) l2Engine.step(0.04);
+        const snap2 = l2Engine.snapshot();
+        setL2Snapshot(snap2);
+        if (snap2.collectives.length > 0) {
+          setSelectedCollectiveId(snap2.collectives[0].id);
+        }
+      }
+      setContextMenu(null);
+      setLevel(nextLevel);
+    },
+    [l2Engine],
+  );
+
+  const handleChangeL2Params = useCallback(
+    (patch: Partial<Level2WorldParams>) => {
+      setL2Params((prev) => {
+        const next = { ...prev, ...patch };
+        l2Engine.setParams(next);
+        return next;
+      });
+    },
+    [l2Engine],
+  );
+
+  const handleNewL2Soup = useCallback(() => {
+    l2SeedRef.current += 19;
+    l2Engine.reset(l2Engine.params, l2SeedRef.current);
+    for (let k = 0; k < 75; k++) l2Engine.step(0.04);
+    const snap2 = l2Engine.snapshot();
+    setL2Snapshot(snap2);
+    setSelectedCollectiveId(snap2.collectives[0]?.id ?? null);
+    l2DrawRef.current?.(snap2);
+    setPlaying(true);
+  }, [l2Engine]);
+
+  const handleShockCollective = useCallback(
+    (id: number) => {
+      l2Engine.shockCollective(id);
+      const snap2 = l2Engine.snapshot();
+      setL2Snapshot(snap2);
+      l2DrawRef.current?.(snap2);
+      setPlaying(true);
+    },
+    [l2Engine],
+  );
+
   const handleStepOnce = useCallback(() => {
+    setPlaying(false);
+    if (levelRef.current === 2) {
+      l2Engine.step(0.06);
+      const snap2 = l2Engine.snapshot();
+      setL2Snapshot(snap2);
+      l2DrawRef.current?.(snap2);
+      return;
+    }
     const eng = engineRef.current;
     if (!eng) return;
-    setPlaying(false);
     eng.step((1 / 60) * 3 * BASE_TIME_SCALE);
     setSnapshot(eng.snapshot());
     const live = eng.liveView();
     canvasDrawRef.current?.(live, paramsRef.current);
     pipDrawRef.current?.(live, paramsRef.current);
-  }, []);
+  }, [l2Engine]);
 
   const handleReset = useCallback(() => {
+    if (levelRef.current === 2) {
+      l2Engine.reset(l2Engine.params, l2SeedRef.current);
+      const snap2 = l2Engine.snapshot();
+      setL2Snapshot(snap2);
+      setSelectedCollectiveId(null);
+      l2DrawRef.current?.(snap2);
+      setPlaying(true);
+      return;
+    }
     const eng = engineRef.current;
     if (!eng) return;
     glideRef.current = null;
@@ -654,7 +786,7 @@ export default function App() {
     canvasDrawRef.current?.(live, paramsRef.current);
     pipDrawRef.current?.(live, paramsRef.current);
     setPlaying(true);
-  }, []);
+  }, [l2Engine]);
 
   const eng = engineRef.current!;
   const primarySelectedId =
@@ -669,77 +801,113 @@ export default function App() {
 
   return (
     <div className="sr-app">
-      {/* ONE Unified 60fps Pure Free-Space Canvas */}
-      <FieldCanvas
-        snapshot={snapshot}
-        params={params}
-        selectedIds={selectedIds}
-        selectedEntity={selectedEntity}
-        showForces={rightDock.forces}
-        showErrors={rightDock.errors}
-        projection={projection}
-        hasRightPanel={true}
-        leftPanelInsetPx={leftPanelInsetPx}
-        onSelect={handleSelectAgent}
-        onSelectMany={handleSelectMany}
-        onSelectEntity={handleSelectEntity}
-        onOpenContextMenu={setContextMenu}
-        onMoveBeacon={handleMoveBeacon}
-        onDragBeaconState={handleDragBeaconState}
-        onDragBelief={handleDragBelief}
-        onAddInfluence={handleAddInfluence}
-        onMoveInfluence={handleMoveInfluence}
-        onDragInfluenceBelief={handleDragInfluenceBelief}
-        onRemoveInfluence={handleRemoveInfluence}
-        onDragCitizen={handleDragCitizen}
-        registerDraw={registerCanvasDraw}
-        registerScreenToWorld={registerScreenToWorld}
-      />
+      {level === 1 ? (
+        <>
+          {/* ONE Unified 60fps Pure Free-Space Canvas */}
+          <FieldCanvas
+            snapshot={snapshot}
+            params={params}
+            selectedIds={selectedIds}
+            selectedEntity={selectedEntity}
+            showForces={rightDock.forces}
+            showErrors={rightDock.errors}
+            projection={projection}
+            hasRightPanel={true}
+            leftPanelInsetPx={leftPanelInsetPx}
+            onSelect={handleSelectAgent}
+            onSelectMany={handleSelectMany}
+            onSelectEntity={handleSelectEntity}
+            onOpenContextMenu={setContextMenu}
+            onMoveBeacon={handleMoveBeacon}
+            onDragBeaconState={handleDragBeaconState}
+            onDragBelief={handleDragBelief}
+            onAddInfluence={handleAddInfluence}
+            onMoveInfluence={handleMoveInfluence}
+            onDragInfluenceBelief={handleDragInfluenceBelief}
+            onDragCitizen={handleDragCitizen}
+            registerDraw={registerCanvasDraw}
+            registerScreenToWorld={registerScreenToWorld}
+          />
 
-      {/* Top-of-Map Draggable Field-Entity Toolbar (Predator, Counter-Reality, External Influence ◆) */}
-      <EntityToolbar
-        params={params}
-        snapshot={snapshot}
-        selectedEntity={selectedEntity}
-        centerOffsetPx={canvasCenterOffsetPx}
-        screenToWorld={convertScreenToWorld}
-        onPlaceEntity={handlePlaceEntity}
-        onSelectEntity={handleSelectEntity}
-        onHealAll={handleHealAll}
-        onTriggerEvent={handleTriggerEvent}
-      />
+          {/* Top-of-Map Draggable Field-Entity Toolbar (Predator, Counter-Reality, External Influence ◆) */}
+          <EntityToolbar
+            params={params}
+            snapshot={snapshot}
+            selectedEntity={selectedEntity}
+            centerOffsetPx={canvasCenterOffsetPx}
+            screenToWorld={convertScreenToWorld}
+            onPlaceEntity={handlePlaceEntity}
+            onSelectEntity={handleSelectEntity}
+            onHealAll={handleHealAll}
+            onTriggerEvent={handleTriggerEvent}
+          />
 
-      {/* Only show a compact return pill when a PiP has been expanded onto the main canvas */}
-      {projection !== "space" && (
-        <div
-          className="sr-proj-bar"
-          style={{ left: `calc(50% + ${canvasCenterOffsetPx}px)` }}
-        >
-          <span className="sr-proj-label">
-            {projection === "belief" ? "Belief Space (Main)" : "Tree View (Main)"}
-          </span>
-          <button
-            type="button"
-            className="active"
-            onClick={() => setProjection("space")}
-          >
-            ← Interaction Space
-          </button>
-        </div>
+          {/* Only show a compact return pill when a PiP has been expanded onto the main canvas */}
+          {projection !== "space" && (
+            <div
+              className="sr-proj-bar"
+              style={{ left: `calc(50% + ${canvasCenterOffsetPx}px)` }}
+            >
+              <span className="sr-proj-label">
+                {projection === "belief" ? "Belief Space (Main)" : "Tree View (Main)"}
+              </span>
+              <button
+                type="button"
+                className="active"
+                onClick={() => setProjection("space")}
+              >
+                ← Interaction Space
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        <Level2Canvas
+          snapshot={l2Snapshot}
+          selectedCollectiveId={selectedCollectiveId}
+          leftInsetPx={344}
+          rightInsetPx={288}
+          onSelectCollective={setSelectedCollectiveId}
+          registerDraw={registerL2Draw}
+        />
       )}
 
-      {/* Clean Unified Top HUD (Zero X-Ray clutter — all lenses live in the collapsible right sidebar!) */}
+      {/* Clean Unified Top HUD */}
       <header className="sr-topbar">
-        <div className="sr-brand">
-          <span className="sr-logo-orb" />
-          <h1>Spirit Realm</h1>
+        <div className="sr-brand-group">
+          <div className="sr-brand">
+            <span className="sr-logo-orb" />
+            <h1>Spirit Realm</h1>
+          </div>
+          <div className="sr-level-switch" role="tablist" aria-label="Simulation level">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={level === 1}
+              className={level === 1 ? "active" : ""}
+              onClick={() => handleSwitchLevel(1)}
+              title="Level 1: 24 agents with direct sliders"
+            >
+              Level 1
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={level === 2}
+              className={level === 2 ? "active" : ""}
+              onClick={() => handleSwitchLevel(2)}
+              title="Level 2: emerging higher-level agents with member turnover"
+            >
+              Level 2
+            </button>
+          </div>
         </div>
 
-        {/* Play controls, time, latest events and speed live in the top bar */}
+        {/* Play controls, time, and speed drive whichever level is active */}
         <TimelineDock
           playing={playing}
           speed={speed}
-          simTime={snapshot.t}
+          simTime={level === 1 ? snapshot.t : l2Snapshot.t}
           onTogglePlay={() => setPlaying((p) => !p)}
           onStep={handleStepOnce}
           onReset={handleReset}
@@ -747,86 +915,102 @@ export default function App() {
         />
       </header>
 
-      {/* ONE Unified Left Sidebar: Step 01 / Spirit Lab + Steps 02–10 Math Tour + Floating Onboarding Bubbles */}
-      <LearnPanel
-        stepIdx={stepIdx}
-        onSelectStepIdx={handleSelectStepIdx}
-        params={params}
-        snapshot={snapshot}
-        W={eng.W}
-        selectedId={primarySelectedId}
-        activePreset={activePreset}
-        onSelectPreset={setActivePreset}
-        onSelectAgent={handleSelectAgent}
-        onTransitionTo={handleTransitionTo}
-        onChangeParams={handleChangeParams}
-        onTriggerEvent={handleTriggerEvent}
-        onResetLesson={handleResetLesson}
-      />
+      {level === 1 ? (
+        <>
+          {/* ONE Unified Left Sidebar */}
+          <LearnPanel
+            stepIdx={stepIdx}
+            onSelectStepIdx={handleSelectStepIdx}
+            params={params}
+            snapshot={snapshot}
+            W={eng.W}
+            selectedId={primarySelectedId}
+            activePreset={activePreset}
+            onSelectPreset={setActivePreset}
+            onSelectAgent={handleSelectAgent}
+            onTransitionTo={handleTransitionTo}
+            onChangeParams={handleChangeParams}
+            onTriggerEvent={handleTriggerEvent}
+            onResetLesson={handleResetLesson}
+          />
 
-      {/* Unified Collapsible Right Lens Sidebar (Belief Space PiP, Emergent Tree PiP, Mind, Forces, Errors, Bowls) */}
-      <RightLensDock
-        snapshot={snapshot}
-        params={params}
-        W={eng.W}
-        selectedIds={selectedIds}
-        projection={projection}
-        openSections={rightDock}
-        onToggleSection={handleToggleDockSection}
-        onSelectAgent={handleSelectAgent}
-        onSelectIds={(ids) => handleSelectMany(ids, false)}
-        onDragBelief={handleDragBelief}
-        onPinBelief={handlePinBelief}
-        onDragInfluenceBelief={handleDragInfluenceBelief}
-        onRemoveInfluence={handleRemoveInfluence}
-        onOpenContextMenu={setContextMenu}
-        onExpandToMain={setProjection}
-        registerPipDraw={registerPipDraw}
-      />
+          {/* Unified Collapsible Right Lens Sidebar */}
+          <RightLensDock
+            snapshot={snapshot}
+            params={params}
+            W={eng.W}
+            selectedIds={selectedIds}
+            projection={projection}
+            openSections={rightDock}
+            onToggleSection={handleToggleDockSection}
+            onSelectAgent={handleSelectAgent}
+            onSelectIds={(ids) => handleSelectMany(ids, false)}
+            onSelectEntity={handleSelectEntity}
+            onDragBelief={handleDragBelief}
+            onPinBelief={handlePinBelief}
+            onDragInfluenceBelief={handleDragInfluenceBelief}
+            onOpenContextMenu={setContextMenu}
+            onExpandToMain={setProjection}
+            registerPipDraw={registerPipDraw}
+          />
 
-      {/* Automatic Bottom Selection Detail Bar (edits selected Agents, Predator, Reality, or ◆ Influences!) */}
-      <SelectionDock
-        selectedIds={selectedIds}
-        selectedEntity={selectedEntity}
-        snapshot={snapshot}
-        params={params}
-        centerOffsetPx={canvasCenterOffsetPx}
-        leftPanelInsetPx={leftPanelInsetPx}
-        onClearSelection={() => {
-          setSelectedIds([]);
-          setSelectedEntity(null);
-        }}
-        onSelectIds={(ids) => handleSelectMany(ids, false)}
-        onSetOverrides={handleSetAgentsOverrides}
-        onAgentAction={handleApplyAgentAction}
-        onChangeParams={(patch) => handleChangeParams(patch, false)}
-        onTriggerEvent={handleTriggerEvent}
-        onSetBeaconTarget={handleSetBeaconTarget}
-        onSetPredatorBelief={handleSetPredatorBelief}
-        onUpdateInfluence={handleUpdateInfluence}
-        onFlipInfluence={handleFlipInfluence}
-        onRemoveInfluence={handleRemoveInfluence}
-        onClearInfluences={handleClearInfluences}
-      />
+          {/* Automatic Bottom Selection Detail Bar */}
+          <SelectionDock
+            selectedIds={selectedIds}
+            selectedEntity={selectedEntity}
+            snapshot={snapshot}
+            params={params}
+            centerOffsetPx={canvasCenterOffsetPx}
+            leftPanelInsetPx={leftPanelInsetPx}
+            onClearSelection={() => {
+              engineRef.current?.setDraggedConfidence(null);
+              setSelectedIds([]);
+              setSelectedEntity(null);
+            }}
+            onSelectIds={(ids) => handleSelectMany(ids, false)}
+            onSetOverrides={handleSetAgentsOverrides}
+            onAgentAction={handleApplyAgentAction}
+            onDragConfidence={handleDragConfidence}
+            onPinConfidence={handlePinConfidence}
+            onChangeParams={(patch) => handleChangeParams(patch, false)}
+            onTriggerEvent={handleTriggerEvent}
+            onSetBeaconTarget={handleSetBeaconTarget}
+            onSetPredatorBelief={handleSetPredatorBelief}
+            onUpdateInfluence={handleUpdateInfluence}
+            onFlipInfluence={handleFlipInfluence}
+            onRemoveInfluence={handleRemoveInfluence}
+            onClearInfluences={handleClearInfluences}
+          />
 
-      {/* Right-Click Floating Context Menu (Bonus power shortcut for Minds, External Influences & World) */}
-      <NodeContextMenu
-        menu={contextMenu}
-        snapshot={snapshot}
-        params={params}
-        selectedIds={selectedIds}
-        onClose={() => setContextMenu(null)}
-        onSetOverrides={handleSetAgentsOverrides}
-        onAgentAction={handleApplyAgentAction}
-        onSelectIds={(ids) => handleSelectMany(ids, false)}
-        onAddInfluenceAt={handleAddInfluence}
-        onFlipInfluence={handleFlipInfluence}
-        onRemoveInfluence={handleRemoveInfluence}
-        onResetAllOverrides={handleResetAllOverrides}
-      />
-
-      {/* Unified Color & State Key */}
-
+          {/* Empty-canvas right-click menu */}
+          <NodeContextMenu
+            menu={contextMenu}
+            snapshot={snapshot}
+            selectedIds={selectedIds}
+            onClose={() => setContextMenu(null)}
+            onSelectIds={(ids) => handleSelectMany(ids, false)}
+            onAddInfluenceAt={handleAddInfluence}
+            onResetAllOverrides={handleResetAllOverrides}
+          />
+        </>
+      ) : (
+        <>
+          <Level2Sidebar
+            snapshot={l2Snapshot}
+            params={l2Params}
+            selectedCollectiveId={selectedCollectiveId}
+            onSelectCollective={setSelectedCollectiveId}
+            onChangeParams={handleChangeL2Params}
+            onNewSoup={handleNewL2Soup}
+          />
+          <Level2Inspector
+            snapshot={l2Snapshot}
+            selectedCollectiveId={selectedCollectiveId}
+            onShockCollective={handleShockCollective}
+            onClearSelection={() => setSelectedCollectiveId(null)}
+          />
+        </>
+      )}
     </div>
   );
 }

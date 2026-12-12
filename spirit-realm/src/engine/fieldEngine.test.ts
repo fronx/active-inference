@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_FIELD_PARAMS,
+  SIGMA2_MAX,
+  SIGMA2_MIN,
   UnifiedFieldEngine,
+  confidenceToSigma2,
+  hasCustomAgentOverrides,
+  sigma2ToConfidence,
   type FieldParams,
 } from "./fieldEngine";
 
@@ -24,6 +29,7 @@ function glideParams(
     "binaryPrior",
     "conformityCost",
     "realityExposure",
+    "apostateDrive",
   ] as const;
   if (target.beaconActive !== undefined) eng.setParams({ beaconActive: target.beaconActive });
   if (target.beaconMode !== undefined) eng.setParams({ beaconMode: target.beaconMode });
@@ -833,5 +839,138 @@ describe("UnifiedFieldEngine (2D-Vector Zero-Scaffold Active Inference)", () => 
     eng.updateInfluence(inf.id, { radius: 0.32, strength: 1.65 });
     expect(inf.radius).toBeCloseTo(0.32, 2);
     expect(inf.strength).toBeCloseTo(1.65, 2);
+  });
+
+  it("Live Confidence Slider: dragging perturbs sigma^2 continuously (and triggers a coup on an Apex), releasing hands back to Active Inference, and Pin locks/unlocks sigma^2 cleanly", () => {
+    // 1) Round-trip perceptual confidence <-> sigma^2 mapping across Unsure / Fairly sure / Certain thirds
+    expect(confidenceToSigma2(1)).toBeCloseTo(SIGMA2_MIN, 4);
+    expect(confidenceToSigma2(0)).toBeCloseTo(SIGMA2_MAX, 4);
+    expect(sigma2ToConfidence(confidenceToSigma2(0.25))).toBeCloseTo(0.25, 4);
+    expect(sigma2ToConfidence(confidenceToSigma2(0.65))).toBeCloseTo(0.65, 4);
+    expect(confidenceToSigma2(0.5)).toBeGreaterThan(0.12);
+    expect(confidenceToSigma2(0.5)).toBeLessThan(0.4);
+
+    // 2) Grow a real pyramid, then drag the Apex's Confidence slider down to Unsure (0%) and hold
+    const eng = new UnifiedFieldEngine(
+      {
+        ...DEFAULT_FIELD_PARAMS,
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.34,
+        binaryPrior: 0,
+        conformityCost: 0.8,
+        realityExposure: 0.78,
+        beaconActive: false,
+      },
+      42,
+    );
+    runSec(eng, 5.5);
+    const apexId = eng.metrics.apexId;
+    expect(apexId).toBeGreaterThanOrEqual(0);
+    const apex = eng.agents[apexId];
+    expect(apex.sigma2).toBeLessThan(0.14);
+
+    // Drag and hold Confidence at 0% (Unsure) -> pure Bayesian log-precision ratio flips trust away & unseats the Apex!
+    eng.setDraggedConfidence([apexId], 0);
+    expect(apex.sigma2).toBeCloseTo(SIGMA2_MAX, 4);
+    runSec(eng, 1.8);
+    expect(apex.sigma2).toBeCloseTo(SIGMA2_MAX, 4);
+    expect(eng.metrics.apexId).not.toBe(apexId);
+
+    // Release slider -> short smooth hold, then Active Inference regains control (sigma^2 relaxes away from 0.92)
+    eng.setDraggedConfidence(null);
+    runSec(eng, 3.8);
+    expect(apex.sigma2).toBeLessThan(0.75);
+
+    // 3) Pin an exposed rim agent at 100% Certain -> stays locked even under heavy reality exposure until unpinned or reset
+    const rim = [...eng.agents].filter((a) => a.alive).sort((a, b) => b.exposure - a.exposure)[0];
+    eng.setAgentsConfidencePin([rim.id], true, 1.0);
+    expect(rim.pinnedSigma2).toBeCloseTo(SIGMA2_MIN, 4);
+    expect(hasCustomAgentOverrides(rim)).toBe(true);
+    runSec(eng, 2.5);
+    expect(rim.sigma2).toBeCloseTo(SIGMA2_MIN, 4);
+
+    // Unpin via reset_overrides -> live dynamics resume and sigma^2 lifts off the pinned floor
+    eng.applyAgentAction([rim.id], "reset_overrides");
+    expect(rim.pinnedSigma2).toBeNull();
+    expect(hasCustomAgentOverrides(rim)).toBe(false);
+    runSec(eng, 2.5);
+    expect(rim.sigma2).toBeGreaterThan(SIGMA2_MIN + 0.015);
+
+    // Also verify pinning an agent at 0% (Unsure) holds sigma^2 = SIGMA2_MAX until explicitly unpinned
+    eng.setAgentsConfidencePin([rim.id], true, 0.0);
+    runSec(eng, 1.5);
+    expect(rim.sigma2).toBeCloseTo(SIGMA2_MAX, 4);
+    eng.setAgentsConfidencePin([rim.id], false);
+    runSec(eng, 2.5);
+    expect(rim.sigma2).toBeLessThan(0.65);
+  });
+
+  it("High-Control Cult Preset: Flock -> Cult forms a unified enclosed hierarchy with a sheltered core, and opposing Reality drives doubting -> masking -> excommunication", () => {
+    const cultTarget: Partial<FieldParams> = {
+      certaintyFeedback: 0.94,
+      bmsSelectivity: 0.68,
+      binaryPrior: 0.44,
+      conformityCost: 0.92,
+      realityExposure: 0.46,
+      apostateDrive: 0.70,
+      beaconActive: false,
+    };
+
+    // 1. Glide from Living Flock -> Cult
+    const eng = new UnifiedFieldEngine({ ...DEFAULT_FIELD_PARAMS }, 42);
+    runSec(eng, 3.0);
+    glideParams(eng, cultTarget, 2.0, 6.5);
+
+    const snap = eng.liveView();
+    expect(snap.metrics.clusterCount).toBe(1);
+    expect(snap.metrics.hierarchyAsymmetry).toBeGreaterThan(0.35);
+    expect(snap.metrics.treeDepth).toBeGreaterThanOrEqual(2);
+    expect(snap.metrics.globalConsensus).toBeGreaterThan(0.85);
+    expect(snap.metrics.apexId).toBeGreaterThanOrEqual(0);
+    const apex = eng.agents[snap.metrics.apexId];
+    expect(apex.exposure).toBeLessThan(0.25);
+    expect(apex.sigma2).toBeLessThan(0.14);
+    const maxEnclosure = Math.max(0, ...snap.clusters.map((c) => c.enclosure));
+    expect(maxEnclosure).toBeGreaterThan(0.5);
+
+    // 2. Exposing an outer leaf to opposing Reality drives genuine doubting -> PIMO masking -> POMO/Apostate excommunication
+    const { focalId } = eng.triggerEvent("edge_leak");
+    expect(focalId).not.toBeNull();
+    const leaf = eng.agents[focalId!];
+    let sawDoubt = false;
+    let sawMasking = false;
+    let sawExcommunication = false;
+    let sawApostate = false;
+    for (let k = 0; k < 60; k++) {
+      runSec(eng, 0.1);
+      if (leaf.sigma2 > 0.40) sawDoubt = true;
+      if (leaf.stage === "pimo" && leaf.maskGap > 0.16) sawMasking = true;
+      if ((leaf.stage === "pomo" || leaf.stage === "apostate") && leaf.inTrust < 0.20 && leaf.outTrust < 0.24) {
+        sawExcommunication = true;
+      }
+      if (leaf.stage === "apostate") sawApostate = true;
+    }
+    expect(sawDoubt).toBe(true);
+    expect(sawMasking).toBe(true);
+    expect(sawExcommunication).toBe(true);
+    expect(sawApostate).toBe(true);
+
+    // 3. Switching back to Pyramid explicitly resets apostateDrive to 0 and calms apostate hostility
+    glideParams(
+      eng,
+      {
+        certaintyFeedback: 0.92,
+        bmsSelectivity: 0.34,
+        binaryPrior: 0,
+        conformityCost: 0.82,
+        realityExposure: 0.78,
+        apostateDrive: 0,
+        beaconActive: false,
+      },
+      1.0,
+      4.0,
+    );
+    expect(eng.params.apostateDrive).toBeCloseTo(0, 4);
+    expect(eng.metrics.apostateCount).toBe(0);
   });
 });

@@ -12,6 +12,7 @@ import {
 } from "../engine/fieldEngine";
 import type { ViewProjection } from "./FieldCanvas";
 import type { ContextMenuState } from "./NodeContextMenu";
+import type { FieldEntitySelection } from "./SelectionDock";
 import {
   EfePolicyBars,
   FreeEnergyBowlSvg,
@@ -37,10 +38,10 @@ interface Props {
   onToggleSection: (key: keyof RightDockState) => void;
   onSelectAgent: (id: number | null, toggle?: boolean) => void;
   onSelectIds?: (ids: number[]) => void;
+  onSelectEntity?: (entity: FieldEntitySelection | null) => void;
   onDragBelief: (agentId: number | null, bx?: number, by?: number) => void;
   onPinBelief?: (agentId: number | null, bx?: number, by?: number) => void;
   onDragInfluenceBelief?: (id: number, bx: number, by: number) => void;
-  onRemoveInfluence?: (id: number) => void;
   onOpenContextMenu?: (menu: ContextMenuState | null) => void;
   onExpandToMain: (proj: ViewProjection) => void;
   registerPipDraw: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
@@ -570,10 +571,10 @@ export function RightLensDock({
   onToggleSection,
   onSelectAgent,
   onSelectIds,
+  onSelectEntity,
   onDragBelief,
   onPinBelief,
   onDragInfluenceBelief,
-  onRemoveInfluence,
   onOpenContextMenu,
   onExpandToMain,
   registerPipDraw,
@@ -685,6 +686,8 @@ export function RightLensDock({
       for (let k = infHitRef.current.length - 1; k >= 0; k--) {
         const ih = infHitRef.current[k];
         if (Math.hypot(px - ih.x, py - ih.y) <= 13) {
+          onOpenContextMenu?.(null);
+          onSelectEntity?.({ kind: "influence", id: ih.id });
           draggingPipInfIdRef.current = ih.id;
           e.currentTarget.setPointerCapture(e.pointerId);
           const [bx, by] = pipClientToBelief(e);
@@ -744,17 +747,14 @@ export function RightLensDock({
 
   const handleBeliefContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    onOpenContextMenu?.(null);
     const rect = e.currentTarget.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * PIP_W;
     const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * BELIEF_H;
     for (let k = infHitRef.current.length - 1; k >= 0; k--) {
       const ih = infHitRef.current[k];
       if (Math.hypot(px - ih.x, py - ih.y) <= 14) {
-        if (onOpenContextMenu) {
-          onOpenContextMenu({ kind: "influence", x: e.clientX, y: e.clientY, influenceId: ih.id });
-        } else {
-          onRemoveInfluence?.(ih.id);
-        }
+        onSelectEntity?.({ kind: "influence", id: ih.id });
         return;
       }
     }
@@ -768,16 +768,14 @@ export function RightLensDock({
         bestId = i;
       }
     }
-    if (bestId !== null && onOpenContextMenu) {
-      const targets = selectedIds.includes(bestId) && selectedIds.length > 1 ? selectedIds : [bestId];
-      if (!selectedIds.includes(bestId)) onSelectAgent(bestId, false);
-      onOpenContextMenu({ kind: "agents", x: e.clientX, y: e.clientY, agentIds: targets });
+    if (bestId !== null && !selectedIds.includes(bestId)) {
+      onSelectAgent(bestId, false);
     }
   };
 
   const handleTreeContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    if (!onOpenContextMenu) return;
+    onOpenContextMenu?.(null);
     const rect = e.currentTarget.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * PIP_W;
     const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * TREE_H;
@@ -791,10 +789,8 @@ export function RightLensDock({
         bestId = i;
       }
     }
-    if (bestId !== null) {
-      const targets = selectedIds.includes(bestId) && selectedIds.length > 1 ? selectedIds : [bestId];
-      if (!selectedIds.includes(bestId)) onSelectAgent(bestId, false);
-      onOpenContextMenu({ kind: "agents", x: e.clientX, y: e.clientY, agentIds: targets });
+    if (bestId !== null && !selectedIds.includes(bestId)) {
+      onSelectAgent(bestId, false);
     }
   };
 

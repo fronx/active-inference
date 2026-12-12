@@ -5,6 +5,7 @@ import {
   clamp,
   FIELD_N,
   hasCustomAgentOverrides,
+  sigma2ToConfidence,
   type FieldParams,
   type FieldSnapshot,
 } from "../engine/fieldEngine";
@@ -35,7 +36,6 @@ interface Props {
   onAddInfluence?: (x: number, y: number) => void;
   onMoveInfluence?: (id: number, x: number, y: number) => void;
   onDragInfluenceBelief?: (id: number, bx: number, by: number) => void;
-  onRemoveInfluence?: (id: number) => void;
   onDragCitizen?: (id: number | null, x?: number, y?: number) => void;
   registerDraw?: (fn: ((snap: FieldSnapshot, p: FieldParams) => void) | null) => void;
   registerScreenToWorld?: (
@@ -359,7 +359,6 @@ export function FieldCanvas({
   onAddInfluence,
   onMoveInfluence,
   onDragInfluenceBelief,
-  onRemoveInfluence,
   onDragCitizen,
   registerDraw,
   registerScreenToWorld,
@@ -2017,7 +2016,9 @@ export function FieldCanvas({
             ? `α ${Math.round(a.certaintyTrust * 100)}%`
             : a.conformityCost !== null
               ? `λ ${Math.round(a.conformityCost * 100)}%`
-              : `Π ${Math.round((a.bmsSelectivity ?? 0) * 100)}%`;
+              : a.bmsSelectivity !== null
+                ? `Π ${Math.round(a.bmsSelectivity * 100)}%`
+                : `pinned ${Math.round(sigma2ToConfidence(a.pinnedSigma2 ?? a.sigma2) * 100)}%`;
         ctx.fillText(badge, ax, ay + r + 13);
       }
       ctx.restore();
@@ -2523,7 +2524,7 @@ export function FieldCanvas({
     const curProj = uiRef.current.projection;
     const disp = dispRef.current;
 
-    // 1. Right-click External Influence diamond -> Influence context menu (or direct remove fallback)
+    // 1. Right-click External Influence diamond -> select it into SelectionDock
     if (live.influences.length > 0 && (curProj === "space" || curProj === "belief")) {
       for (let idx = live.influences.length - 1; idx >= 0; idx--) {
         const inf = live.influences[idx];
@@ -2532,32 +2533,47 @@ export function FieldCanvas({
             ? toScreen(inf.bx * BELIEF_PLANE_R, -inf.by * BELIEF_PLANE_R, vp)
             : toScreen(inf.x, inf.y, vp);
         if (Math.hypot(px - ix, py - iy) <= 24) {
-          if (onOpenContextMenu) {
-            onOpenContextMenu({ kind: "influence", x: e.clientX, y: e.clientY, influenceId: inf.id });
-          } else {
-            onRemoveInfluence?.(inf.id);
-          }
+          onOpenContextMenu?.(null);
+          onSelectEntity?.({ kind: "influence", id: inf.id });
           return;
         }
       }
     }
 
-    // 2. Right-click a mind -> preserve multi-selection if already inside it, else focus this mind & open menu!
-    for (const a of live.agents) {
-      if (!a.alive) continue;
-      const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
-      if (Math.hypot(px - ax, py - ay) <= 22) {
-        const curSel = uiRef.current.selectedIds;
-        const targets = curSel.includes(a.id) && curSel.length > 1 ? curSel : [a.id];
-        if (!curSel.includes(a.id)) {
-          onSelect(a.id, false);
-        }
-        onOpenContextMenu?.({ kind: "agents", x: e.clientX, y: e.clientY, agentIds: targets });
+    // 1B. Right-click active Predator or Reality beacon -> select it into SelectionDock
+    if (live.beacon.active && (curProj === "space" || curProj === "belief")) {
+      const [bx, by] =
+        curProj === "space"
+          ? toScreen(live.beacon.x, live.beacon.y, vp)
+          : live.beacon.mode === "predator"
+            ? toScreen(live.beacon.predBx * BELIEF_PLANE_R, -live.beacon.predBy * BELIEF_PLANE_R, vp)
+            : toScreen(
+                live.beacon.targetBx * BELIEF_PLANE_R,
+                -live.beacon.targetBy * BELIEF_PLANE_R,
+                vp,
+              );
+      if (Math.hypot(px - bx, py - by) <= (curProj === "space" ? 28 : 22)) {
+        onOpenContextMenu?.(null);
+        onSelectEntity?.({ kind: live.beacon.mode });
         return;
       }
     }
 
-    // 3. Right-click empty canvas -> World context menu (place influence here, select all, reset priors!)
+    // 2. Right-click an agent -> preserve multi-selection if already selected, else select into SelectionDock
+    for (const a of live.agents) {
+      if (!a.alive) continue;
+      const [ax, ay] = toScreen(disp.x[a.id], disp.y[a.id], vp);
+      if (Math.hypot(px - ax, py - ay) <= 22) {
+        onOpenContextMenu?.(null);
+        const curSel = uiRef.current.selectedIds;
+        if (!curSel.includes(a.id)) {
+          onSelect(a.id, false);
+        }
+        return;
+      }
+    }
+
+    // 3. Right-click empty canvas -> compact canvas menu
     const [wx, wy] = toWorld(px, py, vp);
     onOpenContextMenu?.({
       kind: "canvas",

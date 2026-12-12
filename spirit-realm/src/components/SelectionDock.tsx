@@ -1,6 +1,9 @@
+import { useEffect, useRef, useState } from "react";
 import {
   beliefVecColor,
+  confidenceToSigma2,
   hasCustomAgentOverrides,
+  sigma2ToConfidence,
   type AgentContextAction,
   type AgentOverridePatch,
   type FieldAgent,
@@ -25,6 +28,8 @@ interface Props {
   onSelectIds: (ids: number[]) => void;
   onSetOverrides: (ids: number[], patch: AgentOverridePatch) => void;
   onAgentAction: (ids: number[], action: AgentContextAction) => void;
+  onDragConfidence: (ids: number[] | null, confidence?: number) => void;
+  onPinConfidence: (ids: number[], pinned: boolean, confidence?: number) => void;
   onChangeParams: (patch: Partial<FieldParams>) => void;
   onTriggerEvent: (kind: FieldEventKind) => void;
   onSetBeaconTarget: (bx: number, by: number) => void;
@@ -192,6 +197,142 @@ function certaintyWord(sigma2: number): string {
   return "Unsure";
 }
 
+function LiveConfidenceSlider({
+  targets,
+  targetIds,
+  onDragConfidence,
+  onPinConfidence,
+}: {
+  targets: FieldAgent[];
+  targetIds: number[];
+  onDragConfidence: (ids: number[] | null, confidence?: number) => void;
+  onPinConfidence: (ids: number[], pinned: boolean, confidence?: number) => void;
+}) {
+  const [dragVal, setDragVal] = useState<number | null>(null);
+  const draggingRef = useRef(false);
+  const pointerDraggingRef = useRef(false);
+
+  // Release engine drag cleanly on window pointerup/cancel or component unmount
+  useEffect(() => {
+    const release = () => {
+      if (!draggingRef.current) return;
+      draggingRef.current = false;
+      pointerDraggingRef.current = false;
+      setDragVal(null);
+      onDragConfidence(null);
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      if (draggingRef.current) {
+        draggingRef.current = false;
+        pointerDraggingRef.current = false;
+        onDragConfidence(null);
+      }
+    };
+  }, [onDragConfidence]);
+
+  const confValues = targets.map((a) => sigma2ToConfidence(a.sigma2));
+  const avgConf = confValues.reduce((s, c) => s + c, 0) / Math.max(1, confValues.length);
+  const spread =
+    confValues.length > 1 ? Math.max(...confValues) - Math.min(...confValues) : 0;
+  const anyPinned = targets.some((a) => a.pinnedSigma2 !== null);
+  const allPinned = targets.every((a) => a.pinnedSigma2 !== null);
+
+  const shownConf = dragVal !== null ? dragVal : avgConf;
+  const shownSig2 = confidenceToSigma2(shownConf);
+  const word = certaintyWord(shownSig2);
+  const valueLabel =
+    dragVal === null && spread > 0.12 ? `~${word}` : word;
+
+  return (
+    <div
+      className={`sr-sel-slider sr-sel-live-conf${anyPinned ? " custom" : ""}${dragVal !== null ? " dragging" : ""}`}
+    >
+      <div className="sr-sel-slider-head">
+        <span className="sr-sel-live-title">
+          <span className="sr-sel-slider-label">Confidence</span>
+          <span
+            className={`sr-sel-live-tag${anyPinned ? " pinned" : ""}`}
+            title={
+              anyPinned
+                ? "Confidence is held fixed instead of updating live"
+                : "Moves live as reality and group trust shift — drag to test a nudge"
+            }
+          >
+            {!anyPinned && <span className="sr-sel-live-dot" aria-hidden="true" />}
+            {allPinned ? "Pinned" : anyPinned ? "Some pinned" : "Live"}
+          </span>
+        </span>
+        <span className="sr-ctx-slider-right">
+          <strong
+            title={`Current confidence: ${Math.round(shownConf * 100)}%`}
+          >
+            {valueLabel}
+          </strong>
+          <button
+            type="button"
+            className={`sr-sel-pin-btn${anyPinned ? " active" : ""}`}
+            onClick={() => {
+              if (anyPinned) {
+                onPinConfidence(targetIds, false);
+              } else {
+                onPinConfidence(targetIds, true, dragVal ?? undefined);
+              }
+            }}
+            title={
+              anyPinned
+                ? "Unpin and let confidence change live again"
+                : "Hold confidence fixed at this level"
+            }
+          >
+            {anyPinned ? "Unpin" : "Pin"}
+          </button>
+        </span>
+      </div>
+      <input
+        type="range"
+        min={0}
+        max={1}
+        step={0.01}
+        value={shownConf}
+        aria-label="Confidence"
+        onPointerDown={() => {
+          draggingRef.current = true;
+          pointerDraggingRef.current = true;
+        }}
+        onChange={(e) => {
+          const v = parseFloat(e.target.value);
+          draggingRef.current = true;
+          setDragVal(v);
+          onDragConfidence(targetIds, v);
+        }}
+        onKeyUp={() => {
+          if (!pointerDraggingRef.current && draggingRef.current) {
+            draggingRef.current = false;
+            setDragVal(null);
+            onDragConfidence(null);
+          }
+        }}
+        onBlur={() => {
+          if (draggingRef.current) {
+            draggingRef.current = false;
+            pointerDraggingRef.current = false;
+            setDragVal(null);
+            onDragConfidence(null);
+          }
+        }}
+      />
+      <div className="sr-ctx-slider-scale">
+        <span>Unsure</span>
+        <span>Certain</span>
+      </div>
+    </div>
+  );
+}
+
 /** Plain role: leader, tier in the hierarchy, or its masking/outcast stage */
 function roleWord(a: FieldAgent, isLeader: boolean): string {
   if (isLeader) return "Leader";
@@ -217,6 +358,8 @@ export function SelectionDock({
   onSelectIds,
   onSetOverrides,
   onAgentAction,
+  onDragConfidence,
+  onPinConfidence,
   onChangeParams,
   onTriggerEvent,
   onSetBeaconTarget,
@@ -601,7 +744,6 @@ export function SelectionDock({
   const confSum = summarize(targets, "conformityCost", params.conformityCost);
   const anyCustom = targets.some(hasCustomAgentOverrides);
 
-  const avgSig2 = targets.reduce((s, a) => s + a.sigma2, 0) / targets.length;
   const avgMask = targets.reduce((s, a) => s + a.maskGap, 0) / targets.length;
 
   const clusterPeers = single
@@ -652,9 +794,6 @@ export function SelectionDock({
           )}
 
           <span className="sr-sel-facts">
-            <span title={`How sure ${targets.length > 1 ? "they are" : "this agent is"} of ${targets.length > 1 ? "their" : "its"} belief (belief variance σ² ${avgSig2.toFixed(2)})`}>
-              <em>Confidence</em> {certaintyWord(avgSig2).toLowerCase()}
-            </span>
             <span title={`Gap between private belief and what is said out loud: ${Math.round(avgMask * 100)}%`}>
               <em>Speech</em>{" "}
               {avgMask < 0.15 ? "matches belief" : `masks belief (${Math.round(avgMask * 100)}%)`}
@@ -676,7 +815,15 @@ export function SelectionDock({
         </div>
       </div>
 
-      {/* Row 2: Full-Width Spacious Per-Node Active Inference Sliders */}
+      {/* Row 2: Live Confidence State Slider (moves live; drag to perturb, or Pin to hold fixed) */}
+      <LiveConfidenceSlider
+        targets={targets}
+        targetIds={targetIds}
+        onDragConfidence={onDragConfidence}
+        onPinConfidence={onPinConfidence}
+      />
+
+      {/* Row 3: Per-Agent Settings Sliders */}
       <div className="sr-sel-sliders">
         <DockSlider
           label="Trust in confident people"
@@ -708,22 +855,6 @@ export function SelectionDock({
       </div>
       <div className="sr-sel-actions">
         <div className="sr-sel-actions-main">
-          <button
-            type="button"
-            className="sr-sel-act"
-            onClick={() => onAgentAction(targetIds, "certainty")}
-            title="Make this agent fully sure of its view for a few seconds"
-          >
-            Make certain
-          </button>
-          <button
-            type="button"
-            className="sr-sel-act"
-            onClick={() => onAgentAction(targetIds, "doubt")}
-            title="Make this agent unsure and soften its view for a few seconds"
-          >
-            Make unsure
-          </button>
           <button
             type="button"
             className="sr-sel-act"

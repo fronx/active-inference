@@ -78,6 +78,8 @@ import {
   FIELD_DIM,
   HASH_CELLS,
   HASH_DIM,
+  LABEL_UNIFORM_BYTES,
+  MAX_GPU_LABELS,
   PREFIX_BLOCKS,
   PREFIX_SUM_ADD_WGSL,
   PREFIX_SUM_BLOCKS_WGSL,
@@ -85,6 +87,7 @@ import {
   RENDER_AGENTS_WGSL,
   RENDER_EDGES_WGSL,
   RENDER_FIELD_WGSL,
+  RENDER_LABELS_WGSL,
   RENDER_UNIFORM_BYTES,
   RENDER_UNIFORM_FLOATS,
   SCATTER_SORT_WGSL,
@@ -912,10 +915,12 @@ export class WebGpuLevel1cEngine {
   private readonly renderFieldPipeline: GPURenderPipeline;
   private readonly renderEdgesPipeline: GPURenderPipeline;
   private readonly renderAgentsPipeline: GPURenderPipeline;
+  private readonly renderLabelsPipeline: GPURenderPipeline;
 
   // Persistent uniform, spatial-hash, field & staging buffers
   private readonly simUniformBuf: GPUBuffer;
   private readonly renderUniformBuf: GPUBuffer;
+  private readonly labelUniformBuf: GPUBuffer;
   private readonly cellCountsBuf: GPUBuffer;
   private readonly cellStartBuf: GPUBuffer;
   private readonly cellEndBuf: GPUBuffer;
@@ -989,6 +994,11 @@ export class WebGpuLevel1cEngine {
   private denseBuildEdgesBG: [GPUBindGroup, GPUBindGroup] | null = null;
   private exactRenderEdgesBG: GPUBindGroup | null = null;
   private exactRenderAgentsBGPair: [GPUBindGroup, GPUBindGroup] | null = null;
+  private exactRenderLabelsBGPair: [GPUBindGroup, GPUBindGroup] | null = null;
+  private exactSelectedIds: number[] = [];
+  private exactLabelCount = 0;
+  private lastLabelKey = "";
+  private readonly labelUniformU32 = new Uint32Array(LABEL_UNIFORM_BYTES / 4);
 
   // CPU mirror state for Exact-Dense mode
   private exactMapPending = false;
@@ -1207,6 +1217,23 @@ export class WebGpuLevel1cEngine {
       primitive: { topology: "triangle-strip" },
     });
 
+    const labelsRenderMod = device.createShaderModule({
+      label: "render_labels",
+      code: RENDER_LABELS_WGSL,
+    });
+    logShaderErrors("render_labels", labelsRenderMod);
+    this.renderLabelsPipeline = device.createRenderPipeline({
+      label: "render_labels_pipe",
+      layout: "auto",
+      vertex: { module: labelsRenderMod, entryPoint: "vs_labels" },
+      fragment: {
+        module: labelsRenderMod,
+        entryPoint: "fs_labels",
+        targets: [alphaBlendTarget],
+      },
+      primitive: { topology: "triangle-strip" },
+    });
+
     // Allocate persistent fixed-size buffers
     this.simUniformBuf = device.createBuffer({
       label: "simUniforms",
@@ -1216,6 +1243,11 @@ export class WebGpuLevel1cEngine {
     this.renderUniformBuf = device.createBuffer({
       label: "renderUniforms",
       size: RENDER_UNIFORM_BYTES,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    this.labelUniformBuf = device.createBuffer({
+      label: "labelUniforms",
+      size: LABEL_UNIFORM_BYTES,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
     });
     const hashBytes = HASH_CELLS * 4;
@@ -1810,6 +1842,20 @@ export class WebGpuLevel1cEngine {
     this.exactRenderAgentsBGPair = [
       this.buildRenderAgentsBGFor(this.agentsABuf, this.denseRingMetaBuf),
       this.buildRenderAgentsBGFor(this.agentsBBuf, this.denseRingMetaBuf),
+    ];
+
+    const mkLabelsBG = (agentsBuf: GPUBuffer): GPUBindGroup =>
+      this.device.createBindGroup({
+        layout: this.renderLabelsPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.renderUniformBuf } },
+          { binding: 1, resource: { buffer: agentsBuf } },
+          { binding: 2, resource: { buffer: this.labelUniformBuf } },
+        ],
+      });
+    this.exactRenderLabelsBGPair = [
+      mkLabelsBG(this.agentsABuf),
+      mkLabelsBG(this.agentsBBuf),
     ];
 
     this.exactRenderEdgesBG = this.device.createBindGroup({
@@ -2631,6 +2677,8 @@ export class WebGpuLevel1cEngine {
 
   public setExactSelection(selectedIds: readonly number[], errorsOn: boolean): void {
     this.exactErrorsOn = errorsOn;
+    this.exactSelectedIds = Array.from(selectedIds);
+    this.lastLabelKey = "";
     if (this.computeMode !== "exact" || !this.denseSelMaskBuf) return;
     this.exactSelMaskCpu.fill(0, 0, this.count);
     for (const id of selectedIds) {
@@ -3618,6 +3666,54 @@ export class WebGpuLevel1cEngine {
     );
     this.device.queue.writeBuffer(this.renderUniformBuf, 0, this.renderUniformF32);
 
+    if (isExact && this.exactRenderLabelsBGPair) {
+      const maxSlots = this.count > 160 ? 2 : MAX_GPU_LABELS;
+      const slotIds: number[] = [];
+      const slotApex: number[] = [];
+      const hasApex =
+        this.latestHierarchyAsym > 0.19 &&
+        this.latestApexId >= 0 &&
+        this.latestApexId < this.count;
+      if (hasApex) {
+        slotIds.push(this.latestApexId);
+        slotApex.push(1);
+      }
+      if (this.exactSelectedIds.length > 0 && slotIds.length < maxSlots) {
+        const focalSel = this.exactSelectedIds[this.exactSelectedIds.length - 1]!;
+        if (focalSel >= 0 && focalSel < this.count && !slotIds.includes(focalSel)) {
+          slotIds.push(focalSel);
+          slotApex.push(0);
+        }
+        if (this.count <= 160) {
+          for (let k = this.exactSelectedIds.length - 2; k >= 0 && slotIds.length < maxSlots; k--) {
+            const id = this.exactSelectedIds[k]!;
+            if (id >= 0 && id < this.count && !slotIds.includes(id)) {
+              slotIds.push(id);
+              slotApex.push(0);
+            }
+          }
+        }
+      }
+      let labelKey = `${slotIds.length}`;
+      for (let k = 0; k < slotIds.length; k++) {
+        labelKey += `|${slotIds[k]}:${slotApex[k]}`;
+      }
+      if (labelKey !== this.lastLabelKey) {
+        this.lastLabelKey = labelKey;
+        this.exactLabelCount = slotIds.length;
+        this.labelUniformU32.fill(0);
+        this.labelUniformU32[0] = slotIds.length;
+        for (let k = 0; k < slotIds.length; k++) {
+          const base = 4 + k * 4;
+          this.labelUniformU32[base] = slotIds[k]!;
+          this.labelUniformU32[base + 1] = slotApex[k]!;
+        }
+        this.device.queue.writeBuffer(this.labelUniformBuf, 0, this.labelUniformU32);
+      }
+    } else {
+      this.exactLabelCount = 0;
+    }
+
     const view = this.acquireRenderView();
     if (!view) return;
     const enc = this.device.createCommandEncoder({ label: "level1c_render" });
@@ -3655,6 +3751,12 @@ export class WebGpuLevel1cEngine {
     pass.setPipeline(this.renderAgentsPipeline);
     pass.setBindGroup(0, agentsBG);
     pass.draw(4, this.count);
+
+    if (isExact && this.exactLabelCount > 0 && this.exactRenderLabelsBGPair) {
+      pass.setPipeline(this.renderLabelsPipeline);
+      pass.setBindGroup(0, this.exactRenderLabelsBGPair[this.exactParity]);
+      pass.draw(4, this.exactLabelCount);
+    }
 
     pass.end();
     this.device.queue.submit([enc.finish()]);
@@ -4723,6 +4825,7 @@ export class WebGpuLevel1cEngine {
     this.agentsBBuf.destroy();
     this.simUniformBuf.destroy();
     this.renderUniformBuf.destroy();
+    this.labelUniformBuf.destroy();
     this.cellCountsBuf.destroy();
     this.cellStartBuf.destroy();
     this.cellEndBuf.destroy();

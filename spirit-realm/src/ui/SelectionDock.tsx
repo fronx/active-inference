@@ -355,18 +355,27 @@ export function SelectionDock({
     );
   }
 
-  const targets = selectedIds
-    .map((id) => snapshot.agents[id])
-    .filter((a): a is RealmAgent => Boolean(a && a.alive));
+  const targets: RealmAgent[] = [];
+  const targetIds: number[] = [];
+  let anyCustom = false;
+  let sumMask = 0;
+  let sumGate = 0;
+  let sumEmp = 0;
+  for (let i = 0; i < selectedIds.length; i++) {
+    const a = snapshot.agents[selectedIds[i]!];
+    if (!a || !a.alive) continue;
+    targets.push(a);
+    targetIds.push(a.id);
+    if (a.hasCustomOverrides) anyCustom = true;
+    sumMask += a.maskGap;
+    sumGate += a.gate;
+    sumEmp += a.empowerment;
+  }
   const isSelecting = targets.length > 0;
-  const targetIds = targets.map((a) => a.id);
   const single = targets.length === 1 ? targets[0]! : null;
-  const anyCustom = targets.some((a) => a.hasCustomOverrides);
-  const avgMask = isSelecting ? targets.reduce((s, a) => s + a.maskGap, 0) / targets.length : 0;
-  const avgGate = isSelecting ? targets.reduce((s, a) => s + a.gate, 0) / targets.length : 0;
-  const avgEmp = isSelecting
-    ? targets.reduce((s, a) => s + a.empowerment, 0) / targets.length
-    : 0;
+  const avgMask = isSelecting ? sumMask / targets.length : 0;
+  const avgGate = isSelecting ? sumGate / targets.length : 0;
+  const avgEmp = isSelecting ? sumEmp / targets.length : 0;
 
   const clusterPeers = single
     ? snapshot.agents

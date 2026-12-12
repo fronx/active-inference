@@ -39,6 +39,18 @@ body,
   cursor: grabbing;
 }
 
+.sr-marquee-box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: none;
+  pointer-events: none;
+  background: rgba(56, 189, 248, 0.10);
+  border: 1.2px solid rgba(56, 189, 248, 0.72);
+  will-change: transform, width, height;
+  z-index: 2;
+}
+
 /* Shared opaque-glass surface (no live backdrop-filter blur over Retina canvas -> zero Metal GPU contention!) */
 .sr-topbar,
 .sr-sidebar,

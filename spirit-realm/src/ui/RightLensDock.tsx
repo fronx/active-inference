@@ -54,7 +54,8 @@ function drawBeliefPip(
   w: number,
   h: number,
   snap: RealmSnapshot,
-  selectedIds: number[],
+  selSet: ReadonlySet<number>,
+  focalSelId: number,
   hitX: Float64Array,
   hitY: Float64Array,
 ) {
@@ -115,7 +116,6 @@ function drawBeliefPip(
   ctx.restore();
 
   const { agents, edges, metrics } = snap;
-  const selSet = new Set(selectedIds);
   const largeCrowd = agents.length > 160;
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
@@ -126,10 +126,14 @@ function drawBeliefPip(
     hitY[i] = clamp(cy - a.by * unitR + Math.sin(jAng) * jRad, 10, h - 10);
   }
 
-  if (!snap.commCut) {
+  if (!snap.commCut && (!largeCrowd || (selSet.size > 0 && selSet.size <= 24))) {
+    let drawnEdges = 0;
     for (const e of edges) {
       if (e.effWeight < 0.2) continue;
-      if (largeCrowd && !selSet.has(e.from) && !selSet.has(e.to)) continue;
+      if (largeCrowd) {
+        if (!selSet.has(e.from) && !selSet.has(e.to)) continue;
+        if (drawnEdges >= 120) break;
+      }
       const aFrom = agents[e.from];
       const aTo = agents[e.to];
       if (!aFrom?.alive || !aTo?.alive) continue;
@@ -139,15 +143,14 @@ function drawBeliefPip(
       ctx.moveTo(hitX[e.from]!, hitY[e.from]!);
       ctx.lineTo(hitX[e.to]!, hitY[e.to]!);
       ctx.stroke();
+      drawnEdges += 1;
     }
   }
 
-  // Mask tethers for selected/masking agents (subsampled cleanly for large crowds)
+  // Mask tethers for selected/masking agents (subsampled & capped cleanly for large crowds)
   const maskStride = largeCrowd ? 6 : 1;
-  for (let i = 0; i < agents.length; i++) {
-    const a = agents[i]!;
-    if (!a.alive || a.maskGap < 0.16) continue;
-    if (maskStride > 1 && i % maskStride !== 0 && !selSet.has(a.id)) continue;
+  let drawnTethers = 0;
+  const drawMaskTether = (a: RealmAgent) => {
     const sxP = clamp(cx + a.sx * unitR, 10, w - 10);
     const syP = clamp(cy - a.sy * unitR, 10, h - 10);
     ctx.save();
@@ -165,6 +168,24 @@ function drawBeliefPip(
     ctx.arc(sxP, syP, 3.2, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
+    drawnTethers += 1;
+  };
+  if (focalSelId >= 0) {
+    const focalAgent = agents[focalSelId];
+    if (focalAgent?.alive && focalAgent.maskGap >= 0.16) {
+      drawMaskTether(focalAgent);
+    }
+  }
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
+    if (!a.alive || a.maskGap < 0.16 || a.id === focalSelId) continue;
+    if (largeCrowd) {
+      if (drawnTethers >= 40) break;
+      if (selSet.size > 32 ? i % maskStride !== 0 : i % maskStride !== 0 && !selSet.has(a.id)) {
+        continue;
+      }
+    }
+    drawMaskTether(a);
   }
 
   if (snap.patch.active) {
@@ -180,17 +201,41 @@ function drawBeliefPip(
   }
 
   const apexPresence = clamp((metrics.hierarchyAsymmetry - 0.18) / 0.22, 0, 1);
-  for (const a of agents) {
+  const compactSelCrowd = largeCrowd && selSet.size > 32;
+  const dotStride = largeCrowd ? Math.max(1, Math.floor(agents.length / 256)) : 1;
+  const compactRingX: number[] = [];
+  const compactRingY: number[] = [];
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
     if (!a.alive) continue;
-    const ax = hitX[a.id]!;
-    const ay = hitY[a.id]!;
     const isSel = selSet.has(a.id);
     const isApex = metrics.apexId === a.id && apexPresence > 0.05;
+    const isFocal = a.id === focalSelId;
+    if (
+      largeCrowd &&
+      !isFocal &&
+      !isApex &&
+      i % dotStride !== 0 &&
+      !(selSet.size > 0 && selSet.size <= 32 && isSel)
+    ) {
+      continue;
+    }
+    const ax = hitX[a.id]!;
+    const ay = hitY[a.id]!;
     if (largeCrowd && !isSel && !isApex && !a.hasCustomOverrides && a.maskGap <= 0.16) {
       ctx.fillStyle = beliefVecColor(a.bx, a.by, 0.88);
       ctx.beginPath();
       ctx.arc(ax, ay, 2.1, 0, Math.PI * 2);
       ctx.fill();
+      continue;
+    }
+    if (compactSelCrowd && isSel && !isFocal && !isApex) {
+      ctx.fillStyle = beliefVecColor(a.bx, a.by, 0.94);
+      ctx.beginPath();
+      ctx.arc(ax, ay, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      compactRingX.push(ax);
+      compactRingY.push(ay);
       continue;
     }
     const r = isApex ? 5.8 : isSel ? 5.2 : largeCrowd ? 3.0 : 4.0;
@@ -227,6 +272,18 @@ function drawBeliefPip(
     ctx.lineWidth = isSel ? 1.8 : 1.05;
     ctx.stroke();
   }
+  if (compactRingX.length > 0) {
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    for (let k = 0; k < compactRingX.length; k++) {
+      const rx = compactRingX[k]!;
+      const ry = compactRingY[k]!;
+      ctx.moveTo(rx + 2.6, ry);
+      ctx.arc(rx, ry, 2.6, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+  }
 }
 
 function drawTreePip(
@@ -235,6 +292,8 @@ function drawTreePip(
   h: number,
   snap: RealmSnapshot,
   selectedIds: number[],
+  selSet: ReadonlySet<number>,
+  focalSelId: number,
   hitX: Float64Array,
   hitY: Float64Array,
 ) {
@@ -242,7 +301,6 @@ function drawTreePip(
   ctx.fillRect(0, 0, w, h);
 
   const { agents, edges, metrics } = snap;
-  const selSet = new Set(selectedIds);
   const N = agents.length;
   const largeCrowd = N > 160;
   hitX.fill(-999, 0, N);
@@ -271,12 +329,39 @@ function drawTreePip(
     const cy = h * 0.5;
     const ringR = Math.min(w, h) * 0.35;
     const flatMax = largeCrowd ? 64 : N;
-    const flatStep = largeCrowd ? Math.max(1, Math.floor(N / flatMax)) : 1;
     const visibleFlat: number[] = [];
-    for (let i = 0; i < N; i++) {
-      if (!agents[i]?.alive) continue;
-      if (!largeCrowd || i % flatStep === 0 || selSet.has(i) || i === metrics.apexId) {
-        visibleFlat.push(i);
+    if (!largeCrowd) {
+      for (let i = 0; i < N; i++) {
+        if (agents[i]?.alive) visibleFlat.push(i);
+      }
+    } else {
+      const flatPicked = new Set<number>();
+      if (metrics.apexId >= 0 && agents[metrics.apexId]?.alive) {
+        visibleFlat.push(metrics.apexId);
+        flatPicked.add(metrics.apexId);
+      }
+      if (focalSelId >= 0 && agents[focalSelId]?.alive && !flatPicked.has(focalSelId)) {
+        visibleFlat.push(focalSelId);
+        flatPicked.add(focalSelId);
+      }
+      if (selectedIds.length > 0) {
+        const selCap = 32;
+        const selStep = Math.max(1, Math.floor(selectedIds.length / selCap));
+        for (let k = 0; k < selectedIds.length && visibleFlat.length < 34; k += selStep) {
+          const id = selectedIds[k]!;
+          if (agents[id]?.alive && !flatPicked.has(id)) {
+            visibleFlat.push(id);
+            flatPicked.add(id);
+          }
+        }
+      }
+      const rem = Math.max(1, flatMax - visibleFlat.length);
+      const step = Math.max(1, Math.floor(N / rem));
+      for (let i = 0; i < N && visibleFlat.length < flatMax; i += step) {
+        if (agents[i]?.alive && !flatPicked.has(i)) {
+          visibleFlat.push(i);
+          flatPicked.add(i);
+        }
       }
     }
     const flatCount = Math.max(1, visibleFlat.length);
@@ -287,10 +372,14 @@ function drawTreePip(
       hitY[id] = cy + Math.sin(ang) * ringR;
     }
 
-    if (!snap.commCut && (!largeCrowd || selectedIds.length > 0)) {
+    if (!snap.commCut && (!largeCrowd || (selSet.size > 0 && selSet.size <= 24))) {
+      let flatEdges = 0;
       for (const e of edges) {
         if (hitX[e.from]! < 0 || hitX[e.to]! < 0) continue;
-        if (largeCrowd && !selSet.has(e.from) && !selSet.has(e.to)) continue;
+        if (largeCrowd) {
+          if (!selSet.has(e.from) && !selSet.has(e.to)) continue;
+          if (flatEdges >= 80) break;
+        }
         ctx.strokeStyle = beliefVecColor(
           0.5 * (agents[e.from]!.sx + agents[e.to]!.sx),
           0.5 * (agents[e.from]!.sy + agents[e.to]!.sy),
@@ -301,6 +390,7 @@ function drawTreePip(
         ctx.moveTo(hitX[e.from]!, hitY[e.from]!);
         ctx.lineTo(hitX[e.to]!, hitY[e.to]!);
         ctx.stroke();
+        flatEdges += 1;
       }
     }
 
@@ -345,24 +435,40 @@ function drawTreePip(
     if (largeCrowd && rawRow.length > 20) {
       const picked: number[] = [];
       const pickedSet = new Set<number>();
-      let customKeep = 0;
-      for (const id of rawRow) {
-        const a = agents[id]!;
-        if (selSet.has(id) || id === metrics.apexId || (a.hasCustomOverrides && customKeep < 4)) {
+      const rowSel: number[] = [];
+      const pushRowId = (id: number) => {
+        if (!pickedSet.has(id)) {
           picked.push(id);
           pickedSet.add(id);
-          if (a.hasCustomOverrides) customKeep += 1;
+        }
+      };
+      for (const id of rawRow) {
+        if (id === metrics.apexId || id === focalSelId) {
+          pushRowId(id);
+        } else if (selSet.has(id)) {
+          rowSel.push(id);
+        }
+      }
+      if (rowSel.length > 0 && picked.length < 20) {
+        const selMax = Math.min(12, 20 - picked.length);
+        const selStep = Math.max(1, Math.floor(rowSel.length / selMax));
+        for (let k = 0; k < rowSel.length && picked.length < 20 && k < selStep * selMax; k += selStep) {
+          pushRowId(rowSel[k]!);
+        }
+      }
+      let customKeep = 0;
+      for (let k = 0; k < rawRow.length && picked.length < 20 && customKeep < 4; k++) {
+        const id = rawRow[k]!;
+        if (agents[id]!.hasCustomOverrides && !pickedSet.has(id)) {
+          pushRowId(id);
+          customKeep += 1;
         }
       }
       const remaining = Math.max(0, 20 - picked.length);
       if (remaining > 0) {
         const step = Math.max(1, Math.floor(rawRow.length / remaining));
         for (let idx = 0; idx < rawRow.length && picked.length < 20; idx += step) {
-          const id = rawRow[idx]!;
-          if (!pickedSet.has(id)) {
-            picked.push(id);
-            pickedSet.add(id);
-          }
+          pushRowId(rawRow[idx]!);
         }
       }
       row = picked;
@@ -511,6 +617,13 @@ export function RightLensDock({
     null,
   );
   const frameModRef = useRef(0);
+  const selSetCacheRef = useRef<{ ids: number[]; set: Set<number> }>({ ids: [], set: new Set() });
+  const lastDrawnPipRef = useRef<{
+    snap: RealmSnapshot | null;
+    selIds: number[] | null;
+    bOpen: boolean;
+    tOpen: boolean;
+  }>({ snap: null, selIds: null, bOpen: false, tOpen: false });
   const uiRef = useRef({
     selectedIds,
     beliefOpen: openSections.belief,
@@ -526,6 +639,12 @@ export function RightLensDock({
   const drawPipsNow = useCallback((snap: RealmSnapshot) => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const { selectedIds: selIds, beliefOpen: bOpen, treeOpen: tOpen } = uiRef.current;
+    lastDrawnPipRef.current = { snap, selIds, bOpen, tOpen };
+    if (selSetCacheRef.current.ids !== selIds) {
+      selSetCacheRef.current = { ids: selIds, set: new Set(selIds) };
+    }
+    const selSet = selSetCacheRef.current.set;
+    const focalSelId = selIds.length > 0 ? selIds[selIds.length - 1]! : -1;
     const bHX = ensureLen(beliefHitX, snap.agents.length);
     const bHY = ensureLen(beliefHitY, snap.agents.length);
     const tHX = ensureLen(treeHitX, snap.agents.length);
@@ -542,7 +661,7 @@ export function RightLensDock({
       const ctx = c.getContext("2d", { alpha: false });
       if (ctx) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawBeliefPip(ctx, PIP_W, BELIEF_H, snap, selIds, bHX, bHY);
+        drawBeliefPip(ctx, PIP_W, BELIEF_H, snap, selSet, focalSelId, bHX, bHY);
       }
     }
 
@@ -557,14 +676,15 @@ export function RightLensDock({
       const ctx = c.getContext("2d", { alpha: false });
       if (ctx) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawTreePip(ctx, PIP_W, TREE_H, snap, selIds, tHX, tHY);
+        drawTreePip(ctx, PIP_W, TREE_H, snap, selIds, selSet, focalSelId, tHX, tHY);
       }
     }
   }, []);
 
   const drawPips = useCallback(
     (snap: RealmSnapshot) => {
-      frameModRef.current = (frameModRef.current + 1) % 2;
+      const mod = snap.agents.length > 160 ? 3 : 2;
+      frameModRef.current = (frameModRef.current + 1) % mod;
       if (frameModRef.current !== 0) return;
       drawPipsNow(snap);
     },
@@ -577,6 +697,15 @@ export function RightLensDock({
   }, [drawPips, registerPipDraw]);
 
   useEffect(() => {
+    const prev = lastDrawnPipRef.current;
+    if (
+      prev.snap === snapshot &&
+      prev.selIds === selectedIds &&
+      prev.bOpen === openSections.belief &&
+      prev.tOpen === openSections.tree
+    ) {
+      return;
+    }
     drawPipsNow(snapshot);
   }, [drawPipsNow, snapshot, selectedIds, openSections.belief, openSections.tree]);
 
@@ -690,11 +819,11 @@ export function RightLensDock({
   const beliefOnMain = projection === "belief";
   const treeOnMain = projection === "tree";
 
-  // Incoming & outgoing trust lists for focal agent
+  // Incoming & outgoing trust lists for focal agent (only when Mind inspector is open)
   const N = snapshot.agents.length;
   const outgoing: Array<{ id: number; w: number; logRatio: number }> = [];
   const incoming: Array<{ id: number; w: number; asym: number }> = [];
-  if (!snapshot.commCut && !isMulti) {
+  if (openSections.mind && !snapshot.commCut && !isMulti) {
     for (let j = 0; j < N; j++) {
       if (j === a.id) continue;
       const other = snapshot.agents[j];

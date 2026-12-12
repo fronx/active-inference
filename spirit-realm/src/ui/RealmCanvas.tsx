@@ -452,7 +452,10 @@ export function RealmCanvas({
   });
   const latestSnapRef = useRef<RealmSnapshot>(snapshot);
   const lastDrawnSnapRef = useRef<RealmSnapshot | null>(null);
+  const lastDrawnSelIdsRef = useRef<number[] | null>(null);
   const lastDrawnOverlayKeyRef = useRef<string>("");
+  const selSetCacheRef = useRef<{ ids: number[]; set: Set<number> }>({ ids: [], set: new Set() });
+  const marqueeElRef = useRef<HTMLDivElement | null>(null);
   const uiRef = useRef({
     selectedIds,
     selectedEntity,
@@ -556,6 +559,13 @@ export function RealmCanvas({
     return () => ro.disconnect();
   }, []);
 
+  const getSelSet = useCallback((ids: number[]): Set<number> => {
+    if (selSetCacheRef.current.ids !== ids) {
+      selSetCacheRef.current = { ids, set: new Set(ids) };
+    }
+    return selSetCacheRef.current.set;
+  }, []);
+
   const drawFrame = useCallback((snap: RealmSnapshot) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -579,9 +589,10 @@ export function RealmCanvas({
       exactGpuMode: isExactGpuMode,
       webGpuReady: isWebGpuReady,
     } = uiRef.current;
-    lastDrawnOverlayKeyRef.current = `${selIds.join(",")}|${selEnt?.kind ?? ""}|${forcesOn ? 1 : 0}|${errorsOn ? 1 : 0}|${curProj}|${pActive ? 1 : 0}|${pRadius}|${pBx}|${pBy}|${isGpuMode ? 1 : 0}|${isExactGpuMode ? 1 : 0}|${isWebGpuReady ? 1 : 0}`;
+    lastDrawnSelIdsRef.current = selIds;
+    lastDrawnOverlayKeyRef.current = `${selEnt?.kind ?? ""}|${forcesOn ? 1 : 0}|${errorsOn ? 1 : 0}|${curProj}|${pActive ? 1 : 0}|${pRadius}|${pBx}|${pBy}|${isGpuMode ? 1 : 0}|${isExactGpuMode ? 1 : 0}|${isWebGpuReady ? 1 : 0}`;
 
-    const selSet = new Set(selIds);
+    const selSet = getSelSet(selIds);
     const hasSel = selSet.size > 0;
     const hasAnyDockSel = hasSel || selEnt !== null;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -837,10 +848,7 @@ export function RealmCanvas({
       clusters.length === 0 &&
       membranesRef.current.items.length === 0 &&
       !forcesOn &&
-      !(pActive && cursorScreenRef.current) &&
-      !marqueeRef.current.active &&
-      !hasSel &&
-      !(metrics.hierarchyAsymmetry > 0.19)
+      !(pActive && cursorScreenRef.current)
     ) {
       if (overlayHasInkRef.current) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1350,82 +1358,70 @@ export function RealmCanvas({
       });
       }
 
-      // Overlay crisp 2D interactive rings (when not rendered on GPU) + #id labels
-      const zoomScaleExact = clamp(Math.sqrt(vp.scale / 360), 0.72, 1.35);
-      for (let i = 0; i < N; i++) {
-        const a = agents[i]!;
-        if (!a.alive) continue;
-        const isApex = metrics.apexId === a.id && metrics.hierarchyAsymmetry > 0.19;
-        const isSel = selSet.has(a.id);
-        if (useDirectExactGpu) {
-          if (!isSel && !isApex) continue;
+      // Overlay crisp 2D interactive rings + #id labels (when using external/non-direct GPU path; Direct Exact GPU renders rings in shader & labels in HTML badges)
+      if (!useDirectExactGpu) {
+        for (let i = 0; i < N; i++) {
+          const a = agents[i]!;
+          if (!a.alive) continue;
+          const isApex = metrics.apexId === a.id && metrics.hierarchyAsymmetry > 0.19;
+          const isSel = selSet.has(a.id);
+          if (!isSel && !isApex && !a.isBeliefPinned && a.realityStrain <= 0.18 && !a.hasCustomOverrides) {
+            continue;
+          }
           const [ax, ay] = toScreen(disp.x[i]!, disp.y[i]!, vp);
-          const baseR =
-            N > 160
-              ? clamp(Math.max(2.6, 0.105 * vp.scale * 0.78), 2.6, 8.8) * (isApex ? 12.5 / 9.4 : 11.2 / 9.4)
-              : (isApex ? 12.5 : 11.2) * zoomScaleExact;
-          ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
-          ctx.fillStyle = "rgba(241, 245, 249, 0.85)";
-          ctx.textAlign = "center";
-          ctx.fillText(`#${a.id}`, ax, ay + baseR + 13);
-          continue;
+          const baseR = (isApex ? 12.5 : isSel ? 11.2 : 9.4) * zoomScaleR;
+          ctx.save();
+          if (isSel) {
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.arc(ax, ay, baseR + 5.0, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          if (isApex) {
+            ctx.strokeStyle = "#fbbf24";
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.arc(ax, ay, baseR + 3.4, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          if (a.isBeliefPinned) {
+            ctx.setLineDash([3, 2]);
+            ctx.strokeStyle = `rgba(251, 191, 36, ${(0.55 + 0.45 * pulse).toFixed(2)})`;
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.arc(ax, ay, baseR + 6.4, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          } else if (a.realityStrain > 0.18) {
+            const strong = a.realityStrain > 0.45;
+            ctx.setLineDash([3, 2]);
+            ctx.strokeStyle = strong
+              ? `rgba(251, 113, 133, ${(0.45 + 0.45 * pulse).toFixed(2)})`
+              : `rgba(251, 191, 36, ${(0.42 + 0.42 * pulse).toFixed(2)})`;
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(ax, ay, baseR + 5.8, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          if (a.hasCustomOverrides) {
+            ctx.setLineDash([2, 2]);
+            ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.arc(ax, ay, baseR + 6.8, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          if (isSel || isApex) {
+            ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
+            ctx.fillStyle = "rgba(241, 245, 249, 0.85)";
+            ctx.textAlign = "center";
+            ctx.fillText(`#${a.id}`, ax, ay + baseR + 13);
+          }
+          ctx.restore();
         }
-        if (!isSel && !isApex && !a.isBeliefPinned && a.realityStrain <= 0.18 && !a.hasCustomOverrides) {
-          continue;
-        }
-        const [ax, ay] = toScreen(disp.x[i]!, disp.y[i]!, vp);
-        const baseR = (isApex ? 12.5 : isSel ? 11.2 : 9.4) * zoomScaleR;
-        ctx.save();
-        if (isSel) {
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.arc(ax, ay, baseR + 5.0, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        if (isApex) {
-          ctx.strokeStyle = "#fbbf24";
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.arc(ax, ay, baseR + 3.4, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        if (a.isBeliefPinned) {
-          ctx.setLineDash([3, 2]);
-          ctx.strokeStyle = `rgba(251, 191, 36, ${(0.55 + 0.45 * pulse).toFixed(2)})`;
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.arc(ax, ay, baseR + 6.4, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        } else if (a.realityStrain > 0.18) {
-          const strong = a.realityStrain > 0.45;
-          ctx.setLineDash([3, 2]);
-          ctx.strokeStyle = strong
-            ? `rgba(251, 113, 133, ${(0.45 + 0.45 * pulse).toFixed(2)})`
-            : `rgba(251, 191, 36, ${(0.42 + 0.42 * pulse).toFixed(2)})`;
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.arc(ax, ay, baseR + 5.8, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-        if (a.hasCustomOverrides) {
-          ctx.setLineDash([2, 2]);
-          ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
-          ctx.lineWidth = 1.3;
-          ctx.beginPath();
-          ctx.arc(ax, ay, baseR + 6.8, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-        if (isSel || isApex) {
-          ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
-          ctx.fillStyle = "rgba(241, 245, 249, 0.85)";
-          ctx.textAlign = "center";
-          ctx.fillText(`#${a.id}`, ax, ay + baseR + 13);
-        }
-        ctx.restore();
       }
     } else {
       // 6. Canvas 2D Fallback Peer Trust & Deference Edges (or Predictive Silence Error Pipes)
@@ -1628,23 +1624,7 @@ export function RealmCanvas({
       ctx.stroke();
       ctx.restore();
     }
-
-    // 10. Marquee Box Select
-    const mq = marqueeRef.current;
-    if (mq.active) {
-      const rx = Math.min(mq.x0, mq.x1);
-      const ry = Math.min(mq.y0, mq.y1);
-      const rw = Math.abs(mq.x1 - mq.x0);
-      const rh = Math.abs(mq.y1 - mq.y0);
-      ctx.save();
-      ctx.fillStyle = "rgba(56, 189, 248, 0.10)";
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.72)";
-      ctx.lineWidth = 1.2;
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeRect(rx, ry, rw, rh);
-      ctx.restore();
-    }
-  }, []);
+  }, [getSelSet]);
 
   useEffect(() => {
     registerDraw?.(drawFrame);
@@ -1670,8 +1650,12 @@ export function RealmCanvas({
   }, [registerScreenToWorld]);
 
   useEffect(() => {
-    const key = `${selectedIds.join(",")}|${selectedEntity?.kind ?? ""}|${showForces ? 1 : 0}|${showErrors ? 1 : 0}|${projection}|${paintActive ? 1 : 0}|${paintRadius}|${paintBx}|${paintBy}|${gpuMode ? 1 : 0}|${exactGpuMode ? 1 : 0}|${webGpuReady ? 1 : 0}`;
-    if (lastDrawnSnapRef.current === snapshot && lastDrawnOverlayKeyRef.current === key) {
+    const key = `${selectedEntity?.kind ?? ""}|${showForces ? 1 : 0}|${showErrors ? 1 : 0}|${projection}|${paintActive ? 1 : 0}|${paintRadius}|${paintBx}|${paintBy}|${gpuMode ? 1 : 0}|${exactGpuMode ? 1 : 0}|${webGpuReady ? 1 : 0}`;
+    if (
+      lastDrawnSnapRef.current === snapshot &&
+      lastDrawnSelIdsRef.current === selectedIds &&
+      lastDrawnOverlayKeyRef.current === key
+    ) {
       return;
     }
     drawFrame(snapshot);
@@ -1726,8 +1710,8 @@ export function RealmCanvas({
     if (!snap.commCut) {
       const selIds = uiRef.current.selectedIds;
       const largeN = snap.agents.length > 160;
-      if (!largeN || selIds.length > 0) {
-        const selSet = largeN ? new Set(selIds) : null;
+      if (!largeN || (selIds.length > 0 && selIds.length <= 16)) {
+        const selSet = largeN ? getSelSet(selIds) : null;
         let bestEdge: { from: number; to: number; branch: boolean; d: number } | null = null;
         for (const e of snap.edges) {
           if (e.effWeight < 0.22) continue;
@@ -1887,7 +1871,18 @@ export function RealmCanvas({
     if (marqueeRef.current.active) {
       marqueeRef.current.x1 = sx;
       marqueeRef.current.y1 = sy;
-      drawFrame(latestSnapRef.current);
+      const mqEl = marqueeElRef.current;
+      if (mqEl) {
+        const mq = marqueeRef.current;
+        const rx = Math.round(Math.min(mq.x0, mq.x1));
+        const ry = Math.round(Math.min(mq.y0, mq.y1));
+        const rw = Math.round(Math.abs(mq.x1 - mq.x0));
+        const rh = Math.round(Math.abs(mq.y1 - mq.y0));
+        mqEl.style.display = "block";
+        mqEl.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+        mqEl.style.width = `${rw}px`;
+        mqEl.style.height = `${rh}px`;
+      }
       pendingHoverPosRef.current = null;
       return;
     }
@@ -1982,6 +1977,9 @@ export function RealmCanvas({
     if (marqueeRef.current.active) {
       const mq = marqueeRef.current;
       mq.active = false;
+      if (marqueeElRef.current) {
+        marqueeElRef.current.style.display = "none";
+      }
       const xMin = Math.min(mq.x0, mq.x1);
       const xMax = Math.max(mq.x0, mq.x1);
       const yMin = Math.min(mq.y0, mq.y1);
@@ -2101,6 +2099,7 @@ export function RealmCanvas({
         onWheel={handleWheel}
         onContextMenu={handleContextMenu}
       />
+      <div ref={marqueeElRef} className="sr-marquee-box" aria-hidden="true" />
 
       {(Math.abs(camUi.zoom - 1) > 0.04 || camUi.moved) && (
         <button

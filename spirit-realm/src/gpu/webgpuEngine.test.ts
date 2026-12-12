@@ -130,6 +130,9 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(LEVEL1C_WGSL_SHADERS.renderAgents).toContain("fn vs_agents(");
     expect(LEVEL1C_WGSL_SHADERS.renderAgents).toContain("fn fs_agents(");
     expect(LEVEL1C_WGSL_SHADERS.renderAgents).toContain("fn sdMorphMind(");
+    expect(LEVEL1C_WGSL_SHADERS.renderLabels).toContain("fn vs_labels(");
+    expect(LEVEL1C_WGSL_SHADERS.renderLabels).toContain("fn fs_labels(");
+    expect(LEVEL1C_WGSL_SHADERS.renderLabels).toContain("fn glyphMask5x7(");
 
     // Constants embedded inside WGSL match TS constants
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain(`const HASH_DIM: u32 = ${HASH_DIM}u;`);
@@ -137,13 +140,18 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain(`const MAX_NEIGHBORS: u32 = ${MAX_NEIGHBORS}u;`);
     expect(LEVEL1C_WGSL_SHADERS.renderField).toContain(`const FIELD_DIM: u32 = ${FIELD_DIM}u;`);
 
-    // Balanced braces & no module-scope `const ... : array<` that breaks Tint dynamic indexing
+    // Balanced braces, zero WGSL reserved keywords & no module-scope `const ... : array<` that breaks Tint dynamic indexing
     for (const [name, src] of Object.entries(LEVEL1C_WGSL_SHADERS)) {
-      const opens = (src.match(/\{/g) ?? []).length;
-      const closes = (src.match(/\}/g) ?? []).length;
+      const noComments = src.replace(/\/\/[^\n]*/g, "");
+      const opens = (noComments.match(/\{/g) ?? []).length;
+      const closes = (noComments.match(/\}/g) ?? []).length;
       expect(opens, `${name} must have balanced braces`).toBe(closes);
-      expect(src, `${name} must not declare module-scope const arrays`).not.toMatch(
+      expect(noComments, `${name} must not declare module-scope const arrays`).not.toMatch(
         /\bconst\s+[A-Z0-9_]+\s*:\s*array</,
+      );
+      expect(noComments, `${name} must not use WGSL reserved identifier 'meta'`).not.toMatch(/\bmeta\b/);
+      expect(noComments.trimEnd(), `${name} must return after discard rather than ending a function on discard;`).not.toMatch(
+        /discard\s*;\s*\}$/,
       );
     }
 

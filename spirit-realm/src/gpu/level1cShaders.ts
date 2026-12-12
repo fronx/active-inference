@@ -39,6 +39,10 @@ export const SIM_UNIFORM_FLOATS = 60;
 export const RENDER_UNIFORM_BYTES = 112;
 export const RENDER_UNIFORM_FLOATS = 28;
 
+/** Bytes in `LabelUniforms` (`meta: vec4<u32>` + `8 x vec4<u32>` slots = 144 bytes). */
+export const LABEL_UNIFORM_BYTES = 144;
+export const MAX_GPU_LABELS = 8;
+
 /** Bitflags packed into `SimUniforms.u0.z`. */
 export const SIM_FLAG_LOOP_ENABLED = 1 << 0;
 export const SIM_FLAG_COMM_CUT = 1 << 1;
@@ -1809,6 +1813,181 @@ fn fs_agents(vIn: VsOut) -> @location(0) vec4<f32> {
 }
 `;
 
+// ---------------------------------------------------------------------------
+// 11. Render Pass C: Crisp WebGPU Bitmap `#id` Labels (0 DOM layers, 1 storage)
+// ---------------------------------------------------------------------------
+export const RENDER_LABELS_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+${WGSL_RENDER_UNIFORMS}
+
+struct LabelUniforms {
+  header: vec4<u32>,              // labelCount, pad, pad, pad
+  slots: array<vec4<u32>, ${MAX_GPU_LABELS}>, // agentId, isApex, pad, pad
+};
+
+@group(0) @binding(0) var<uniform> ren: RenderUniforms;
+@group(0) @binding(1) var<storage, read> agents: array<Agent>;
+@group(0) @binding(2) var<uniform> labels: LabelUniforms;
+
+struct LabelVsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uvPx: vec2<f32>,
+  @location(1) @interpolate(flat) info: vec4<u32>, // agentId, nDigits, isApex, pad
+};
+
+@vertex
+fn vs_labels(
+  @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) iid: u32,
+) -> LabelVsOut {
+  var corners = array<vec2<f32>, 4>(
+    vec2<f32>(0.0, 0.0),
+    vec2<f32>(1.0, 0.0),
+    vec2<f32>(0.0, 1.0),
+    vec2<f32>(1.0, 1.0),
+  );
+
+  var out: LabelVsOut;
+  let labelCount = min(labels.header.x, ${MAX_GPU_LABELS}u);
+  let totalAgents = u32(max(ren.r2.y, 0.0));
+  if (iid >= labelCount) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.uvPx = vec2<f32>(0.0, 0.0);
+    out.info = vec4<u32>(0u, 1u, 0u, 0u);
+    return out;
+  }
+
+  let slot = labels.slots[iid];
+  let agentId = slot.x;
+  let isApex = slot.y != 0u;
+  if (agentId >= totalAgents) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.uvPx = vec2<f32>(0.0, 0.0);
+    out.info = vec4<u32>(0u, 1u, 0u, 0u);
+    return out;
+  }
+
+  let a = agents[agentId];
+  let vw = max(ren.r0.x, 1.0);
+  let vh = max(ren.r0.y, 1.0);
+  let vpCx = ren.r0.z;
+  let vpCy = ren.r0.w;
+  let worldScale = max(ren.r1.x, 1e-4);
+
+  let cx = vpCx + a.posVel.x * worldScale;
+  let cy = vpCy + a.posVel.y * worldScale;
+  let baseR = ren.r2.x;
+  let corePx = baseR * select(11.2 / 9.4, 12.5 / 9.4, isApex);
+
+  var nDigits: u32 = 1u;
+  if (agentId >= 1000u) {
+    nDigits = 4u;
+  } else if (agentId >= 100u) {
+    nDigits = 3u;
+  } else if (agentId >= 10u) {
+    nDigits = 2u;
+  }
+
+  let charStep = 6.2;
+  let quadW = f32(1u + nDigits) * charStep + 3.0;
+  let quadH = 11.0;
+  let leftPx = cx - quadW * 0.5;
+  let topPx = cy + corePx + 4.5;
+
+  let uv = corners[vid] * vec2<f32>(quadW, quadH);
+  let sx = leftPx + uv.x;
+  let sy = topPx + uv.y;
+  let ndcX = (sx / vw) * 2.0 - 1.0;
+  let ndcY = 1.0 - (sy / vh) * 2.0;
+
+  out.pos = vec4<f32>(ndcX, ndcY, 0.0, 1.0);
+  out.uvPx = uv;
+  out.info = vec4<u32>(agentId, nDigits, select(0u, 1u, isApex), 0u);
+  return out;
+}
+
+// 5x7 monospace bitmap font: .x = rows 0..3 (5 bits/row), .y = rows 4..6 (5 bits/row), bit (4 - col)
+fn glyphMask5x7(ch: u32) -> vec2<u32> {
+  switch (ch) {
+    case 0u: { return vec2<u32>(14u | (17u << 5u) | (19u << 10u) | (21u << 15u), 25u | (17u << 5u) | (14u << 10u)); }
+    case 1u: { return vec2<u32>(4u  | (12u << 5u) | (4u  << 10u) | (4u  << 15u), 4u  | (4u  << 5u) | (14u << 10u)); }
+    case 2u: { return vec2<u32>(14u | (17u << 5u) | (1u  << 10u) | (6u  << 15u), 8u  | (16u << 5u) | (31u << 10u)); }
+    case 3u: { return vec2<u32>(14u | (17u << 5u) | (1u  << 10u) | (6u  << 15u), 1u  | (17u << 5u) | (14u << 10u)); }
+    case 4u: { return vec2<u32>(2u  | (6u  << 5u) | (10u << 10u) | (18u << 15u), 31u | (2u  << 5u) | (2u  << 10u)); }
+    case 5u: { return vec2<u32>(31u | (16u << 5u) | (30u << 10u) | (1u  << 15u), 1u  | (17u << 5u) | (14u << 10u)); }
+    case 6u: { return vec2<u32>(6u  | (8u  << 5u) | (16u << 10u) | (30u << 15u), 17u | (17u << 5u) | (14u << 10u)); }
+    case 7u: { return vec2<u32>(31u | (1u  << 5u) | (2u  << 10u) | (4u  << 15u), 8u  | (8u  << 5u) | (8u  << 10u)); }
+    case 8u: { return vec2<u32>(14u | (17u << 5u) | (17u << 10u) | (14u << 15u), 17u | (17u << 5u) | (14u << 10u)); }
+    case 9u: { return vec2<u32>(14u | (17u << 5u) | (17u << 10u) | (15u << 15u), 1u  | (2u  << 5u) | (12u << 10u)); }
+    case 10u: { return vec2<u32>(10u | (10u << 5u) | (31u << 10u) | (10u << 15u), 31u | (10u << 5u) | (10u << 10u)); }
+    default: { return vec2<u32>(0u, 0u); }
+  }
+}
+
+fn pow10u(exp: u32) -> u32 {
+  switch (exp) {
+    case 0u: { return 1u; }
+    case 1u: { return 10u; }
+    case 2u: { return 100u; }
+    case 3u: { return 1000u; }
+    default: { return 10000u; }
+  }
+}
+
+fn sampleLabelBit(px: f32, py: f32, agentId: u32, nDigits: u32) -> f32 {
+  let ly = py - 2.0;
+  let lx = px - 2.0;
+  if (lx < 0.0 || ly < 0.0 || ly >= 7.0) {
+    return 0.0;
+  }
+  let cIdx = i32(floor(lx / 6.2));
+  if (cIdx < 0 || cIdx >= i32(1u + nDigits)) {
+    return 0.0;
+  }
+  let localX = lx - f32(cIdx) * 6.2;
+  if (localX < 0.0 || localX >= 5.0) {
+    return 0.0;
+  }
+  let gx = u32(floor(localX));
+  let gy = u32(floor(ly));
+  var ch: u32 = 10u;
+  if (cIdx > 0) {
+    let dExp = nDigits - u32(cIdx);
+    ch = (agentId / pow10u(dExp)) % 10u;
+  }
+  let mask = glyphMask5x7(ch);
+  let bitPos = select((gy - 4u) * 5u + (4u - gx), gy * 5u + (4u - gx), gy < 4u);
+  let word = select(mask.y, mask.x, gy < 4u);
+  return select(0.0, 1.0, ((word >> bitPos) & 1u) != 0u);
+}
+
+@fragment
+fn fs_labels(in: LabelVsOut) -> @location(0) vec4<f32> {
+  let id = in.info.x;
+  let nDigits = in.info.y;
+  let fg = sampleLabelBit(in.uvPx.x, in.uvPx.y, id, nDigits);
+  if (fg > 0.5) {
+    let a = 0.92;
+    return vec4<f32>(0.945 * a, 0.961 * a, 0.976 * a, a);
+  }
+  let bg = max(
+    max(
+      sampleLabelBit(in.uvPx.x - 1.0, in.uvPx.y, id, nDigits),
+      sampleLabelBit(in.uvPx.x + 1.0, in.uvPx.y, id, nDigits),
+    ),
+    max(
+      sampleLabelBit(in.uvPx.x, in.uvPx.y - 1.0, id, nDigits),
+      sampleLabelBit(in.uvPx.x, in.uvPx.y + 1.0, id, nDigits),
+    ),
+  );
+  if (bg <= 0.5) {
+    discard;
+  }
+  let aBg = 0.72;
+  return vec4<f32>(0.008 * aBg, 0.016 * aBg, 0.047 * aBg, aBg);
+}
+`;
+
 export const LEVEL1C_WGSL_SHADERS = {
   clearHash: CLEAR_HASH_WGSL,
   countSplat: COUNT_SPLAT_WGSL,
@@ -1822,4 +2001,5 @@ export const LEVEL1C_WGSL_SHADERS = {
   renderField: RENDER_FIELD_WGSL,
   renderEdges: RENDER_EDGES_WGSL,
   renderAgents: RENDER_AGENTS_WGSL,
+  renderLabels: RENDER_LABELS_WGSL,
 } as const;

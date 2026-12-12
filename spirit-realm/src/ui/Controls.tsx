@@ -358,7 +358,6 @@ export function LiveConfidenceSlider({
   const [dragVal, setDragVal] = useState<number | null>(null);
   const draggingRef = useRef(false);
   const pointerDraggingRef = useRef(false);
-  const targetIds = targets.map((t) => t.id);
 
   useEffect(() => {
     const release = () => {
@@ -381,11 +380,24 @@ export function LiveConfidenceSlider({
     };
   }, [onDragConfidence]);
 
-  const confValues = targets.map((a) => sigma2ToConfidence(a.sigma2));
-  const avgConf = confValues.reduce((s, c) => s + c, 0) / Math.max(1, confValues.length);
-  const spread = confValues.length > 1 ? Math.max(...confValues) - Math.min(...confValues) : 0;
-  const anyPinned = targets.some((a) => a.pinnedSigma2 !== null);
-  const allPinned = targets.every((a) => a.pinnedSigma2 !== null);
+  const targetIds: number[] = new Array(targets.length);
+  let sumConf = 0;
+  let minConf = Infinity;
+  let maxConf = -Infinity;
+  let anyPinned = false;
+  let allPinned = targets.length > 0;
+  for (let i = 0; i < targets.length; i++) {
+    const a = targets[i]!;
+    targetIds[i] = a.id;
+    const conf = sigma2ToConfidence(a.sigma2);
+    sumConf += conf;
+    if (conf < minConf) minConf = conf;
+    if (conf > maxConf) maxConf = conf;
+    if (a.pinnedSigma2 !== null) anyPinned = true;
+    else allPinned = false;
+  }
+  const avgConf = targets.length > 0 ? sumConf / targets.length : 0;
+  const spread = targets.length > 1 ? maxConf - minConf : 0;
 
   const shownConf = dragVal !== null ? dragVal : avgConf;
   const shownSig2 = confidenceToSigma2(shownConf);

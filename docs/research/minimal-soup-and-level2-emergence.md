@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-12  
 **Engines:** [minimalSoup.ts](../../spirit-realm/src/engine/minimalSoup.ts) (Step A) · [reducedEngine.ts](../../spirit-realm/src/engine/reducedEngine.ts) (Level `1b`) · [level2Engine.ts](../../spirit-realm/src/engine/level2Engine.ts) (Step B / Level 2) · [fieldEngine.ts](../../spirit-realm/src/engine/fieldEngine.ts) (Level `1a` reference)  
-**Literature Review & Novelty Positioning:** [literature-review.md](literature-review.md)
+**Literature Review & Novelty Positioning:** [literature-review.md](literature-review.md)  
+**Next Design Note (Mutable World & Two-Channel Agency):** [agency-and-mutable-world-action-space.md](agency-and-mutable-world-action-space.md)
 
 ---
 

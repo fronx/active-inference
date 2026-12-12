@@ -5,6 +5,7 @@ interface Props {
   items: readonly RealmToolbarItem[];
   events: readonly RealmEventItem[];
   centerOffsetPx: number;
+  align?: "center" | "right";
   screenToWorld: (clientX: number, clientY: number) => [number, number] | null;
   onPlaceItem: (kind: string, wx?: number, wy?: number) => void;
   onTriggerEvent: (kind: string) => void;
@@ -24,6 +25,7 @@ export function EntityToolbar({
   items,
   events,
   centerOffsetPx,
+  align = "center",
   screenToWorld,
   onPlaceItem,
   onTriggerEvent,
@@ -97,8 +99,8 @@ export function EntityToolbar({
   return (
     <>
       <div
-        className="sr-entity-toolbar"
-        style={{ left: `calc(50% + ${centerOffsetPx}px)` }}
+        className={`sr-entity-toolbar${align === "right" ? " right-aligned" : ""}`}
+        style={align === "right" ? undefined : { left: `calc(50% + ${centerOffsetPx}px)` }}
         role="toolbar"
         aria-label="Add to map"
       >

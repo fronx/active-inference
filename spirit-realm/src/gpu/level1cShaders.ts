@@ -1,0 +1,1666 @@
+/**
+ * WebGPU WGSL Compute & Render Shaders for Spirit Realm Level 1c (`src/gpu/level1cShaders.ts`).
+ *
+ * Designed for 10,000 -> 1,000,000 Active Inference agents at 60 FPS with zero CPU physics:
+ *   1. `CLEAR_HASH_WGSL`        — Clear 128x128 spatial hash counts & 64x64 atomic field accumulators.
+ *   2. `COUNT_SPLAT_WGSL`       — Count agents per hash cell + fixed-point atomic bilinear field splat.
+ *   3. `PREFIX_SUM_LOCAL_WGSL`  — Workgroup Blelloch exclusive scan over 64 blocks x 256 cells (16,384).
+ *   4. `PREFIX_SUM_BLOCKS_WGSL` — Single-workgroup Blelloch exclusive scan over 64 block sums.
+ *   5. `PREFIX_SUM_ADD_WGSL`    — Combine block offsets into global cellStart/cellEnd/cellCursor.
+ *   6. `SCATTER_SORT_WGSL`      — Counting-sort reorder into spatially coherent ping-pong buffer.
+ *   7. `STEP_WORLD_FIELD_WGSL`  — Exponential-Euler 64x64 mutable SpatialGridField + terrain + paint brush.
+ *   8. `STEP_AGENTS_WGSL`       — Full Level 1c VFE physics compute shader (1 thread/agent, 3x3 strided hash).
+ *   9. `EXTRACT_SUBSAMPLE_WGSL` — 128-agent strided subsample copy for non-blocking Belief Space HUD sync.
+ *  10. `RENDER_FIELD_WGSL`      — Fullscreen indigo backdrop + bilinear 64x64 mutable field + arena ring.
+ *  11. `RENDER_AGENTS_WGSL`     — Single draw(4, N) instanced adaptive-LOD SDF particle shader.
+ *
+ * Layer boundary: ZERO imports from `../engine/*`.
+ */
+
+export const HASH_DIM = 128;
+export const HASH_CELLS = HASH_DIM * HASH_DIM; // 16,384
+export const FIELD_DIM = 64;
+export const FIELD_CELLS = FIELD_DIM * FIELD_DIM; // 4,096
+export const FIELD_ATOMIC_SCALE = 1024.0;
+export const WG_SIZE = 256;
+export const PREFIX_BLOCKS = HASH_CELLS / WG_SIZE; // 64
+export const MAX_NEIGHBORS = 28;
+export const SUBSAMPLE_COUNT = 128;
+
+/** Bytes per `Agent` struct (`4 x vec4<f32>` = 64 bytes, 16-byte aligned). */
+export const AGENT_STRIDE_BYTES = 64;
+export const AGENT_STRIDE_FLOATS = 16;
+
+/** Bytes in `SimUniforms` (`15 x vec4` = 240 bytes, 16-byte aligned). */
+export const SIM_UNIFORM_BYTES = 240;
+export const SIM_UNIFORM_FLOATS = 60;
+
+/** Bytes in `RenderUniforms` (`4 x vec4` = 64 bytes, 16-byte aligned). */
+export const RENDER_UNIFORM_BYTES = 64;
+export const RENDER_UNIFORM_FLOATS = 16;
+
+/** Bitflags packed into `SimUniforms.u0.z`. */
+export const SIM_FLAG_LOOP_ENABLED = 1 << 0;
+export const SIM_FLAG_COMM_CUT = 1 << 1;
+export const SIM_FLAG_PATCH_ACTIVE = 1 << 2;
+export const SIM_FLAG_ENV_SMOOTH = 1 << 3;
+export const SIM_FLAG_PAINT_ACTIVE = 1 << 4;
+export const SIM_FLAG_EVENT_WEDGE = 1 << 5;
+export const SIM_FLAG_EVENT_EXPOSE = 1 << 6;
+export const SIM_FLAG_CLEAR_GROUPS = 1 << 7;
+
+const WGSL_COMMON_STRUCTS = /* wgsl */ `
+const HASH_DIM: u32 = ${HASH_DIM}u;
+const HASH_CELLS: u32 = ${HASH_CELLS}u;
+const FIELD_DIM: u32 = ${FIELD_DIM}u;
+const FIELD_CELLS: u32 = ${FIELD_CELLS}u;
+const FIELD_ATOMIC_SCALE: f32 = ${FIELD_ATOMIC_SCALE}.0;
+
+struct SimUniforms {
+  u0: vec4<u32>,   // count, stepIdx, flags, (terrainMode & 0xffff) | ((hashDim & 0xffff) << 16)
+  f0: vec4<f32>,   // dt, time, arenaRadius, gridHalfExtent
+  f1: vec4<f32>,   // senseRadius, bodyRadius, spaceRadius, worldRadius
+  f2: vec4<f32>,   // piBms, c0, eOut, sigmaSoc2
+  f3: vec4<f32>,   // igWeight, piConformity, piAuth, piSelf
+  f4: vec4<f32>,   // priorLearnRate, kRing, gBinary, piWorld
+  f5: vec4<f32>,   // etaW, lambdaBase, lambdaLow, lambdaHigh
+  f6: vec4<f32>,   // envAmp, envGrainAngle, envDriftSpeed, gammaW
+  f7: vec4<f32>,   // wSoc, kappaE, ePref, kappaG
+  f8: vec4<f32>,   // g0, kappaQ, cruiseSpeed, velAlign
+  f9: vec4<f32>,   // mobilityX, noiseX, noiseB, velScale
+  f10: vec4<f32>,  // patchX, patchY, patchRadius, patchStrength
+  f11: vec4<f32>,  // patchBx, patchBy, fieldSplatNorm, grainPhase1
+  f12: vec4<f32>,  // grainPhase2, grainPhase3, paintX, paintY
+  f13: vec4<f32>,  // paintRadius, paintStrength, paintBx, paintBy
+};
+
+struct Agent {
+  posVel: vec4<f32>,       // x, y, vx, vy
+  beliefSpeech: vec4<f32>, // bx, by, sx, sy
+  anchorMeta: vec4<f32>,   // b0x, b0y, sigma2, gateLogit
+  stateTag: vec4<f32>,     // empowerment, maskGap, geomExposure, groupTag (0=def,1=cult,2=main,3=out)
+};
+
+fn sigmoid(x: f32) -> f32 {
+  let xc = clamp(x, -16.0, 16.0);
+  return 1.0 / (1.0 + exp(-xc));
+}
+
+fn safeTanh(x: f32) -> f32 {
+  return tanh(clamp(x, -12.0, 12.0));
+}
+
+fn activeHashDim(u0w: u32) -> u32 {
+  let packed = u0w >> 16u;
+  return select(HASH_DIM, clamp(packed, 16u, HASH_DIM), packed > 0u);
+}
+
+fn hashCellCoords(x: f32, y: f32, halfExt: f32, hDim: u32) -> vec2<u32> {
+  let invSpan = 1.0 / max(2.0 * halfExt, 1e-4);
+  let u = clamp((x + halfExt) * invSpan, 0.0, 0.999999);
+  let v = clamp((y + halfExt) * invSpan, 0.0, 0.999999);
+  let cx = min(u32(floor(u * f32(hDim))), hDim - 1u);
+  let cy = min(u32(floor(v * f32(hDim))), hDim - 1u);
+  return vec2<u32>(cx, cy);
+}
+
+fn hashCellIndex(x: f32, y: f32, halfExt: f32, hDim: u32) -> u32 {
+  let c = hashCellCoords(x, y, halfExt, hDim);
+  return c.y * hDim + c.x;
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 1. Clear Spatial Hash Counts & Fixed-Point Field Accumulators
+// ---------------------------------------------------------------------------
+export const CLEAR_HASH_WGSL = /* wgsl */ `
+const HASH_CELLS: u32 = ${HASH_CELLS}u;
+const FIELD_ACCUM_LEN: u32 = ${FIELD_CELLS * 3}u;
+
+@group(0) @binding(0) var<storage, read_write> cellCounts: array<atomic<u32>>;
+@group(0) @binding(1) var<storage, read_write> fieldAccum: array<atomic<i32>>;
+
+@compute @workgroup_size(${WG_SIZE})
+fn clear_hash(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i < HASH_CELLS) {
+    atomicStore(&cellCounts[i], 0u);
+  }
+  if (i < FIELD_ACCUM_LEN) {
+    atomicStore(&fieldAccum[i], 0i);
+  }
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 2. Count Spatial Hash Occupancy & Bilinear Atomic World-Field Splat
+// ---------------------------------------------------------------------------
+export const COUNT_SPLAT_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read> agentsIn: array<Agent>;
+@group(0) @binding(2) var<storage, read_write> cellCounts: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read_write> fieldAccum: array<atomic<i32>>;
+
+@compute @workgroup_size(${WG_SIZE})
+fn clear_and_count(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  let count = sim.u0.x;
+  if (i >= count) {
+    return;
+  }
+
+  let a = agentsIn[i];
+  let halfExt = sim.f0.w;
+  let hDim = activeHashDim(sim.u0.w);
+  let c = hashCellIndex(a.posVel.x, a.posVel.y, halfExt, hDim);
+  atomicAdd(&cellCounts[c], 1u);
+
+  // Bilinear fixed-point splat of enacted work (C, Sx, Sy) onto 64x64 mutable world field
+  let etaW = sim.f5.x;
+  let sigma2 = clamp(a.anchorMeta.z, 0.015, 0.9);
+  let gate = sigmoid(a.anchorMeta.w);
+  let geomExp = clamp(a.stateTag.z, 0.05, 1.0);
+  let actionAim = 1.0 / (1.0 + sigma2 / 0.3);
+  let baseC = etaW * geomExp * gate * actionAim / max(sim.f11.z, 1e-4);
+
+  if (baseC > 1e-5) {
+    let invSpan = 1.0 / max(2.0 * halfExt, 1e-4);
+    let gxF = clamp((a.posVel.x + halfExt) * invSpan * f32(FIELD_DIM) - 0.5, 0.0, f32(FIELD_DIM - 1u));
+    let gyF = clamp((a.posVel.y + halfExt) * invSpan * f32(FIELD_DIM) - 0.5, 0.0, f32(FIELD_DIM - 1u));
+    let x0 = u32(floor(gxF));
+    let y0 = u32(floor(gyF));
+    let x1 = min(x0 + 1u, FIELD_DIM - 1u);
+    let y1 = min(y0 + 1u, FIELD_DIM - 1u);
+    let fx = gxF - f32(x0);
+    let fy = gyF - f32(y0);
+
+    let sx = a.beliefSpeech.z;
+    let sy = a.beliefSpeech.w;
+
+    let w00 = (1.0 - fx) * (1.0 - fy) * baseC;
+    let w10 = fx * (1.0 - fy) * baseC;
+    let w01 = (1.0 - fx) * fy * baseC;
+    let w11 = fx * fy * baseC;
+
+    let idx00 = (y0 * FIELD_DIM + x0) * 3u;
+    let idx10 = (y0 * FIELD_DIM + x1) * 3u;
+    let idx01 = (y1 * FIELD_DIM + x0) * 3u;
+    let idx11 = (y1 * FIELD_DIM + x1) * 3u;
+
+    atomicAdd(&fieldAccum[idx00], i32(round(clamp(w00, 0.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+    atomicAdd(&fieldAccum[idx00 + 1u], i32(round(clamp(w00 * sx, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+    atomicAdd(&fieldAccum[idx00 + 2u], i32(round(clamp(w00 * sy, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+
+    atomicAdd(&fieldAccum[idx10], i32(round(clamp(w10, 0.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+    atomicAdd(&fieldAccum[idx10 + 1u], i32(round(clamp(w10 * sx, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+    atomicAdd(&fieldAccum[idx10 + 2u], i32(round(clamp(w10 * sy, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+
+    atomicAdd(&fieldAccum[idx01], i32(round(clamp(w01, 0.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+    atomicAdd(&fieldAccum[idx01 + 1u], i32(round(clamp(w01 * sx, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+    atomicAdd(&fieldAccum[idx01 + 2u], i32(round(clamp(w01 * sy, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+
+    atomicAdd(&fieldAccum[idx11], i32(round(clamp(w11, 0.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+    atomicAdd(&fieldAccum[idx11 + 1u], i32(round(clamp(w11 * sx, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+    atomicAdd(&fieldAccum[idx11 + 2u], i32(round(clamp(w11 * sy, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+  }
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 3. Two-Level Parallel Blelloch Exclusive Prefix Sum (16,384 cells = 64 x 256)
+// ---------------------------------------------------------------------------
+export const PREFIX_SUM_LOCAL_WGSL = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> cellCounts: array<u32>;
+@group(0) @binding(1) var<storage, read_write> cellStart: array<u32>;
+@group(0) @binding(2) var<storage, read_write> blockSums: array<u32>;
+
+var<workgroup> temp: array<u32, ${WG_SIZE}>;
+
+@compute @workgroup_size(${WG_SIZE})
+fn prefix_sum_local(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>,
+) {
+  let tid = lid.x;
+  let gid = wid.x * ${WG_SIZE}u + tid;
+  temp[tid] = cellCounts[gid];
+
+  var offset: u32 = 1u;
+  for (var d: u32 = ${WG_SIZE / 2}u; d > 0u; d = d >> 1u) {
+    workgroupBarrier();
+    if (tid < d) {
+      let ai = offset * (2u * tid + 1u) - 1u;
+      let bi = offset * (2u * tid + 2u) - 1u;
+      temp[bi] = temp[bi] + temp[ai];
+    }
+    offset = offset << 1u;
+  }
+
+  workgroupBarrier();
+  if (tid == 0u) {
+    blockSums[wid.x] = temp[${WG_SIZE - 1}u];
+    temp[${WG_SIZE - 1}u] = 0u;
+  }
+
+  for (var d: u32 = 1u; d < ${WG_SIZE}u; d = d << 1u) {
+    offset = offset >> 1u;
+    workgroupBarrier();
+    if (tid < d) {
+      let ai = offset * (2u * tid + 1u) - 1u;
+      let bi = offset * (2u * tid + 2u) - 1u;
+      let t = temp[ai];
+      temp[ai] = temp[bi];
+      temp[bi] = temp[bi] + t;
+    }
+  }
+
+  workgroupBarrier();
+  cellStart[gid] = temp[tid];
+}
+`;
+
+export const PREFIX_SUM_BLOCKS_WGSL = /* wgsl */ `
+@group(0) @binding(0) var<storage, read_write> blockSums: array<u32>;
+
+var<workgroup> btemp: array<u32, ${PREFIX_BLOCKS}>;
+
+@compute @workgroup_size(${PREFIX_BLOCKS})
+fn prefix_sum_blocks(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  btemp[tid] = blockSums[tid];
+
+  var offset: u32 = 1u;
+  for (var d: u32 = ${PREFIX_BLOCKS / 2}u; d > 0u; d = d >> 1u) {
+    workgroupBarrier();
+    if (tid < d) {
+      let ai = offset * (2u * tid + 1u) - 1u;
+      let bi = offset * (2u * tid + 2u) - 1u;
+      btemp[bi] = btemp[bi] + btemp[ai];
+    }
+    offset = offset << 1u;
+  }
+
+  workgroupBarrier();
+  if (tid == 0u) {
+    btemp[${PREFIX_BLOCKS - 1}u] = 0u;
+  }
+
+  for (var d: u32 = 1u; d < ${PREFIX_BLOCKS}u; d = d << 1u) {
+    offset = offset >> 1u;
+    workgroupBarrier();
+    if (tid < d) {
+      let ai = offset * (2u * tid + 1u) - 1u;
+      let bi = offset * (2u * tid + 2u) - 1u;
+      let t = btemp[ai];
+      btemp[ai] = btemp[bi];
+      btemp[bi] = btemp[bi] + t;
+    }
+  }
+
+  workgroupBarrier();
+  blockSums[tid] = btemp[tid];
+}
+`;
+
+export const PREFIX_SUM_ADD_WGSL = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> cellCounts: array<u32>;
+@group(0) @binding(1) var<storage, read> blockSums: array<u32>;
+@group(0) @binding(2) var<storage, read_write> cellStart: array<u32>;
+@group(0) @binding(3) var<storage, read_write> cellEnd: array<u32>;
+@group(0) @binding(4) var<storage, read_write> cellCursor: array<atomic<u32>>;
+
+@compute @workgroup_size(${WG_SIZE})
+fn prefix_sum_add(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>,
+) {
+  let gid = wid.x * ${WG_SIZE}u + lid.x;
+  let start = cellStart[gid] + blockSums[wid.x];
+  cellStart[gid] = start;
+  cellEnd[gid] = start + cellCounts[gid];
+  atomicStore(&cellCursor[gid], start);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 4. Counting-Sort Scatter & Coalesced Particle Reorder
+// ---------------------------------------------------------------------------
+export const SCATTER_SORT_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read> agentsIn: array<Agent>;
+@group(0) @binding(2) var<storage, read_write> agentsSorted: array<Agent>;
+@group(0) @binding(3) var<storage, read_write> cellCursor: array<atomic<u32>>;
+
+@compute @workgroup_size(${WG_SIZE})
+fn scatter_sort(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= sim.u0.x) {
+    return;
+  }
+  let a = agentsIn[i];
+  let hDim = activeHashDim(sim.u0.w);
+  let c = hashCellIndex(a.posVel.x, a.posVel.y, sim.f0.w, hDim);
+  let dst = atomicAdd(&cellCursor[c], 1u);
+  agentsSorted[dst] = a;
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 5. Mutable 64x64 SpatialGridField Exponential-Euler Step + Terrain + Brush
+// ---------------------------------------------------------------------------
+export const STEP_WORLD_FIELD_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read> fieldAccum: array<i32>;
+@group(0) @binding(2) var<storage, read_write> fieldState: array<vec4<f32>>; // zx, zy, lambda, alpha
+@group(0) @binding(3) var<storage, read_write> fieldGridC: array<f32>;
+
+fn evalLambda(x: f32, y: f32) -> f32 {
+  if ((sim.u0.w & 0xffffu) == 0u) {
+    return max(0.05, sim.f5.y);
+  }
+  let scale = sim.f0.z / 0.92;
+  let pr = 0.42 * scale;
+  let inv2pr2 = 1.0 / max(2.0 * pr * pr, 1e-4);
+
+  let dx1 = x - (-0.48 * scale);
+  let dy1 = y - (0.36 * scale);
+  let w1 = exp(-(dx1 * dx1 + dy1 * dy1) * inv2pr2);
+
+  let dx2 = x - (-0.48 * scale);
+  let dy2 = y - (-0.36 * scale);
+  let w2 = exp(-(dx2 * dx2 + dy2 * dy2) * inv2pr2);
+
+  let softWeight = 1.0 - (1.0 - w1) * (1.0 - w2);
+  return max(0.05, sim.f5.w + softWeight * (sim.f5.z - sim.f5.w));
+}
+
+@compute @workgroup_size(${WG_SIZE})
+fn step_world_field(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let g = gid.x;
+  if (g >= FIELD_CELLS) {
+    return;
+  }
+
+  let gx = g % FIELD_DIM;
+  let gy = g / FIELD_DIM;
+  let halfExt = sim.f0.w;
+  let delta = (2.0 * halfExt) / f32(FIELD_DIM);
+  let cx = -halfExt + (f32(gx) + 0.5) * delta;
+  let cy = -halfExt + (f32(gy) + 0.5) * delta;
+
+  let lam = evalLambda(cx, cy);
+
+  let invScale = 0.92 / max(0.25, sim.f0.z);
+  var angle = sim.f6.y + sim.f6.z * sim.f0.y;
+  if ((sim.u0.z & ${SIM_FLAG_ENV_SMOOTH}u) != 0u) {
+    let sx = cx * invScale;
+    let sy = cy * invScale;
+    angle = angle
+      + 0.85 * sin(1.35 * sx + sim.f11.w) * cos(1.15 * sy + sim.f12.x)
+      + 0.55 * cos(1.1 * sx - 1.45 * sy + sim.f12.y);
+  }
+  let envX = sim.f6.x * cos(angle);
+  let envY = sim.f6.x * sin(angle);
+
+  let base = g * 3u;
+  let invAtom = 1.0 / FIELD_ATOMIC_SCALE;
+  let cSum = max(0.0, f32(fieldAccum[base]) * invAtom);
+  let sX = f32(fieldAccum[base + 1u]) * invAtom;
+  let sY = f32(fieldAccum[base + 2u]) * invAtom;
+
+  let cur = fieldState[g];
+  var zx = cur.x;
+  var zy = cur.y;
+
+  let dt = sim.f0.x;
+  if (dt > 0.0) {
+    let rate = lam + cSum;
+    let invRate = select(0.0, 1.0 / rate, rate > 1e-6);
+    let eqX = (lam * envX + sX) * invRate;
+    let eqY = (lam * envY + sY) * invRate;
+    let decay = exp(-clamp(rate * dt, 0.0, 20.0));
+    zx = eqX + (zx - eqX) * decay;
+    zy = eqY + (zy - eqY) * decay;
+  }
+
+  // Optional interactive Paint World brush stamp
+  if ((sim.u0.z & ${SIM_FLAG_PAINT_ACTIVE}u) != 0u && sim.f13.y > 0.0) {
+    let pdx = cx - sim.f12.z;
+    let pdy = cy - sim.f12.w;
+    let pRad = max(0.02, sim.f13.x);
+    let w = exp(-(pdx * pdx + pdy * pdy) / (2.0 * pRad * pRad)) * clamp(sim.f13.y, 0.0, 1.0);
+    zx = mix(zx, sim.f13.z, w);
+    zy = mix(zy, sim.f13.w, w);
+  }
+
+  let alpha = clamp(cSum / max(lam + cSum, 1e-6), 0.0, 1.0);
+  fieldState[g] = vec4<f32>(zx, zy, lam, alpha);
+  fieldGridC[g] = cSum;
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 6. Level 1c Active Inference Physics Compute Shader (1 Thread per Agent)
+// ---------------------------------------------------------------------------
+export const STEP_AGENTS_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+
+const Z0: f32 = 6.0;
+const INV_Z0: f32 = 0.16666667;
+const SIGMA_REF2: f32 = 0.3;
+const MIN_SIG2: f32 = 0.015;
+const MAX_SIG2: f32 = 0.9;
+const RING_R0: f32 = 0.78;
+const BIN_M: f32 = 0.88;
+const BIN_K: f32 = 4.0;
+const BODY_K: f32 = 56.0;
+const SPACE_K: f32 = 16.0;
+const ARENA_K: f32 = 9.0;
+const BELIEF_BOUND_R: f32 = 1.15;
+const BELIEF_BOUND_K: f32 = 8.0;
+const SPEED_WELL_K: f32 = 28.0;
+const GATE_LOGIT_MIN: f32 = -4.5;
+const GATE_LOGIT_MAX: f32 = 4.5;
+const BETA_OCC: f32 = 2.2;
+const OCC_EPS_D2: f32 = 0.0004;
+const PRIOR_LOGIT_BIAS: f32 = -0.15;
+const MAX_NEIGHBORS: u32 = ${MAX_NEIGHBORS}u;
+
+var<private> RAY_UX: array<f32, 8> = array<f32, 8>(
+  1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678, 0.0, 0.70710678
+);
+var<private> RAY_UY: array<f32, 8> = array<f32, 8>(
+  0.0, 0.70710678, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678
+);
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read> agentsSorted: array<Agent>;
+@group(0) @binding(2) var<storage, read_write> agentsOut: array<Agent>;
+@group(0) @binding(3) var<storage, read> cellStart: array<u32>;
+@group(0) @binding(4) var<storage, read> cellEnd: array<u32>;
+@group(0) @binding(5) var<storage, read> fieldState: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read> fieldGridC: array<f32>;
+
+struct FieldSample {
+  zx: f32,
+  zy: f32,
+  lam: f32,
+  gridC: f32,
+};
+
+fn sampleFieldBilinear(wx: f32, wy: f32, halfExt: f32) -> FieldSample {
+  let invSpan = 1.0 / max(2.0 * halfExt, 1e-4);
+  let gxF = clamp((wx + halfExt) * invSpan * f32(FIELD_DIM) - 0.5, 0.0, f32(FIELD_DIM - 1u));
+  let gyF = clamp((wy + halfExt) * invSpan * f32(FIELD_DIM) - 0.5, 0.0, f32(FIELD_DIM - 1u));
+  let x0 = u32(floor(gxF));
+  let y0 = u32(floor(gyF));
+  let x1 = min(x0 + 1u, FIELD_DIM - 1u);
+  let y1 = min(y0 + 1u, FIELD_DIM - 1u);
+  let fx = gxF - f32(x0);
+  let fy = gyF - f32(y0);
+
+  let i00 = y0 * FIELD_DIM + x0;
+  let i10 = y0 * FIELD_DIM + x1;
+  let i01 = y1 * FIELD_DIM + x0;
+  let i11 = y1 * FIELD_DIM + x1;
+
+  let s00 = fieldState[i00];
+  let s10 = fieldState[i10];
+  let s01 = fieldState[i01];
+  let s11 = fieldState[i11];
+  let s = mix(mix(s00, s10, fx), mix(s01, s11, fx), fy);
+
+  let c00 = fieldGridC[i00];
+  let c10 = fieldGridC[i10];
+  let c01 = fieldGridC[i01];
+  let c11 = fieldGridC[i11];
+  let cg = mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
+
+  return FieldSample(s.x, s.y, max(0.05, s.z), max(0.0, cg));
+}
+
+fn bayesianInfoGain2D(sigI2: f32, sigJ2: f32, sigSoc2: f32) -> f32 {
+  let denom = max(sigJ2 + max(sigSoc2, 1e-4), 1e-5);
+  return log(1.0 + max(sigI2, 1e-5) / denom);
+}
+
+fn kalmanGain(sigJ2: f32, sigI2: f32, sigSoc2: f32) -> f32 {
+  return sigJ2 / max(sigJ2 + sigI2 + max(sigSoc2, 1e-4), 1e-5);
+}
+
+fn dBernoulliKLProb(g: f32, g0: f32) -> f32 {
+  let gc = clamp(g, 1e-5, 1.0 - 1e-5);
+  let g0c = clamp(g0, 0.04, 0.96);
+  return log(gc / (1.0 - gc)) - log(g0c / (1.0 - g0c));
+}
+
+fn evalDeltaPhi(lam: f32, gridC: f32, cig: f32) -> f32 {
+  let cOther = max(0.0, gridC - cig);
+  let cg = cOther + cig;
+  let denAll = max(lam + cg, 1e-6);
+  let denOther = max(lam + cOther, 1e-6);
+  let alphaAll = cg / denAll;
+  let alphaOther = cOther / denOther;
+  return ((lam * lam * cig) / (denAll * denOther)) * (alphaAll + alphaOther);
+}
+
+fn hashU32(xIn: u32) -> u32 {
+  var x = xIn;
+  x = ((x >> 16u) ^ x) * 0x45d9f3bu;
+  x = ((x >> 16u) ^ x) * 0x45d9f3bu;
+  x = (x >> 16u) ^ x;
+  return x;
+}
+
+fn randSigned(seed: u32) -> f32 {
+  return (f32(hashU32(seed) & 0x00ffffffu) / 16777216.0) * 2.0 - 1.0;
+}
+
+struct AgentParams {
+  piBms: f32,
+  c0: f32,
+  eOut: f32,
+  sigmaSoc2: f32,
+  igWeight: f32,
+  piConformity: f32,
+  piAuth: f32,
+  piSelf: f32,
+  g0: f32,
+  ePref: f32,
+};
+
+fn resolveAgentParams(tagF: f32) -> AgentParams {
+  let tag = u32(round(clamp(tagF, 0.0, 3.0)));
+  if (tag == 1u) {
+    // Cult archetype
+    return AgentParams(7.5, 1.15, 0.62, 0.01, 1.35, 4.85, 0.42, 0.55, 0.20, 0.62);
+  }
+  if (tag == 2u) {
+    // Mainstream archetype
+    return AgentParams(2.0, 0.85, 0.10, 1.60, 0.45, 0.40, 1.25, 0.42, 0.72, 0.52);
+  }
+  if (tag == 3u) {
+    // Outsider archetype
+    return AgentParams(3.2, 0.70, 0.15, 0.80, 0.35, 0.20, 1.35, 0.85, 0.85, 0.65);
+  }
+  return AgentParams(
+    sim.f2.x, sim.f2.y, sim.f2.z, sim.f2.w,
+    sim.f3.x, sim.f3.y, sim.f3.z, sim.f3.w,
+    sim.f8.x, sim.f7.z
+  );
+}
+
+@compute @workgroup_size(${WG_SIZE})
+fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  let count = sim.u0.x;
+  if (i >= count) {
+    return;
+  }
+
+  let a = agentsSorted[i];
+  let dt = sim.f0.x;
+  let flags = sim.u0.z;
+  let loopEnabled = (flags & ${SIM_FLAG_LOOP_ENABLED}u) != 0u;
+  let commCut = (flags & ${SIM_FLAG_COMM_CUT}u) != 0u;
+  let patchActive = (flags & ${SIM_FLAG_PATCH_ACTIVE}u) != 0u;
+
+  var x = a.posVel.x;
+  var y = a.posVel.y;
+  var vx = a.posVel.z;
+  var vy = a.posVel.w;
+  var bx = a.beliefSpeech.x;
+  var by = a.beliefSpeech.y;
+  var sx = a.beliefSpeech.z;
+  var sy = a.beliefSpeech.w;
+  var b0x = a.anchorMeta.x;
+  var b0y = a.anchorMeta.y;
+  var sigma2 = clamp(a.anchorMeta.z, MIN_SIG2, MAX_SIG2);
+  var gateLogit = clamp(a.anchorMeta.w, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
+  var groupTag = a.stateTag.w;
+
+  // Clear cult/mainstream group tags on glide into a uniform regime (preserve user outsiders = 3.0)
+  if ((flags & ${SIM_FLAG_CLEAR_GROUPS}u) != 0u && (groupTag > 0.5 && groupTag < 2.5)) {
+    groupTag = 0.0;
+  }
+
+  // One-shot didactic events (Shock / Expose leader)
+  if ((flags & ${SIM_FLAG_EVENT_WEDGE}u) != 0u) {
+    let dir = select(-1.0, 1.0, x >= 0.0);
+    bx = clamp(dir * 0.86 + 0.12 * randSigned(i * 17u + sim.u0.y * 31u + 3u), -1.1, 1.1);
+    by = clamp(0.18 * randSigned(i * 29u + sim.u0.y * 13u + 7u), -1.1, 1.1);
+    sx = bx;
+    sy = by;
+    b0x = bx;
+    b0y = by;
+  }
+  if ((flags & ${SIM_FLAG_EVENT_EXPOSE}u) != 0u && sigma2 < 0.14) {
+    sigma2 = 0.56;
+    gateLogit = 1.6;
+  }
+
+  let gate = clamp(sigmoid(gateLogit), 1e-5, 1.0 - 1e-5);
+  let ap = resolveAgentParams(groupTag);
+
+  let arenaR = sim.f0.z;
+  let halfExt = sim.f0.w;
+  let senseR = max(1e-4, sim.f1.x);
+  let invRs2 = 1.0 / (senseR * senseR);
+  let inv2Rs2 = 0.5 * invRs2;
+  let bodyR = sim.f1.y;
+  let spaceR = sim.f1.z;
+  let worldR = max(1e-4, sim.f1.w);
+  let inv2Rw2 = 0.5 / (worldR * worldR);
+  let velScale = max(0.5, sim.f9.w);
+
+  // Locate agent's hash cell for 3x3 spatial neighbor loop
+  let hDim = activeHashDim(sim.u0.w);
+  let myCell = hashCellCoords(x, y, halfExt, hDim);
+  let cxI = i32(myCell.x);
+  let cyI = i32(myCell.y);
+  let dimI = i32(hDim);
+
+  // If Active Inference loop is OFF: free drift + solid-body exclusion only
+  if (!loopEnabled) {
+    let r1 = randSigned(i * 747796405u + sim.u0.y * 2891336453u + 1u);
+    let r2 = randSigned(i * 277803737u + sim.u0.y * 1664525u + 9u);
+    var nvx = vx * 0.96 + r1 * 0.14 * velScale * dt * 8.0;
+    var nvy = vy * 0.96 + r2 * 0.14 * velScale * dt * 8.0;
+
+    var visited: u32 = 0u;
+    for (var dyCell: i32 = -1; dyCell <= 1; dyCell = dyCell + 1) {
+      let ny = cyI + dyCell;
+      if (ny < 0 || ny >= dimI) { continue; }
+      for (var dxCell: i32 = -1; dxCell <= 1; dxCell = dxCell + 1) {
+        let nx = cxI + dxCell;
+        if (nx < 0 || nx >= dimI) { continue; }
+        let nc = u32(ny) * hDim + u32(nx);
+        let cStart = cellStart[nc];
+        let cEnd = cellEnd[nc];
+        let cLen = cEnd - cStart;
+        if (cLen == 0u) { continue; }
+        let cellBudget = select(2u, 12u, dxCell == 0 && dyCell == 0);
+        let step = max(1u, (cLen + cellBudget - 1u) / cellBudget);
+        let phase = hashU32(i ^ (nc * 2654435761u)) % step;
+        for (var k: u32 = phase; k < cLen && visited < MAX_NEIGHBORS; k = k + step) {
+          let j = cStart + k;
+          if (j == i) { continue; }
+          visited = visited + 1u;
+          let b = agentsSorted[j];
+          let dx = x - b.posVel.x;
+          let dy = y - b.posVel.y;
+          let d2 = dx * dx + dy * dy;
+          if (d2 < bodyR * bodyR && d2 > 1e-10) {
+            let d = sqrt(d2);
+            let push = (BODY_K * (bodyR - d)) / d;
+            nvx = nvx + dt * sim.f9.x * push * dx;
+            nvy = nvy + dt * sim.f9.x * push * dy;
+          }
+        }
+      }
+    }
+
+    let maxDriftV = 0.35 * velScale;
+    let vm = length(vec2<f32>(nvx, nvy));
+    if (vm > maxDriftV) {
+      nvx = (nvx / vm) * maxDriftV;
+      nvy = (nvy / vm) * maxDriftV;
+    }
+    x = x + dt * nvx;
+    y = y + dt * nvy;
+    let rAr = length(vec2<f32>(x, y));
+    if (rAr > arenaR && rAr > 1e-6) {
+      let pull = (rAr - arenaR) / rAr;
+      x = x - 0.4 * pull * x;
+      y = y - 0.4 * pull * y;
+    }
+    agentsOut[i] = Agent(
+      vec4<f32>(x, y, nvx, nvy),
+      vec4<f32>(bx, by, sx, sy),
+      vec4<f32>(b0x, b0y, sigma2, gateLogit),
+      vec4<f32>(a.stateTag.x, a.stateTag.y, a.stateTag.z, groupTag),
+    );
+    return;
+  }
+
+  // ---- Active Inference VFE Gradient Accumulators ----
+  var dFdbx: f32 = 0.0;
+  var dFdby: f32 = 0.0;
+  var dFdsx: f32 = 0.0;
+  var dFdsy: f32 = 0.0;
+  var dFdx: f32 = 0.0;
+  var dFdy: f32 = 0.0;
+  var dFdvx: f32 = 0.0;
+  var dFdvy: f32 = 0.0;
+  var dFdg: f32 = 0.0;
+
+  // 1. Identity anchor: 0.5 * piSelf * ||b - b0||^2
+  dFdbx = dFdbx + ap.piSelf * (bx - b0x);
+  dFdby = dFdby + ap.piSelf * (by - b0y);
+
+  // 2. Authenticity cost: 0.5 * piAuth * ||s - b||^2
+  let sMinusBx = sx - bx;
+  let sMinusBy = sy - by;
+  dFdsx = dFdsx + ap.piAuth * sMinusBx;
+  dFdsy = dFdsy + ap.piAuth * sMinusBy;
+  dFdbx = dFdbx - ap.piAuth * sMinusBx;
+  dFdby = dFdby - ap.piAuth * sMinusBy;
+
+  // 3. Isotropic 2D stance-conviction ring: 0.25 * kRing * (||b||^2 - r0^2)^2
+  let kRing = sim.f4.y;
+  if (kRing > 0.0) {
+    let diff = bx * bx + by * by - RING_R0 * RING_R0;
+    dFdbx = dFdbx + kRing * diff * bx;
+    dFdby = dFdby + kRing * diff * by;
+  }
+
+  // 4. Optional binary either-or worldview well
+  let gBinary = sim.f4.z;
+  if (gBinary > 0.0) {
+    dFdbx = dFdbx + gBinary * (bx - BIN_M * safeTanh(BIN_K * bx));
+    dFdby = dFdby + gBinary * 1.5 * by;
+  }
+
+  // 5. Sensory gate KL prior: kappaG * KL(g || g0)
+  dFdg = dFdg + sim.f7.w * dBernoulliKLProb(gate, ap.g0);
+
+  // 6. Single fused 3x3 spatial-hash neighbor pass:
+  //    - 8-sector horizon occlusion (geomExposure + gradient)
+  //    - social_belief_bms (instantaneous BMS posterior W*_ij + Welsch clash + IG_2D)
+  //    - social_conformity
+  //    - social responsiveness R_soc for agency_empowerment
+  //    - body_space_arena (solid body + personal space)
+  var tauRay = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  var dTauDx = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  var dTauDy = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+  var sumKW: f32 = 0.0;
+  var sumKWSurprise: f32 = 0.0;
+  var rSocSum: f32 = 0.0;
+  var dRSocDx: f32 = 0.0;
+  var dRSocDy: f32 = 0.0;
+
+  let velAlign = sim.f8.w;
+  let invVelScale2 = 1.0 / (velScale * velScale);
+  let piWorld = sim.f4.w;
+  let occInvR2 = 1.0 / max(senseR * senseR * 2.25, 1e-4);
+  let occInv2R2 = 0.5 * occInvR2;
+
+  var visited: u32 = 0u;
+  for (var dyCell: i32 = -1; dyCell <= 1; dyCell = dyCell + 1) {
+    let ny = cyI + dyCell;
+    if (ny < 0 || ny >= dimI) { continue; }
+    for (var dxCell: i32 = -1; dxCell <= 1; dxCell = dxCell + 1) {
+      let nx = cxI + dxCell;
+      if (nx < 0 || nx >= dimI) { continue; }
+      let nc = u32(ny) * hDim + u32(nx);
+      let cStart = cellStart[nc];
+      let cEnd = cellEnd[nc];
+      let cLen = cEnd - cStart;
+      if (cLen == 0u) { continue; }
+
+      let cellBudget = select(2u, 12u, dxCell == 0 && dyCell == 0);
+      let step = max(1u, (cLen + cellBudget - 1u) / cellBudget);
+      let phase = hashU32(i ^ (nc * 2654435761u) ^ (sim.u0.y * 1664525u)) % step;
+
+      for (var k: u32 = phase; k < cLen && visited < MAX_NEIGHBORS; k = k + step) {
+        let j = cStart + k;
+        if (j == i) { continue; }
+        visited = visited + 1u;
+
+        let b = agentsSorted[j];
+        let dx = x - b.posVel.x;
+        let dy = y - b.posVel.y;
+        let d2 = dx * dx + dy * dy;
+
+        // 8-ray horizon transmittance occlusion
+        let kOcc = exp(-clamp(d2 * occInv2R2, 0.0, 20.0));
+        if (kOcc > 0.01) {
+          let invREps = 1.0 / sqrt(d2 + OCC_EPS_D2);
+          let dxHat = dx * invREps;
+          let dyHat = dy * invREps;
+          let dKOccDx = -occInvR2 * kOcc * dx;
+          let dKOccDy = -occInvR2 * kOcc * dy;
+          for (var m: u32 = 0u; m < 8u; m = m + 1u) {
+            let ux = RAY_UX[m];
+            let uy = RAY_UY[m];
+            let cm = -(dxHat * ux + dyHat * uy);
+            if (cm > 0.0) {
+              let dCmDx = -(ux + cm * dxHat) * invREps;
+              let dCmDy = -(uy + cm * dyHat) * invREps;
+              let c2 = cm * cm;
+              let wm = c2 * c2;
+              let dWm = 4.0 * c2 * cm;
+              tauRay[m] = tauRay[m] + kOcc * wm;
+              dTauDx[m] = dTauDx[m] + dKOccDx * wm + kOcc * dWm * dCmDx;
+              dTauDy[m] = dTauDy[m] + dKOccDy * wm + kOcc * dWm * dCmDy;
+            }
+          }
+        }
+
+        // Solid-body exclusion + personal spacing
+        if (d2 < spaceR * spaceR && d2 > 1e-10) {
+          let d = sqrt(d2);
+          let fs = -(SPACE_K * (spaceR - d)) / d;
+          dFdx = dFdx + fs * dx;
+          dFdy = dFdy + fs * dy;
+          if (d < bodyR) {
+            let fb = -(BODY_K * (bodyR - d)) / d;
+            dFdx = dFdx + fb * dx;
+            dFdy = dFdy + fb * dy;
+          }
+        }
+
+        if (commCut) {
+          continue;
+        }
+
+        let K = exp(-clamp(d2 * inv2Rs2, 0.0, 20.0));
+        if (K < 0.005) {
+          continue;
+        }
+
+        let sigJ2 = clamp(b.anchorMeta.z, MIN_SIG2, MAX_SIG2);
+        let dbx = bx - b.beliefSpeech.z;
+        let dby = by - b.beliefSpeech.w;
+        let db2 = dbx * dbx + dby * dby;
+        let dvx = (vx - b.posVel.z) / velScale;
+        let dvy = (vy - b.posVel.w) / velScale;
+        let dv2 = dvx * dvx + dvy * dvy;
+
+        let errB = 0.5 * ap.piBms * db2;
+        let errV = 0.5 * velAlign * dv2;
+        let eIn = errB + errV - ap.c0;
+        let expNegErrB = exp(-clamp(errB, 0.0, 20.0));
+        let psi = 1.0 - expNegErrB;
+
+        // Exact 2D Kalman info gain asymmetry + instantaneous BMS posterior trust W*_ij
+        let igIJ = bayesianInfoGain2D(sigma2, sigJ2, ap.sigmaSoc2);
+        let igJI = bayesianInfoGain2D(sigJ2, sigma2, ap.sigmaSoc2);
+        let ellPrior = clamp(PRIOR_LOGIT_BIAS + ap.igWeight * (igIJ - igJI), -5.5, 5.5);
+
+        let dsx = sx - b.beliefSpeech.z;
+        let dsy = sy - b.beliefSpeech.w;
+        let errS = 0.5 * ap.piConformity * (dsx * dsx + dsy * dsy);
+
+        // Variational fixed-point trust posterior W*_ij = sigma(ell_prior - K*(eIn - eOut*psi + errS))
+        let ellStar = clamp(ellPrior - K * (eIn - ap.eOut * psi + errS), -6.0, 6.0);
+        let w = clamp(sigmoid(ellStar), 1e-6, 1.0 - 1e-6);
+
+        sumKW = sumKW + K * w;
+        sumKWSurprise = sumKWSurprise + K * w * db2;
+
+        // social_belief_bms gradients
+        let bWeight = w + (1.0 - w) * ap.eOut * expNegErrB;
+        dFdbx = dFdbx + INV_Z0 * K * bWeight * ap.piBms * dbx;
+        dFdby = dFdby + INV_Z0 * K * bWeight * ap.piBms * dby;
+        dFdvx = dFdvx + INV_Z0 * K * w * velAlign * dvx * velScale * invVelScale2;
+        dFdvy = dFdvy + INV_Z0 * K * w * velAlign * dvy * velScale * invVelScale2;
+
+        let pairE = w * eIn + (1.0 - w) * ap.eOut * psi;
+        let dK = -INV_Z0 * K * invRs2 * pairE;
+        dFdx = dFdx + dK * dx;
+        dFdy = dFdy + dK * dy;
+
+        // social_conformity gradients
+        if (ap.piConformity > 0.0) {
+          dFdsx = dFdsx + INV_Z0 * K * w * ap.piConformity * dsx;
+          dFdsy = dFdsy + INV_Z0 * K * w * ap.piConformity * dsy;
+          let dKS = -INV_Z0 * K * invRs2 * w * errS;
+          dFdx = dFdx + dKS * dx;
+          dFdy = dFdy + dKS * dy;
+        }
+
+        // Social responsiveness R_soc (how strongly peer j listens to i)
+        let bp = resolveAgentParams(b.stateTag.w);
+        let dbJIx = b.beliefSpeech.x - sx;
+        let dbJIy = b.beliefSpeech.y - sy;
+        let errBJI = 0.5 * bp.piBms * (dbJIx * dbJIx + dbJIy * dbJIy);
+        let psiJI = 1.0 - exp(-clamp(errBJI, 0.0, 20.0));
+        let igJToI = bayesianInfoGain2D(sigJ2, sigma2, bp.sigmaSoc2);
+        let igIToJ = bayesianInfoGain2D(sigma2, sigJ2, bp.sigmaSoc2);
+        let ellPriorJI = clamp(PRIOR_LOGIT_BIAS + bp.igWeight * (igJToI - igIToJ), -5.5, 5.5);
+        let wji = sigmoid(clamp(ellPriorJI - K * (errBJI + errV - bp.c0 - bp.eOut * psiJI), -6.0, 6.0));
+        let respJI = kalmanGain(sigJ2, sigma2, bp.sigmaSoc2);
+        let peerPrec = max(0.25, bp.piSelf + piWorld * clamp(b.stateTag.z, 0.1, 1.0) * sigmoid(b.anchorMeta.w) + bp.piBms * 0.45);
+        let hSoc = ((bp.piBms * INV_Z0) * K * wji * respJI) / peerPrec;
+        rSocSum = rSocSum + hSoc;
+        dRSocDx = dRSocDx - invRs2 * hSoc * dx;
+        dRSocDy = dRSocDy - invRs2 * hSoc * dy;
+      }
+    }
+  }
+
+  // Finalize 8-sector horizon transmittance geomExposure + spatial gradient
+  var geomExpSum: f32 = 0.0;
+  var dGeomDxSum: f32 = 0.0;
+  var dGeomDySum: f32 = 0.0;
+  for (var m: u32 = 0u; m < 8u; m = m + 1u) {
+    let tm = exp(-clamp(BETA_OCC * tauRay[m], 0.0, 20.0));
+    geomExpSum = geomExpSum + tm;
+    let dTm = -BETA_OCC * tm;
+    dGeomDxSum = dGeomDxSum + dTm * dTauDx[m];
+    dGeomDySum = dGeomDySum + dTm * dTauDy[m];
+  }
+  let geomExp = geomExpSum * 0.125;
+  let dGeomExpDx = dGeomDxSum * 0.125;
+  let dGeomExpDy = dGeomDySum * 0.125;
+  let effExposure = geomExp * gate;
+
+  // Action aim, belief precision, speech authorship Jacobian & preferred cruise speed
+  let actionAim = 1.0 / (1.0 + sigma2 / SIGMA_REF2);
+  let totalBeliefPrec = max(1e-4, ap.piSelf + piWorld * effExposure + (ap.piBms * INV_Z0) * sumKW);
+  let speechPrec = ap.piAuth + (ap.piConformity * INV_Z0) * sumKW;
+  let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
+  let vPref = sim.f8.z * velScale * actionAim * authJacobian;
+
+  // 7. Kinetic self-propulsion speed well: 0.25 * k_v * (||v||^2 - vPref^2)^2
+  let vNorm2 = (vx * vx + vy * vy) * invVelScale2;
+  let vPrefNorm2 = (vPref * vPref) * invVelScale2;
+  let vDiff = vNorm2 - vPrefNorm2;
+  dFdvx = dFdvx + SPEED_WELL_K * vDiff * (vx / velScale);
+  dFdvy = dFdvy + SPEED_WELL_K * vDiff * (vy / velScale);
+
+  // 8. Bilinear Mutable World Field Likelihood + Counterfactual Work DeltaPhi
+  let fieldCellW = (2.0 * halfExt) / f32(FIELD_DIM);
+  let fc = sampleFieldBilinear(x, y, halfExt);
+  let fPx = sampleFieldBilinear(x + fieldCellW, y, halfExt);
+  let fMx = sampleFieldBilinear(x - fieldCellW, y, halfExt);
+  let fPy = sampleFieldBilinear(x, y + fieldCellW, halfExt);
+  let fMy = sampleFieldBilinear(x, y - fieldCellW, halfExt);
+
+  let exW = bx - fc.zx;
+  let eyW = by - fc.zy;
+  let worldErr = exW * exW + eyW * eyW;
+  let dzxDx = (fPx.zx - fMx.zx) / (2.0 * fieldCellW);
+  let dzyDx = (fPx.zy - fMx.zy) / (2.0 * fieldCellW);
+  let dzxDy = (fPy.zx - fMy.zx) / (2.0 * fieldCellW);
+  let dzyDy = (fPy.zy - fMy.zy) / (2.0 * fieldCellW);
+
+  let piWorldEff = piWorld * effExposure;
+  dFdbx = dFdbx + piWorldEff * exW;
+  dFdby = dFdby + piWorldEff * eyW;
+  dFdx = dFdx - piWorldEff * (exW * dzxDx + eyW * dzyDx) + 0.5 * piWorld * gate * worldErr * dGeomExpDx;
+  dFdy = dFdy - piWorldEff * (exW * dzxDy + eyW * dzyDy) + 0.5 * piWorld * gate * worldErr * dGeomExpDy;
+  dFdg = dFdg + 0.5 * piWorld * geomExp * worldErr;
+
+  // Counterfactual marginal actualized work DeltaPhi + agency empowerment
+  let etaW = sim.f5.x;
+  let invSplatNorm = 1.0 / max(sim.f11.z, 1e-4);
+  let rwPref = etaW * actionAim * invSplatNorm;
+  let cig = rwPref * effExposure;
+  let cOther = max(0.0, fc.gridC - cig);
+  let cg = cOther + cig;
+  let lam = fc.lam;
+  let denAll = max(lam + cg, 1e-6);
+  let denOther = max(lam + cOther, 1e-6);
+  let alphaAll = cg / denAll;
+  let alphaOther = cOther / denOther;
+  let dPhi = ((lam * lam * cig) / (denAll * denOther)) * (alphaAll + alphaOther);
+  let dfDc = (2.0 * lam * lam * cg) / (denAll * denAll * denAll);
+
+  // Terrain gradient of DeltaPhi (drives agents toward soft pockets!)
+  let dPhiPx = evalDeltaPhi(fPx.lam, fPx.gridC, cig);
+  let dPhiMx = evalDeltaPhi(fMx.lam, fMx.gridC, cig);
+  let dPhiPy = evalDeltaPhi(fPy.lam, fPy.gridC, cig);
+  let dPhiMy = evalDeltaPhi(fMy.lam, fMy.gridC, cig);
+
+  let gammaW = sim.f6.w;
+  let wSoc = sim.f7.x;
+  let kappaE = sim.f7.y;
+  let rTotal = safeTanh(gammaW * dPhi + wSoc * rSocSum);
+  let empowerment = clamp(actionAim * rTotal, 0.0, 1.0);
+  let deficit = max(0.0, ap.ePref - empowerment);
+  if (kappaE > 0.0 && deficit > 0.0) {
+    let dFdu = -kappaE * deficit * actionAim * (1.0 - rTotal * rTotal);
+    let dRWorldDg = dfDc * (rwPref * geomExp);
+    let dRWorldDx = dfDc * (rwPref * gate * dGeomExpDx) + (dPhiPx - dPhiMx) / (2.0 * fieldCellW);
+    let dRWorldDy = dfDc * (rwPref * gate * dGeomExpDy) + (dPhiPy - dPhiMy) / (2.0 * fieldCellW);
+    dFdg = dFdg + dFdu * (gammaW * dRWorldDg);
+    dFdx = dFdx + dFdu * (gammaW * dRWorldDx + wSoc * dRSocDx);
+    dFdy = dFdy + dFdu * (gammaW * dRWorldDy + wSoc * dRSocDy);
+  }
+
+  // 9. Direct-contact exogenous Reality Patch (un-gated)
+  var patchSurprise: f32 = 0.0;
+  if (patchActive) {
+    let dxP = x - sim.f10.x;
+    let dyP = y - sim.f10.y;
+    let pRad = max(0.05, sim.f10.z);
+    let invRp2 = 1.0 / (pRad * pRad);
+    let kP = exp(-clamp(0.5 * (dxP * dxP + dyP * dyP) * invRp2, 0.0, 20.0));
+    let piP = sim.f10.w * kP;
+    let dbxP = bx - sim.f11.x;
+    let dbyP = by - sim.f11.y;
+    let errSqP = dbxP * dbxP + dbyP * dbyP;
+    patchSurprise = piP * errSqP;
+    dFdbx = dFdbx + piP * dbxP;
+    dFdby = dFdby + piP * dbyP;
+    dFdx = dFdx - piP * (0.5 * errSqP) * dxP * invRp2;
+    dFdy = dFdy - piP * (0.5 * errSqP) * dyP * invRp2;
+  }
+
+  // 10. Soft arena boundary & belief disk boundary
+  let rArena = length(vec2<f32>(x, y));
+  if (rArena > arenaR && rArena > 1e-6) {
+    let fA = (ARENA_K * (rArena - arenaR)) / rArena;
+    dFdx = dFdx + fA * x;
+    dFdy = dFdy + fA * y;
+  }
+  let bMag = length(vec2<f32>(bx, by));
+  if (bMag > BELIEF_BOUND_R && bMag > 1e-6) {
+    let fB = (BELIEF_BOUND_K * (bMag - BELIEF_BOUND_R)) / bMag;
+    dFdbx = dFdbx + fB * bx;
+    dFdby = dFdby + fB * by;
+  }
+
+  // ---- Synchronous Gradient-Descent State Integration ----
+  let noiseSeed = i * 747796405u + sim.u0.y * 2891336453u;
+  let nB1 = randSigned(noiseSeed + 11u);
+  let nB2 = randSigned(noiseSeed + 23u);
+  let nX1 = randSigned(noiseSeed + 37u);
+  let nX2 = randSigned(noiseSeed + 53u);
+
+  // Perception: variance-scaled belief descent
+  let kRate = 0.22 + 1.65 * sigma2;
+  var dbxStep = -dt * kRate * dFdbx + 0.5 * nB1 * dt * sim.f9.z;
+  var dbyStep = -dt * kRate * dFdby + 0.5 * nB2 * dt * sim.f9.z;
+  let dbM = length(vec2<f32>(dbxStep, dbyStep));
+  if (dbM > 0.12) {
+    dbxStep = (dbxStep / dbM) * 0.12;
+    dbyStep = (dbyStep / dbM) * 0.12;
+  }
+  let bxNext = clamp(bx + dbxStep, -1.2, 1.2);
+  let byNext = clamp(by + dbyStep, -1.2, 1.2);
+
+  // Identity anchor consolidation
+  let b0xNext = b0x + dt * sim.f4.x * (bxNext - b0x);
+  let b0yNext = b0y + dt * sim.f4.x * (byNext - b0y);
+
+  // Active speech / enacted work expression
+  var dsxStep = -dt * 1.6 * dFdsx;
+  var dsyStep = -dt * 1.6 * dFdsy;
+  let dsM = length(vec2<f32>(dsxStep, dsyStep));
+  if (dsM > 0.14) {
+    dsxStep = (dsxStep / dsM) * 0.14;
+    dsyStep = (dsyStep / dsM) * 0.14;
+  }
+  let sxNext = clamp(sx + dsxStep, -1.2, 1.2);
+  let syNext = clamp(sy + dsyStep, -1.2, 1.2);
+
+  // Active sensory gate Fisher natural gradient
+  let dq = clamp(-dt * sim.f8.y * dFdg, -0.35, 0.35);
+  let gateLogitNext = clamp(gateLogit + dq, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
+
+  // Spatial + velocity action
+  var ax = -sim.f9.x * dFdx * velScale - 1.15 * dFdvx * velScale + nX1 * sim.f9.y * 4.0 * velScale;
+  var ay = -sim.f9.x * dFdy * velScale - 1.15 * dFdvy * velScale + nX2 * sim.f9.y * 4.0 * velScale;
+  let maxAcc = 9.0 * velScale;
+  let aM = length(vec2<f32>(ax, ay));
+  if (aM > maxAcc) {
+    ax = (ax / aM) * maxAcc;
+    ay = (ay / aM) * maxAcc;
+  }
+  var vxNext = vx + dt * ax;
+  var vyNext = vy + dt * ay;
+  let maxVel = 0.62 * velScale;
+  let vM = length(vec2<f32>(vxNext, vyNext));
+  if (vM > maxVel) {
+    vxNext = (vxNext / vM) * maxVel;
+    vyNext = (vyNext / vM) * maxVel;
+  }
+  let xNext = clamp(x + dt * vxNext, -halfExt * 0.99, halfExt * 0.99);
+  let yNext = clamp(y + dt * vyNext, -halfExt * 0.99, halfExt * 0.99);
+
+  // 3-Constant Laplace-Curvature Empirical-Bayes Posterior Variance sigma2
+  let piW = piWorld * effExposure;
+  let socEnergy = (ap.piBms * INV_Z0) * sumKWSurprise;
+  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise;
+  let targetSig2 = clamp(vol / totalBeliefPrec, MIN_SIG2, MAX_SIG2);
+  let sig2Next = clamp(sigma2 + dt * 1.6 * (targetSig2 - sigma2), MIN_SIG2, MAX_SIG2);
+
+  let maskGapNext = clamp(0.5 * length(vec2<f32>(sxNext - bxNext, syNext - byNext)), 0.0, 1.0);
+
+  // Keep inv2Rw2 referenced cleanly to avoid unused-variable warnings
+  let _unused = inv2Rw2;
+
+  agentsOut[i] = Agent(
+    vec4<f32>(xNext, yNext, vxNext, vyNext),
+    vec4<f32>(bxNext, byNext, sxNext, syNext),
+    vec4<f32>(b0xNext, b0yNext, sig2Next, gateLogitNext),
+    vec4<f32>(empowerment, maskGapNext, geomExp, groupTag),
+  );
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 7. Non-Blocking 128-Agent Strided Subsample Extraction for Belief Space HUD
+// ---------------------------------------------------------------------------
+export const EXTRACT_SUBSAMPLE_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+
+const SUBSAMPLE_N: u32 = ${SUBSAMPLE_COUNT}u;
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read> agentsIn: array<Agent>;
+@group(0) @binding(2) var<storage, read_write> subsampleOut: array<Agent>;
+
+@compute @workgroup_size(${SUBSAMPLE_COUNT})
+fn extract_subsample(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let tid = gid.x;
+  if (tid >= SUBSAMPLE_N) {
+    return;
+  }
+  let count = max(sim.u0.x, 1u);
+  let idx = min((tid * count) / SUBSAMPLE_N, count - 1u);
+  subsampleOut[tid] = agentsIn[idx];
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 8. Shared WGSL Perceptual Belief-Hue Color Palette (Exact Spirit Realm Match)
+// ---------------------------------------------------------------------------
+const WGSL_COLOR_HELPERS = /* wgsl */ `
+fn hsl2rgb(hIn: f32, s: f32, l: f32) -> vec3<f32> {
+  let hue = hIn - 360.0 * floor(hIn / 360.0);
+  let c = (1.0 - abs(2.0 * l - 1.0)) * s;
+  let h60 = hue / 60.0;
+  let x = c * (1.0 - abs((h60 - 2.0 * floor(h60 * 0.5)) - 1.0));
+  let m = l - 0.5 * c;
+  var rgb = vec3<f32>(0.0);
+  if (hue < 60.0) {
+    rgb = vec3<f32>(c, x, 0.0);
+  } else if (hue < 120.0) {
+    rgb = vec3<f32>(x, c, 0.0);
+  } else if (hue < 180.0) {
+    rgb = vec3<f32>(0.0, c, x);
+  } else if (hue < 240.0) {
+    rgb = vec3<f32>(0.0, x, c);
+  } else if (hue < 300.0) {
+    rgb = vec3<f32>(x, 0.0, c);
+  } else {
+    rgb = vec3<f32>(c, 0.0, x);
+  }
+  return rgb + vec3<f32>(m);
+}
+
+fn beliefColor(b: vec2<f32>) -> vec3<f32> {
+  let mag = length(b);
+  let t = clamp(mag / 0.9, 0.0, 1.0);
+  let ang = select(0.0, atan2(b.y, b.x), mag > 1e-6);
+  let hue = ang * 57.2957795 + 195.0 + 360.0;
+  let sat = 0.12 + 0.78 * t;
+  let lig = 0.44 + 0.18 * t;
+  return hsl2rgb(hue, sat, lig);
+}
+`;
+
+const WGSL_RENDER_UNIFORMS = /* wgsl */ `
+struct RenderUniforms {
+  r0: vec4<f32>, // viewportW, viewportH, vpCx, vpCy (CSS px)
+  r1: vec4<f32>, // worldScale (CSS px/world), dpr, arenaRadius, gridHalfExtent
+  r2: vec4<f32>, // baseRadiusPx, agentCountF, terrainModeF, time
+  r3: vec4<f32>, // padLeft, padTop, baseCx, baseCy (CSS px)
+};
+`;
+
+// ---------------------------------------------------------------------------
+// 9. Render Pass A: Fullscreen Mutable World Field + Spirit Realm Backdrop
+// ---------------------------------------------------------------------------
+export const RENDER_FIELD_WGSL = /* wgsl */ `
+const FIELD_DIM: u32 = ${FIELD_DIM}u;
+${WGSL_RENDER_UNIFORMS}
+${WGSL_COLOR_HELPERS}
+
+@group(0) @binding(0) var<uniform> ren: RenderUniforms;
+@group(0) @binding(1) var<storage, read> fieldState: array<vec4<f32>>;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+};
+
+@vertex
+fn vs_field(@builtin(vertex_index) vid: u32) -> VsOut {
+  var positions = array<vec2<f32>, 4>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0),
+    vec2<f32>( 1.0,  1.0),
+  );
+  var vOut: VsOut;
+  vOut.pos = vec4<f32>(positions[vid], 0.0, 1.0);
+  return vOut;
+}
+
+fn sampleFieldRender(uv: vec2<f32>) -> vec4<f32> {
+  let pos = uv * f32(FIELD_DIM) - 0.5;
+  let f = fract(pos);
+  let x0 = u32(clamp(floor(pos.x), 0.0, f32(FIELD_DIM - 1u)));
+  let y0 = u32(clamp(floor(pos.y), 0.0, f32(FIELD_DIM - 1u)));
+  let x1 = min(x0 + 1u, FIELD_DIM - 1u);
+  let y1 = min(y0 + 1u, FIELD_DIM - 1u);
+  let c00 = fieldState[y0 * FIELD_DIM + x0];
+  let c10 = fieldState[y0 * FIELD_DIM + x1];
+  let c01 = fieldState[y1 * FIELD_DIM + x0];
+  let c11 = fieldState[y1 * FIELD_DIM + x1];
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+@fragment
+fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
+  let dpr = max(ren.r1.y, 1.0);
+  let sx = fragPos.x / dpr;
+  let sy = fragPos.y / dpr;
+
+  // Deep-indigo Spirit Realm radial backdrop
+  let vw = max(ren.r0.x, 1.0);
+  let vh = max(ren.r0.y, 1.0);
+  let baseCx = ren.r3.z;
+  let baseCy = ren.r3.w;
+  let gradR = max(vw, vh) * 0.78;
+  let dGrad = clamp(length(vec2<f32>(sx - baseCx, sy - (baseCy - 26.0))) / max(gradR, 1.0), 0.0, 1.0);
+  let cCenter = vec3<f32>(0.090, 0.133, 0.290); // #17224a
+  let cMid    = vec3<f32>(0.055, 0.082, 0.188); // #0e1530
+  let cEdge   = vec3<f32>(0.027, 0.043, 0.094); // #070b18
+  var col = select(
+    mix(cMid, cEdge, clamp((dGrad - 0.48) / 0.52, 0.0, 1.0)),
+    mix(cCenter, cMid, clamp(dGrad / 0.48, 0.0, 1.0)),
+    dGrad < 0.48
+  );
+
+  // Subtle 44px micro-dot grid
+  let gx = abs(((sx - baseCx) - 44.0 * floor((sx - baseCx) / 44.0)) - 22.0);
+  let gy = abs(((sy - baseCy) - 44.0 * floor((sy - baseCy) / 44.0)) - 22.0);
+  if (gx < 0.75 && gy < 0.75) {
+    col = mix(col, vec3<f32>(0.647, 0.765, 1.0), 0.065);
+  }
+
+  // Draw mutable spatial field, optional pocket/basin rings, and arena ring in space view
+  if (ren.r2.z >= -0.5) {
+    // Exact 1:1 world coordinate matching RealmCanvas toWorld()
+    let worldScale = max(ren.r1.x, 1e-4);
+    let wx = (sx - ren.r0.z) / worldScale;
+    let wy = (sy - ren.r0.w) / worldScale;
+
+    let halfExt = ren.r1.w;
+    let uv = (vec2<f32>(wx, wy) + vec2<f32>(halfExt)) / max(2.0 * halfExt, 1e-4);
+    if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
+      let cell = sampleFieldRender(uv);
+      let z = cell.xy;
+      let lam = cell.z;
+      let alpha = clamp(cell.w, 0.0, 1.0);
+      let zMag = length(z);
+      let fieldCol = beliefColor(z);
+      let tint = clamp(0.03 + zMag * 0.14 + alpha * 0.24, 0.0, 0.42);
+      col = mix(col, fieldCol, tint);
+
+      let stub = clamp((lam - 0.7) / 2.0, 0.0, 1.0);
+      col = mix(col, vec3<f32>(0.020, 0.031, 0.070), stub * 0.32);
+    }
+
+    // Optional dashed terrain pocket/basin rings when terrainMode == pockets_and_basins
+    let arenaR = ren.r1.z;
+    if (ren.r2.z > 0.5) {
+      let sc = arenaR / 0.92;
+      let p1 = vec2<f32>(-0.48 * sc, 0.36 * sc);
+      let p2 = vec2<f32>(-0.48 * sc, -0.36 * sc);
+      let b0 = vec2<f32>(0.42 * sc, 0.0);
+      let dP1 = abs(length(vec2<f32>(wx, wy) - p1) - 0.42 * sc) * worldScale;
+      let dP2 = abs(length(vec2<f32>(wx, wy) - p2) - 0.42 * sc) * worldScale;
+      let dB0 = abs(length(vec2<f32>(wx, wy) - b0) - 0.44 * sc) * worldScale;
+      let ang1 = atan2(wy - p1.y, wx - p1.x);
+      let ang2 = atan2(wy - p2.y, wx - p2.x);
+      let angB = atan2(wy - b0.y, wx - b0.x);
+      let dash1 = step(0.0, sin(ang1 * 28.0));
+      let dash2 = step(0.0, sin(ang2 * 28.0));
+      let dashB = step(0.0, sin(angB * 28.0));
+      let aP1 = (1.0 - smoothstep(0.5, 1.6, dP1)) * dash1 * 0.24;
+      let aP2 = (1.0 - smoothstep(0.5, 1.6, dP2)) * dash2 * 0.24;
+      let aB0 = (1.0 - smoothstep(0.5, 1.6, dB0)) * dashB * 0.24;
+      col = mix(col, vec3<f32>(0.431, 0.906, 0.718), max(aP1, aP2));
+      col = mix(col, vec3<f32>(0.973, 0.443, 0.443), aB0);
+    }
+
+    // Crisp antialiased arena ring
+    let rDist = abs(length(vec2<f32>(wx, wy)) - arenaR) * worldScale;
+    let ringAlpha = 1.0 - smoothstep(0.4, 1.6, rDist);
+    col = mix(col, vec3<f32>(0.580, 0.639, 0.722), ringAlpha * 0.24);
+  }
+
+  return vec4<f32>(col, 1.0);
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 9b. Render Pass A.5: Line Edges & Motion Trails Underneath Minds
+// ---------------------------------------------------------------------------
+export const RENDER_EDGES_WGSL = /* wgsl */ `
+${WGSL_RENDER_UNIFORMS}
+
+struct EdgeVertex {
+  pos: vec2<f32>,
+  pad: vec2<f32>,
+  color: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> ren: RenderUniforms;
+@group(0) @binding(1) var<storage, read> edgeVerts: array<EdgeVertex>;
+
+struct EdgeVsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_edges(@builtin(vertex_index) vid: u32) -> EdgeVsOut {
+  let ev = edgeVerts[vid];
+  let vw = max(ren.r0.x, 1.0);
+  let vh = max(ren.r0.y, 1.0);
+  let worldScale = max(ren.r1.x, 1e-4);
+  let sx = ren.r0.z + ev.pos.x * worldScale;
+  let sy = ren.r0.w + ev.pos.y * worldScale;
+  let ndcX = (sx / vw) * 2.0 - 1.0;
+  let ndcY = 1.0 - (sy / vh) * 2.0;
+
+  var vOut: EdgeVsOut;
+  vOut.pos = vec4<f32>(ndcX, ndcY, 0.0, 1.0);
+  vOut.color = ev.color;
+  return vOut;
+}
+
+@fragment
+fn fs_edges(vIn: EdgeVsOut) -> @location(0) vec4<f32> {
+  if (vIn.color.a <= 0.004) {
+    discard;
+  }
+  return vIn.color;
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 10. Render Pass B: Unified Morphing-Mind + Micro-LOD SDF Agent Shader
+// ---------------------------------------------------------------------------
+export const RENDER_AGENTS_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+${WGSL_RENDER_UNIFORMS}
+${WGSL_COLOR_HELPERS}
+
+@group(0) @binding(0) var<uniform> ren: RenderUniforms;
+@group(0) @binding(1) var<storage, read> agents: array<Agent>;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) local: vec2<f32>,
+  @location(1) belief: vec2<f32>,
+  @location(2) speech: vec2<f32>,
+  @location(3) agentMeta: vec4<f32>,     // sigma2, emp, maskGap, gate
+  @location(4) radiusPx: f32,
+  @location(5) headingMorph: vec4<f32>,  // cosH, sinH, wingMorph, groupTag
+};
+
+@vertex
+fn vs_agents(
+  @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) iid: u32,
+) -> VsOut {
+  var quad = array<vec2<f32>, 4>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0),
+    vec2<f32>( 1.0,  1.0),
+  );
+
+  let a = agents[iid];
+  let q = quad[vid];
+
+  let vw = max(ren.r0.x, 1.0);
+  let vh = max(ren.r0.y, 1.0);
+  let vpCx = ren.r0.z;
+  let vpCy = ren.r0.w;
+  let worldScale = max(ren.r1.x, 1e-4);
+
+  let emp = clamp(a.stateTag.x, 0.0, 1.0);
+  let baseR = ren.r2.x;
+  let vx = a.posVel.z;
+  let vy = a.posVel.w;
+  let speed = length(vec2<f32>(vx, vy));
+  let invSp = select(1.0, 1.0 / speed, speed > 1e-4);
+  let cosH = select(1.0, vx * invSp, speed > 1e-4);
+  let sinH = select(0.0, vy * invSp, speed > 1e-4);
+
+  // GPU mode passes geomExposure <= 1.0; external CPU mode passes 2.0/4.0/6.0 + morph
+  let tagZ = a.stateTag.z;
+  var wingMorph = smoothstep(0.05, 0.24, speed);
+  var corePx = baseR * (0.88 + 0.30 * emp);
+  if (tagZ > 1.5) {
+    let rem = tagZ - 2.0;
+    if (rem >= 3.5) {
+      wingMorph = clamp(rem - 4.0, 0.0, 1.0);
+      corePx = baseR * (12.5 / 9.4);
+    } else if (rem >= 1.5) {
+      wingMorph = clamp(rem - 2.0, 0.0, 1.0);
+      corePx = baseR * (11.2 / 9.4);
+    } else {
+      wingMorph = clamp(rem, 0.0, 1.0);
+      corePx = baseR;
+    }
+  }
+
+  let haloMult = select(2.08, 1.65, corePx < 2.6);
+  let quadHalfPx = max(1.35, corePx * haloMult + 1.2);
+
+  // Screen CSS pixel coordinates matching RealmCanvas toScreen()
+  let cx = vpCx + a.posVel.x * worldScale;
+  let cy = vpCy + a.posVel.y * worldScale;
+
+  // Frustum cull offscreen instances by collapsing degenerate quad
+  let offscreen = (cx + quadHalfPx < 0.0) || (cx - quadHalfPx > vw) ||
+                  (cy + quadHalfPx < 0.0) || (cy - quadHalfPx > vh);
+
+  var vOut: VsOut;
+  if (offscreen) {
+    vOut.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  } else {
+    let px = cx + q.x * quadHalfPx;
+    let py = cy + q.y * quadHalfPx;
+    let ndcX = (px / vw) * 2.0 - 1.0;
+    let ndcY = 1.0 - (py / vh) * 2.0;
+    vOut.pos = vec4<f32>(ndcX, ndcY, 0.0, 1.0);
+  }
+
+  vOut.local = q * (quadHalfPx / max(corePx, 0.5));
+  vOut.belief = a.beliefSpeech.xy;
+  vOut.speech = a.beliefSpeech.zw;
+  vOut.agentMeta = vec4<f32>(
+    clamp(a.anchorMeta.z, 0.015, 0.9),
+    emp,
+    clamp(a.stateTag.y, 0.0, 1.0),
+    sigmoid(a.anchorMeta.w)
+  );
+  vOut.radiusPx = corePx;
+  vOut.headingMorph = vec4<f32>(cosH, sinH, wingMorph, a.stateTag.w);
+  return vOut;
+}
+
+fn segDistSq(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+  let pa = p - a;
+  let ba = b - a;
+  let denom = max(dot(ba, ba), 1e-8);
+  let h = clamp(dot(pa, ba) / denom, 0.0, 1.0);
+  let d = pa - ba * h;
+  return dot(d, d);
+}
+
+// Signed distance to exact 12-vertex circle <-> winged-chevron mind silhouette
+fn sdMorphMind(p: vec2<f32>, smoothM: f32) -> f32 {
+  if (smoothM < 0.03) {
+    return length(p) - 1.0;
+  }
+  let q = vec2<f32>(p.x, max(abs(p.y), 1e-5));
+  var pts = array<vec2<f32>, 7>(
+    mix(vec2<f32>( 1.0000000, 0.0000000), vec2<f32>( 1.30, 0.00), smoothM),
+    mix(vec2<f32>( 0.8660254, 0.5000000), vec2<f32>( 0.62, 0.24), smoothM),
+    mix(vec2<f32>( 0.5000000, 0.8660254), vec2<f32>(-0.12, 0.50), smoothM),
+    mix(vec2<f32>( 0.0000000, 1.0000000), vec2<f32>(-0.86, 0.76), smoothM),
+    mix(vec2<f32>(-0.5000000, 0.8660254), vec2<f32>(-0.62, 0.38), smoothM),
+    mix(vec2<f32>(-0.8660254, 0.5000000), vec2<f32>(-0.46, 0.16), smoothM),
+    mix(vec2<f32>(-1.0000000, 0.0000000), vec2<f32>(-0.36, 0.00), smoothM),
+  );
+  var d2: f32 = 1e6;
+  var s: f32 = 1.0;
+  for (var k: u32 = 0u; k < 6u; k = k + 1u) {
+    let a = pts[k];
+    let b = pts[k + 1u];
+    d2 = min(d2, segDistSq(q, a, b));
+    let cond = (a.y > q.y) != (b.y > q.y);
+    if (cond) {
+      let xCross = a.x + (b.x - a.x) * (q.y - a.y) / (b.y - a.y);
+      if (q.x < xCross) {
+        s = -s;
+      }
+    }
+  }
+  return s * sqrt(d2);
+}
+
+@fragment
+fn fs_agents(vIn: VsOut) -> @location(0) vec4<f32> {
+  let d = length(vIn.local);
+  let rPx = vIn.radiusPx;
+  let aa = max(0.055, 1.15 / max(rPx, 0.8));
+
+  let beliefCol = beliefColor(vIn.belief);
+  let speechCol = beliefColor(vIn.speech);
+  let sigma2 = vIn.agentMeta.x;
+  let emp = vIn.agentMeta.y;
+  let maskGap = vIn.agentMeta.z;
+  let gate = vIn.agentMeta.w;
+
+  // Micro-dot LOD when zoomed far out on 100k-1M crowds (maintains 80+ FPS)
+  let detailT = clamp((rPx - 2.2) / 3.2, 0.0, 1.0);
+  if (detailT < 0.02) {
+    let softGlow = exp(-d * d * 1.9);
+    let coreDot = 1.0 - smoothstep(0.65, 1.15, d);
+    let densityFade = clamp(0.88 - 0.14 * log(max(ren.r2.y / 10000.0, 1.0)), 0.42, 0.92);
+    let maskTint = mix(beliefCol, vec3<f32>(0.753, 0.518, 0.988), smoothstep(0.16, 0.48, maskGap) * 0.45);
+    let col = mix(maskTint * (0.92 + 0.25 * emp), vec3<f32>(1.0), coreDot * 0.14);
+    let alpha = clamp((coreDot * 0.88 + softGlow * 0.28 * (0.7 + 0.6 * emp)) * densityFade, 0.0, 0.96);
+    if (alpha < 0.015) { discard; }
+    return vec4<f32>(col, alpha);
+  }
+
+  let cosH = vIn.headingMorph.x;
+  let sinH = vIn.headingMorph.y;
+  let m = clamp(vIn.headingMorph.z, 0.0, 1.0);
+  let smoothM = m * m * (3.0 - 2.0 * m);
+  let groupTag = vIn.headingMorph.w;
+
+  // Rotate fragment local coordinate into agent heading frame (+X = forward)
+  let p = vec2<f32>(
+    vIn.local.x * cosH + vIn.local.y * sinH,
+    -vIn.local.x * sinH + vIn.local.y * cosH,
+  );
+  let sd = sdMorphMind(p, smoothM);
+
+  // Cumulative premultiplied-style composition matching drawMorphingMind
+  var col = vec3<f32>(0.0);
+  var alpha: f32 = 0.0;
+
+  // 1. Two-ring bioluminescent optical halation
+  let outerHaloA = (1.0 - smoothstep(1.95 - aa, 1.95 + aa, d)) * (0.11 + 0.05 * emp) * detailT;
+  if (outerHaloA > 0.004) {
+    col = speechCol;
+    alpha = outerHaloA;
+  }
+  let innerHaloA = (1.0 - smoothstep(1.38 - aa, 1.38 + aa, d)) * 0.15 * detailT;
+  if (innerHaloA > 0.004) {
+    col = mix(col, beliefCol, clamp(innerHaloA / max(alpha + innerHaloA, 1e-4), 0.0, 1.0));
+    alpha = max(alpha, innerHaloA);
+  }
+
+  // 2. Semantic rings (masking violet glow, uncertain dashed slate, outsider dashed teal-slate)
+  let ang = atan2(vIn.local.y, vIn.local.x);
+  if (maskGap > 0.16 && ren.r2.y <= 2500.0) {
+    let mRing = (1.0 - smoothstep(0.0, 0.16 + aa, abs(d - 1.32))) * 0.85 * detailT;
+    if (mRing > 0.005) {
+      col = mix(col, vec3<f32>(0.753, 0.518, 0.988), clamp(mRing / max(alpha + mRing, 1e-4), 0.0, 1.0));
+      alpha = max(alpha, mRing);
+    }
+  }
+  if (sigma2 > 0.38 && ren.r2.y <= 2500.0) {
+    let dash = step(0.0, sin(ang * 14.0));
+    let uRing = (1.0 - smoothstep(0.0, 0.13 + aa, abs(d - 1.46))) * 0.72 * dash * detailT;
+    if (uRing > 0.005) {
+      col = mix(col, vec3<f32>(0.580, 0.639, 0.722), clamp(uRing / max(alpha + uRing, 1e-4), 0.0, 1.0));
+      alpha = max(alpha, uRing);
+    }
+  }
+  if (groupTag > 2.5 && ren.r2.y <= 2500.0) {
+    let dashO = step(0.0, sin(ang * 10.0 + 0.5));
+    let oRing = (1.0 - smoothstep(0.0, 0.15 + aa, abs(d - 1.56))) * 0.70 * dashO * detailT;
+    if (oRing > 0.005) {
+      col = mix(col, vec3<f32>(0.48, 0.78, 0.92), clamp(oRing / max(alpha + oRing, 1e-4), 0.0, 1.0));
+      alpha = max(alpha, oRing);
+    }
+  }
+
+  // 3. Morphed core fill (private belief) + enacted speech rim
+  let pxW = select(2.3, 4.4, maskGap > 0.16);
+  let rimBase = select(pxW / max(rPx, 3.0), (pxW * 0.68) / max(rPx, 3.0), smoothM > 0.25);
+  let rimW = clamp(rimBase * detailT, 0.08, 0.42);
+  let rimHalf = 0.5 * rimW;
+
+  let bodyA = 1.0 - smoothstep(-aa, aa, sd - rimHalf);
+  let rimA = 1.0 - smoothstep(-aa, aa, abs(sd) - rimHalf);
+
+  if (bodyA > 0.004) {
+    var coreC = beliefCol;
+    // Cellular nucleus sheen (circle top-left sheen morphs to forward sheen on wings)
+    let specCenterScreen = vIn.local - vec2<f32>(-0.24, -0.24);
+    let specCenterWing = p - vec2<f32>(0.22 * smoothM, 0.0);
+    let specDist = mix(length(specCenterScreen), length(specCenterWing), smoothM);
+    let spec = (1.0 - smoothstep(0.10, 0.30, specDist)) * 0.30 * detailT;
+    coreC = mix(coreC, vec3<f32>(1.0), spec);
+
+    // Veiled sensory curtain when active gate is largely closed
+    if (gate < 0.35 && smoothM < 0.25 && vIn.local.y > 0.12 && sd < -0.1) {
+      let curtainA = (0.35 - gate) * 1.45 * (1.0 - smoothM * 4.0) * detailT;
+      coreC = mix(coreC, vec3<f32>(0.059, 0.090, 0.165), clamp(curtainA, 0.0, 0.65));
+    }
+
+    col = mix(col, coreC, bodyA);
+    alpha = max(alpha, bodyA * 0.95);
+  }
+
+  if (rimA > 0.004) {
+    col = mix(col, speechCol, rimA * detailT);
+    alpha = max(alpha, rimA * 0.99 * detailT);
+  }
+
+  if (alpha < 0.015) {
+    discard;
+  }
+  return vec4<f32>(col, alpha);
+}
+`;
+
+export const LEVEL1C_WGSL_SHADERS = {
+  clearHash: CLEAR_HASH_WGSL,
+  countSplat: COUNT_SPLAT_WGSL,
+  prefixSumLocal: PREFIX_SUM_LOCAL_WGSL,
+  prefixSumBlocks: PREFIX_SUM_BLOCKS_WGSL,
+  prefixSumAdd: PREFIX_SUM_ADD_WGSL,
+  scatterSort: SCATTER_SORT_WGSL,
+  stepWorldField: STEP_WORLD_FIELD_WGSL,
+  stepAgents: STEP_AGENTS_WGSL,
+  extractSubsample: EXTRACT_SUBSAMPLE_WGSL,
+  renderField: RENDER_FIELD_WGSL,
+  renderEdges: RENDER_EDGES_WGSL,
+  renderAgents: RENDER_AGENTS_WGSL,
+} as const;

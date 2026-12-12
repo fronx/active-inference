@@ -195,25 +195,56 @@ export function DockSlider({
   leftHint,
   rightHint,
   summary,
+  value,
   onChange,
   onReset,
+  explainOpen,
+  onExplain,
+  overrideNote,
+  scopeBadge,
+  muted = false,
+  disabled = false,
+  title,
 }: {
   label: string;
   leftHint: string;
   rightHint: string;
-  summary: DockSliderSummary;
+  summary?: DockSliderSummary;
+  value?: number;
   onChange: (v: number) => void;
-  onReset: () => void;
+  onReset?: () => void;
+  explainOpen?: boolean;
+  onExplain?: (from: HTMLElement) => void;
+  overrideNote?: {
+    readonly count: number;
+    readonly total: number;
+    readonly onApplyAll: () => void;
+  };
+  scopeBadge?: string;
+  muted?: boolean;
+  disabled?: boolean;
+  title?: string;
 }) {
-  const pct = Math.round(summary.avg * 100);
+  const rawVal = summary ? summary.avg : (value ?? 0);
+  const pct = Math.round(clamp(rawVal, 0, 1) * 100);
+  const isCustom = summary?.isCustom ?? false;
+  const rightText = `${pct}%`;
+
   return (
-    <div className={`sr-sel-slider${summary.isCustom ? " custom" : ""}`}>
+    <div
+      className={`sr-sel-slider${isCustom ? " custom" : ""}${muted ? " is-global-muted" : ""}${disabled ? " disabled" : ""}`}
+      title={title}
+    >
       <div className="sr-sel-slider-head">
-        <span className="sr-sel-slider-label">{label}</span>
+        <span className="sr-sel-slider-label-wrap">
+          <span className="sr-sel-slider-label">{label}</span>
+          {scopeBadge && <span className="sr-global-badge">{scopeBadge}</span>}
+          {onExplain && <ExplainButton open={explainOpen} onClick={onExplain} />}
+        </span>
         <span className="sr-ctx-slider-right">
-          {summary.isMixed && <em className="sr-ctx-mixed">mixed</em>}
-          <strong>{summary.isCustom ? `${pct}%` : `${pct}% · group`}</strong>
-          {summary.isCustom && (
+          {summary?.isMixed && <em className="sr-ctx-mixed">mixed</em>}
+          <strong>{rightText}</strong>
+          {isCustom && onReset && (
             <button
               type="button"
               className="sr-ctx-reset-mini"
@@ -230,13 +261,36 @@ export function DockSlider({
         min={0}
         max={1}
         step={0.02}
-        value={clamp(summary.avg, 0, 1)}
+        value={clamp(rawVal, 0, 1)}
+        disabled={disabled}
         onChange={(e) => onChange(parseFloat(e.target.value))}
       />
       <div className="sr-ctx-slider-scale">
         <span>{leftHint}</span>
         <span>{rightHint}</span>
       </div>
+      {overrideNote && overrideNote.count > 0 && (
+        <div className="sr-marked-override-row">
+          <span
+            className="sr-marked-override-pill"
+            title={`${overrideNote.count} of ${overrideNote.total} agents have custom per-agent overrides for this setting`}
+          >
+            {overrideNote.count}/{overrideNote.total} custom
+          </span>
+          <span className="sr-marked-override-sep" aria-hidden="true">
+            ·
+          </span>
+          <button
+            type="button"
+            className="sr-marked-override-apply"
+            disabled={disabled}
+            onClick={overrideNote.onApplyAll}
+            title="Clear custom overrides for this setting and apply the current global value to every agent"
+          >
+            Apply to all
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -292,12 +346,14 @@ export function LiveConfidenceSlider({
   confidenceToSigma2,
   onDragConfidence,
   onPinConfidence,
+  compact = false,
 }: {
   targets: readonly { readonly id: number; readonly sigma2: number; readonly pinnedSigma2: number | null }[];
   sigma2ToConfidence: (sigma2: number) => number;
   confidenceToSigma2: (conf: number) => number;
   onDragConfidence: (ids: number[] | null, confidence?: number) => void;
   onPinConfidence: (ids: number[], pinned: boolean, confidence?: number) => void;
+  compact?: boolean;
 }) {
   const [dragVal, setDragVal] = useState<number | null>(null);
   const draggingRef = useRef(false);
@@ -336,6 +392,96 @@ export function LiveConfidenceSlider({
   const word = certaintyWord(shownSig2);
   const valueLabel = dragVal === null && spread > 0.12 ? `~${word}` : word;
 
+  const rangeInput = (
+    <input
+      type="range"
+      min={0}
+      max={1}
+      step={0.01}
+      value={clamp(shownConf, 0, 1)}
+      aria-label="Confidence"
+      onPointerDown={() => {
+        draggingRef.current = true;
+        pointerDraggingRef.current = true;
+      }}
+      onChange={(e) => {
+        const v = parseFloat(e.target.value);
+        draggingRef.current = true;
+        setDragVal(v);
+        onDragConfidence(targetIds, v);
+      }}
+      onKeyUp={() => {
+        if (!pointerDraggingRef.current && draggingRef.current) {
+          draggingRef.current = false;
+          setDragVal(null);
+          onDragConfidence(null);
+        }
+      }}
+      onBlur={() => {
+        if (draggingRef.current) {
+          draggingRef.current = false;
+          pointerDraggingRef.current = false;
+          setDragVal(null);
+          onDragConfidence(null);
+        }
+      }}
+    />
+  );
+
+  const pinButton = (
+    <button
+      type="button"
+      className={`sr-sel-pin-btn${anyPinned ? " active" : ""}`}
+      onClick={() => {
+        if (anyPinned) {
+          onPinConfidence(targetIds, false);
+        } else {
+          onPinConfidence(targetIds, true, dragVal ?? undefined);
+        }
+      }}
+      title={
+        anyPinned
+          ? "Unpin and let confidence change live again"
+          : "Hold confidence fixed at this level"
+      }
+    >
+      {anyPinned ? "Unpin" : "Pin"}
+    </button>
+  );
+
+  if (compact) {
+    const pctText = `${Math.round(clamp(shownConf, 0, 1) * 100)}%`;
+    return (
+      <div
+        className={`sr-sel-slider sr-sel-live-conf compact${anyPinned ? " custom" : ""}${dragVal !== null ? " dragging" : ""}`}
+      >
+        <span className="sr-sel-live-title">
+          <span className="sr-sel-slider-label">Confidence</span>
+          <span
+            className={`sr-sel-live-tag${anyPinned ? " pinned" : ""}`}
+            title={
+              anyPinned
+                ? "Confidence is held fixed instead of updating live"
+                : "Moves live as reality and group trust shift — drag to test a nudge"
+            }
+          >
+            {!anyPinned && <span className="sr-sel-live-dot" aria-hidden="true" />}
+            {allPinned ? "Pinned" : anyPinned ? "Some pinned" : "Live"}
+          </span>
+        </span>
+        <div className="sr-sel-live-track-wrap">
+          <span className="sr-sel-live-end">Unsure</span>
+          {rangeInput}
+          <span className="sr-sel-live-end">Certain</span>
+        </div>
+        <span className="sr-ctx-slider-right">
+          <strong title={`Current confidence: ${valueLabel} (${pctText})`}>{pctText}</strong>
+          {pinButton}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div
       className={`sr-sel-slider sr-sel-live-conf${anyPinned ? " custom" : ""}${dragVal !== null ? " dragging" : ""}`}
@@ -357,59 +503,10 @@ export function LiveConfidenceSlider({
         </span>
         <span className="sr-ctx-slider-right">
           <strong title={`Current confidence: ${Math.round(shownConf * 100)}%`}>{valueLabel}</strong>
-          <button
-            type="button"
-            className={`sr-sel-pin-btn${anyPinned ? " active" : ""}`}
-            onClick={() => {
-              if (anyPinned) {
-                onPinConfidence(targetIds, false);
-              } else {
-                onPinConfidence(targetIds, true, dragVal ?? undefined);
-              }
-            }}
-            title={
-              anyPinned
-                ? "Unpin and let confidence change live again"
-                : "Hold confidence fixed at this level"
-            }
-          >
-            {anyPinned ? "Unpin" : "Pin"}
-          </button>
+          {pinButton}
         </span>
       </div>
-      <input
-        type="range"
-        min={0}
-        max={1}
-        step={0.01}
-        value={clamp(shownConf, 0, 1)}
-        aria-label="Confidence"
-        onPointerDown={() => {
-          draggingRef.current = true;
-          pointerDraggingRef.current = true;
-        }}
-        onChange={(e) => {
-          const v = parseFloat(e.target.value);
-          draggingRef.current = true;
-          setDragVal(v);
-          onDragConfidence(targetIds, v);
-        }}
-        onKeyUp={() => {
-          if (!pointerDraggingRef.current && draggingRef.current) {
-            draggingRef.current = false;
-            setDragVal(null);
-            onDragConfidence(null);
-          }
-        }}
-        onBlur={() => {
-          if (draggingRef.current) {
-            draggingRef.current = false;
-            pointerDraggingRef.current = false;
-            setDragVal(null);
-            onDragConfidence(null);
-          }
-        }}
-      />
+      {rangeInput}
       <div className="sr-ctx-slider-scale">
         <span>Unsure</span>
         <span>Certain</span>

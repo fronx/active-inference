@@ -1,0 +1,308 @@
+/**
+ * Static & Reference Verification Suite for the Level 1c WebGPU Engine
+ * (`src/gpu/webgpuEngine.test.ts`).
+ *
+ * Verifies:
+ *   1. Strict layer boundary: ZERO `../engine/*` imports anywhere in `src/gpu/`.
+ *   2. WGSL shader structural integrity: all entry points, 16-byte struct alignment,
+ *      `HASH_DIM` / `FIELD_DIM` constant parity, zero dynamic-indexed module `const` arrays.
+ *   3. Uniform buffer packing from `DidacticControls` + `Level1cParams` (no NaNs, exact offsets).
+ *   4. CPU reference test of the exact 2-level Blelloch exclusive prefix sum & spatial hash bounds.
+ *   5. Population scaling geometry across 10k, 100k, and 1M agents.
+ */
+
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  DIDACTIC_PRESETS,
+  didacticControlsToLevel1cPatch,
+  type DidacticControls,
+} from "../models/level1cDidacticAdapter.js";
+import { DEFAULT_LEVEL1C_PARAMS, type Level1cParams } from "../models/level1cModel.js";
+import {
+  AGENT_STRIDE_BYTES,
+  AGENT_STRIDE_FLOATS,
+  FIELD_ATOMIC_SCALE,
+  FIELD_CELLS,
+  FIELD_DIM,
+  HASH_CELLS,
+  HASH_DIM,
+  LEVEL1C_WGSL_SHADERS,
+  MAX_NEIGHBORS,
+  PREFIX_BLOCKS,
+  RENDER_UNIFORM_BYTES,
+  RENDER_UNIFORM_FLOATS,
+  SIM_FLAG_COMM_CUT,
+  SIM_FLAG_ENV_SMOOTH,
+  SIM_FLAG_LOOP_ENABLED,
+  SIM_FLAG_PAINT_ACTIVE,
+  SIM_FLAG_PATCH_ACTIVE,
+  SIM_UNIFORM_BYTES,
+  SIM_UNIFORM_FLOATS,
+  SUBSAMPLE_COUNT,
+  WG_SIZE,
+} from "./level1cShaders.js";
+import {
+  buildInitialAgentsBuffer,
+  computeGpuScaleGeometry,
+  cpuReferenceTwoLevelPrefixSum,
+  packRenderUniforms,
+  packSimUniforms,
+} from "./WebGpuLevel1cEngine.js";
+import { isWebGpuSupported } from "./webgpuTypes.js";
+
+const GPU_DIR = dirname(fileURLToPath(import.meta.url));
+
+describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", () => {
+  it("enforces strict layer boundary: zero ../engine/* imports in src/gpu/", () => {
+    const files = readdirSync(GPU_DIR).filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
+    expect(files.length).toBeGreaterThanOrEqual(3);
+    for (const f of files) {
+      const src = readFileSync(join(GPU_DIR, f), "utf8");
+      expect(src, `${f} must never import from ../engine/*`).not.toMatch(/from\s+["']\.\.\/engine\//);
+    }
+  });
+
+  it("validates WGSL shader entry points, constants, and 16-byte uniform/struct alignment", () => {
+    // 16-byte WGSL uniform & storage struct alignment invariants
+    expect(AGENT_STRIDE_BYTES % 16).toBe(0);
+    expect(AGENT_STRIDE_BYTES).toBe(AGENT_STRIDE_FLOATS * 4);
+    expect(SIM_UNIFORM_BYTES % 16).toBe(0);
+    expect(SIM_UNIFORM_BYTES).toBe(SIM_UNIFORM_FLOATS * 4);
+    expect(RENDER_UNIFORM_BYTES % 16).toBe(0);
+    expect(RENDER_UNIFORM_BYTES).toBe(RENDER_UNIFORM_FLOATS * 4);
+
+    // Spatial hash & field dimension invariants
+    expect(HASH_DIM).toBe(128);
+    expect(HASH_CELLS).toBe(16_384);
+    expect(FIELD_DIM).toBe(64);
+    expect(FIELD_CELLS).toBe(4_096);
+    expect(PREFIX_BLOCKS).toBe(HASH_CELLS / WG_SIZE);
+    expect(FIELD_ATOMIC_SCALE).toBe(1024);
+    expect(MAX_NEIGHBORS).toBe(28);
+    expect(SUBSAMPLE_COUNT).toBe(128);
+
+    // Every required compute & render entry point exists
+    expect(LEVEL1C_WGSL_SHADERS.clearHash).toContain("fn clear_hash(");
+    expect(LEVEL1C_WGSL_SHADERS.countSplat).toContain("fn clear_and_count(");
+    expect(LEVEL1C_WGSL_SHADERS.prefixSumLocal).toContain("fn prefix_sum_local(");
+    expect(LEVEL1C_WGSL_SHADERS.prefixSumBlocks).toContain("fn prefix_sum_blocks(");
+    expect(LEVEL1C_WGSL_SHADERS.prefixSumAdd).toContain("fn prefix_sum_add(");
+    expect(LEVEL1C_WGSL_SHADERS.scatterSort).toContain("fn scatter_sort(");
+    expect(LEVEL1C_WGSL_SHADERS.stepWorldField).toContain("fn step_world_field(");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("fn step_agents(");
+    expect(LEVEL1C_WGSL_SHADERS.extractSubsample).toContain("fn extract_subsample(");
+    expect(LEVEL1C_WGSL_SHADERS.renderField).toContain("fn vs_field(");
+    expect(LEVEL1C_WGSL_SHADERS.renderField).toContain("fn fs_field(");
+    expect(LEVEL1C_WGSL_SHADERS.renderEdges).toContain("fn vs_edges(");
+    expect(LEVEL1C_WGSL_SHADERS.renderEdges).toContain("fn fs_edges(");
+    expect(LEVEL1C_WGSL_SHADERS.renderAgents).toContain("fn vs_agents(");
+    expect(LEVEL1C_WGSL_SHADERS.renderAgents).toContain("fn fs_agents(");
+    expect(LEVEL1C_WGSL_SHADERS.renderAgents).toContain("fn sdMorphMind(");
+
+    // Constants embedded inside WGSL match TS constants
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain(`const HASH_DIM: u32 = ${HASH_DIM}u;`);
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain(`const FIELD_DIM: u32 = ${FIELD_DIM}u;`);
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain(`const MAX_NEIGHBORS: u32 = ${MAX_NEIGHBORS}u;`);
+    expect(LEVEL1C_WGSL_SHADERS.renderField).toContain(`const FIELD_DIM: u32 = ${FIELD_DIM}u;`);
+
+    // Balanced braces & no module-scope `const ... : array<` that breaks Tint dynamic indexing
+    for (const [name, src] of Object.entries(LEVEL1C_WGSL_SHADERS)) {
+      const opens = (src.match(/\{/g) ?? []).length;
+      const closes = (src.match(/\}/g) ?? []).length;
+      expect(opens, `${name} must have balanced braces`).toBe(closes);
+      expect(src, `${name} must not declare module-scope const arrays`).not.toMatch(
+        /\bconst\s+[A-Z0-9_]+\s*:\s*array</,
+      );
+    }
+
+    // Feature detector returns boolean cleanly in Node
+    expect(typeof isWebGpuSupported()).toBe("boolean");
+  });
+
+  it("packs SimUniforms and RenderUniforms from DidacticControls + Level1cParams with zero NaNs and exact offsets", () => {
+    const controls: DidacticControls = {
+      realityExposure: 0.72,
+      worldMalleability: 0.64,
+      disagreementSensitivity: 0.81,
+      certaintyDeference: 0.55,
+      binaryThinking: 0.4,
+      conformityPressure: 0.68,
+      agencyDrive: 0.77,
+      terrainMode: "pockets_and_basins",
+      loopEnabled: true,
+    };
+    const patch = didacticControlsToLevel1cPatch(controls);
+    const params: Level1cParams = {
+      ...DEFAULT_LEVEL1C_PARAMS,
+      ...patch,
+      envGrainMode: "smooth_field",
+      commCut: true,
+      patchActive: true,
+      patchX: 2.5,
+      patchY: -1.25,
+      patchRadius: 1.8,
+      patchStrength: 4.2,
+      patchBx: -0.75,
+      patchBy: 0.35,
+    };
+
+    const geom = computeGpuScaleGeometry(100_000);
+    const raw = new ArrayBuffer(SIM_UNIFORM_BYTES);
+    const f32 = new Float32Array(raw);
+    const u32 = new Uint32Array(raw);
+
+    packSimUniforms(f32, u32, {
+      params,
+      geom,
+      count: 100_000,
+      stepIdx: 17,
+      dt: 0.016,
+      time: 4.5,
+      loopEnabled: true,
+      grainPhase1: 0.7,
+      grainPhase2: 1.4,
+      grainPhase3: 2.1,
+      paint: { x: 1.1, y: -0.8, radius: 1.5, bx: 0.8, by: -0.2, strength: 0.5 },
+    });
+
+    // Exact u0 fields
+    expect(u32[0]).toBe(100_000);
+    expect(u32[1]).toBe(17);
+    expect(u32[2]).toBe(
+      SIM_FLAG_LOOP_ENABLED |
+        SIM_FLAG_COMM_CUT |
+        SIM_FLAG_PATCH_ACTIVE |
+        SIM_FLAG_ENV_SMOOTH |
+        SIM_FLAG_PAINT_ACTIVE,
+    );
+    expect(u32[3]! & 0xffff).toBe(1); // pockets_and_basins
+    expect(u32[3]! >>> 16).toBe(128); // activeHashDim for 100k
+
+    // Exact float offsets & zero NaNs
+    for (let i = 4; i < SIM_UNIFORM_FLOATS; i++) {
+      expect(Number.isFinite(f32[i]!), `SimUniforms f32[${i}] must be finite`).toBe(true);
+    }
+    expect(f32[4]).toBeCloseTo(0.016, 5);
+    expect(f32[6]).toBeCloseTo(geom.arenaRadius, 4);
+    expect(f32[12]).toBeCloseTo(params.piBms, 4);
+    expect(f32[14]).toBeCloseTo(params.eOut, 4);
+    expect(f32[17]).toBeCloseTo(params.piConformity, 4);
+    expect(f32[22]).toBeCloseTo(params.gBinary, 4);
+    expect(f32[23]).toBeCloseTo(params.piWorld, 4);
+    expect(f32[24]).toBeCloseTo(params.etaW, 4);
+    expect(f32[34]).toBeCloseTo(params.ePref, 4);
+    expect(f32[36]).toBeCloseTo(params.g0, 4);
+    expect(f32[44]).toBeCloseTo(2.5, 4);
+    expect(f32[48]).toBeCloseTo(-0.75, 4);
+    expect(f32[54]).toBeCloseTo(1.1, 4);
+    expect(f32[57]).toBeCloseTo(0.5, 4);
+
+    // RenderUniforms
+    const ren = new Float32Array(RENDER_UNIFORM_FLOATS);
+    packRenderUniforms(
+      ren,
+      {
+        viewportW: 1440,
+        viewportH: 820,
+        vpCx: 740,
+        vpCy: 420,
+        worldScale: 24,
+        dpr: 2,
+        padLeft: 344,
+        padTop: 96,
+        baseCx: 740,
+        baseCy: 420,
+      },
+      geom,
+      "pockets_and_basins",
+      4.5,
+    );
+    for (let i = 0; i < RENDER_UNIFORM_FLOATS; i++) {
+      expect(Number.isFinite(ren[i]!), `RenderUniforms f32[${i}] must be finite`).toBe(true);
+    }
+    expect(ren[0]).toBe(1440);
+    expect(ren[1]).toBe(820);
+    expect(ren[6]).toBeCloseTo(geom.arenaRadius, 4);
+    expect(ren[8]).toBeGreaterThanOrEqual(1.25);
+    expect(ren[9]).toBe(100_000);
+    expect(ren[10]).toBe(1);
+  });
+
+  it("matches exact sequential prefix sum across 16,384 spatial-hash cells (Blelloch 2-level reference)", () => {
+    const counts = new Uint32Array(HASH_CELLS);
+    // Adversarial mix: empty regions, dense hot spots, boundary cells, and pseudo-random occupancy
+    let seed = 1337;
+    let total = 0;
+    for (let c = 0; c < HASH_CELLS; c++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const v = c % 97 === 0 ? 420 : c % 5 === 0 ? 0 : seed % 19;
+      counts[c] = v;
+      total += v;
+    }
+
+    const { cellStart, cellEnd } = cpuReferenceTwoLevelPrefixSum(counts);
+
+    let running = 0;
+    for (let c = 0; c < HASH_CELLS; c++) {
+      expect(cellStart[c]).toBe(running);
+      expect(cellEnd[c]).toBe(running + counts[c]!);
+      running += counts[c]!;
+    }
+    expect(running).toBe(total);
+    expect(cellEnd[HASH_CELLS - 1]).toBe(total);
+  });
+
+  it("maintains healthy spatial-hash cell geometry and VRAM bounds across 1k, 10k, 100k, and 1M agents", () => {
+    const tiers = [1_000, 10_000, 100_000, 1_000_000] as const;
+    let prevArena = 0;
+
+    for (const n of tiers) {
+      const g = computeGpuScaleGeometry(n);
+      expect(g.hashDim).toBe(n <= 2500 ? 32 : 128);
+      expect(g.arenaRadius).toBeGreaterThan(prevArena);
+      prevArena = g.arenaRadius;
+
+      // Neighbor & exclusion radii must fit cleanly inside 3x3 hash cell search
+      expect(g.bodyRadius).toBeGreaterThan(0);
+      expect(g.bodyRadius).toBeLessThan(g.meanSpacing);
+      expect(g.spaceRadius).toBeGreaterThan(g.bodyRadius);
+      expect(g.spaceRadius).toBeLessThan(g.hashCellWidth);
+      expect(g.senseRadius).toBeGreaterThan(g.bodyRadius);
+      expect(g.senseRadius).toBeLessThan(g.hashCellWidth);
+
+      // Average agents per hash cell stays well-balanced (never 100k crushed into 1 cell)
+      expect(g.avgAgentsPerHashCell).toBeGreaterThan(0.5);
+      expect(g.avgAgentsPerHashCell).toBeLessThan(160);
+
+      // Single storage buffer fits within WebGPU baseline 128 MB maxStorageBufferBindingSize
+      const singleBufBytes = n * AGENT_STRIDE_BYTES;
+      expect(singleBufBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
+
+      // 1D workgroup dispatch stays well under WebGPU 65,535 maxComputeWorkgroupsPerDimension
+      expect(Math.ceil(n / WG_SIZE)).toBeLessThan(65_535);
+    }
+  });
+
+  it("initializes all 6 didactic presets cleanly with finite coordinates inside arena bounds", () => {
+    const geom = computeGpuScaleGeometry(10_000);
+    for (const preset of DIDACTIC_PRESETS) {
+      const params: Level1cParams = { ...DEFAULT_LEVEL1C_PARAMS, ...preset.params };
+      const buf = buildInitialAgentsBuffer(1024, preset.id, params, geom, 42);
+      expect(buf.length).toBe(1024 * AGENT_STRIDE_FLOATS);
+      for (let i = 0; i < 1024; i++) {
+        const off = i * AGENT_STRIDE_FLOATS;
+        const x = buf[off]!;
+        const y = buf[off + 1]!;
+        const sigma2 = buf[off + 10]!;
+        expect(Number.isFinite(x) && Number.isFinite(y)).toBe(true);
+        expect(Math.abs(x)).toBeLessThanOrEqual(geom.gridHalfExtent);
+        expect(Math.abs(y)).toBeLessThanOrEqual(geom.gridHalfExtent);
+        expect(sigma2).toBeGreaterThanOrEqual(0.015);
+        expect(sigma2).toBeLessThanOrEqual(0.9);
+      }
+    }
+  });
+});

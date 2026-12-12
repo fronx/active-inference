@@ -181,25 +181,42 @@ export function level1cParamsToDidacticControls(
   };
 }
 
+export type DidacticAgentOverrideKey =
+  | "realityExposure"
+  | "disagreementSensitivity"
+  | "certaintyDeference"
+  | "conformityPressure"
+  | "agencyDrive";
+
 export function didacticFromAgent(a: Level1cAgentState): {
-  certaintyDeference: number;
+  realityExposure: number;
   disagreementSensitivity: number;
+  certaintyDeference: number;
   conformityPressure: number;
+  agencyDrive: number;
 } {
   const sigSoc = clamp(a.sigmaSoc2, SIGMA_SOC_HI, SIGMA_SOC_LO);
   return {
-    certaintyDeference: clamp(Math.log(sigSoc / SIGMA_SOC_LO) / LOG_SIGMA_SOC_RATIO, 0, 1),
+    realityExposure: clamp((a.g0 - 0.18) / 0.72, 0, 1),
     disagreementSensitivity: clamp((a.piBms - 1.2) / 9.8, 0, 1),
+    certaintyDeference: clamp(Math.log(sigSoc / SIGMA_SOC_LO) / LOG_SIGMA_SOC_RATIO, 0, 1),
     conformityPressure: clamp((a.piConformity - 0.15) / 5.35, 0, 1),
+    agencyDrive: clamp((a.ePref - 0.2) / 0.68, 0, 1),
   };
 }
 
 export function agentOverridesFromDidactic(
-  patch: Partial<
-    Record<"certaintyDeference" | "disagreementSensitivity" | "conformityPressure", number | null>
-  >,
+  patch: Partial<Record<DidacticAgentOverrideKey, number | null>>,
 ): Partial<Record<keyof Level1cAgentOverrides, number | null>> {
   const out: Partial<Record<keyof Level1cAgentOverrides, number | null>> = {};
+  if (patch.realityExposure !== undefined) {
+    if (patch.realityExposure === null) {
+      out.g0 = null;
+    } else {
+      const p = didacticControlsToLevel1cPatch({ realityExposure: patch.realityExposure });
+      out.g0 = p.g0 ?? null;
+    }
+  }
   if (patch.certaintyDeference !== undefined) {
     if (patch.certaintyDeference === null) {
       out.sigmaSoc2 = null;
@@ -230,6 +247,14 @@ export function agentOverridesFromDidactic(
       const p = didacticControlsToLevel1cPatch({ conformityPressure: patch.conformityPressure });
       out.piConformity = p.piConformity ?? null;
       out.piAuth = p.piAuth ?? null;
+    }
+  }
+  if (patch.agencyDrive !== undefined) {
+    if (patch.agencyDrive === null) {
+      out.ePref = null;
+    } else {
+      const p = didacticControlsToLevel1cPatch({ agencyDrive: patch.agencyDrive });
+      out.ePref = p.ePref ?? null;
     }
   }
   return out;
@@ -677,6 +702,57 @@ export class Level1cDidacticController {
     };
   }
 
+  /**
+   * Apply a regime preset's agent-level traits exclusively to `ids` via per-agent overrides
+   * without disturbing unselected agents or global room sliders.
+   */
+  public applyPresetToSelection(presetId: DidacticPresetId, ids: readonly number[]): boolean {
+    const validIds = ids.filter((id) => Boolean(this.model.state.agents[id]));
+    if (validIds.length === 0) return false;
+
+    if (presetId === "cult_vs_mainstream" && validIds.length >= 2) {
+      const cultOvr = getAgentArchetype("cult")?.overrides ?? {};
+      const mainOvr = getAgentArchetype("mainstream")?.overrides ?? {};
+      const split = Math.ceil(validIds.length / 2);
+      const cultIds = validIds.slice(0, split);
+      const mainIds = validIds.slice(split);
+      this.model.setAgentOverrides(cultIds, cultOvr);
+      for (const id of cultIds) {
+        const a = this.model.state.agents[id];
+        if (a) a.groupTag = "cult";
+      }
+      this.model.setAgentOverrides(mainIds, mainOvr);
+      for (const id of mainIds) {
+        const a = this.model.state.agents[id];
+        if (a) a.groupTag = "mainstream";
+      }
+      this.model.setLoopEnabled(true);
+      return true;
+    }
+
+    const effectiveId: DidacticPresetId =
+      presetId === "cult_vs_mainstream" ? "cult" : presetId;
+    const spec = DIDACTIC_PRESETS.find((p) => p.id === effectiveId) ?? DIDACTIC_PRESETS[0]!;
+    const targetParams: Level1cParams = { ...DEFAULT_LEVEL1C_PARAMS, ...spec.params };
+    const targetCtrl = level1cParamsToDidacticControls(targetParams, true);
+    const ovr = agentOverridesFromDidactic({
+      realityExposure: targetCtrl.realityExposure,
+      disagreementSensitivity: targetCtrl.disagreementSensitivity,
+      certaintyDeference: targetCtrl.certaintyDeference,
+      conformityPressure: targetCtrl.conformityPressure,
+      agencyDrive: targetCtrl.agencyDrive,
+    });
+    this.model.setAgentOverrides(validIds, ovr);
+    for (const id of validIds) {
+      const a = this.model.state.agents[id];
+      if (a && a.groupTag !== "outsider") {
+        a.groupTag = effectiveId === "cult" ? "cult" : null;
+      }
+    }
+    this.model.setLoopEnabled(true);
+    return true;
+  }
+
   public startScenarioGlide(sc: DidacticScenarioSpec): void {
     if (sc.presetId && sc.presetId !== this.activePreset.id) {
       this.applyPreset(sc.presetId);
@@ -700,7 +776,7 @@ export class Level1cDidacticController {
     this.applyPreset(this.activePreset.id);
   }
 
-  public step(
+  public advanceGlideOnly(
     dtSim: number,
     wallElapsedSec: number,
   ): { readonly glideCompletedAgentId?: number } {
@@ -732,10 +808,17 @@ export class Level1cDidacticController {
         }
       }
     }
+    return glideCompletedAgentId !== undefined ? { glideCompletedAgentId } : {};
+  }
 
+  public step(
+    dtSim: number,
+    wallElapsedSec: number,
+  ): { readonly glideCompletedAgentId?: number } {
+    const glideRes = this.advanceGlideOnly(dtSim, wallElapsedSec);
     this.model.step(dtSim);
     this.syncTrailBuffers();
-    return glideCompletedAgentId !== undefined ? { glideCompletedAgentId } : {};
+    return glideRes;
   }
 
   private pickFocusAgentId(role: "apex" | "exposed"): number | undefined {

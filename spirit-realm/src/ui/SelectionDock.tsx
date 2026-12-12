@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { beliefVecColor, vecAngleDeg } from "./colorMap.js";
 import {
   DockSlider,
@@ -5,7 +6,8 @@ import {
   LiveConfidenceSlider,
   type DockSliderSummary,
 } from "./Controls.js";
-import type { RealmAgent, RealmEntitySelection, RealmSnapshot } from "./realmTypes.js";
+import { AIF_ROLES } from "./mathRoles.js";
+import type { AifRole, RealmAgent, RealmEntitySelection, RealmSnapshot } from "./realmTypes.js";
 
 export interface SelectionOverrideSliderSpec {
   readonly key: string;
@@ -15,6 +17,29 @@ export interface SelectionOverrideSliderSpec {
   readonly summary: DockSliderSummary;
   readonly onChange: (val: number) => void;
   readonly onReset: () => void;
+}
+
+export interface UnifiedDockSliderSpec {
+  readonly key: string;
+  readonly label: string;
+  readonly leftHint: string;
+  readonly rightHint: string;
+  readonly globalValue: number;
+  readonly onGlobalChange: (val: number) => void;
+  readonly explainOpen?: boolean;
+  readonly onExplain?: (from: HTMLElement) => void;
+  readonly overrideNote?: {
+    readonly count: number;
+    readonly total: number;
+    readonly onApplyAll: () => void;
+  };
+  readonly perAgentOverride?: SelectionOverrideSliderSpec;
+}
+
+export interface PhaseColumnSpec {
+  readonly role: "world" | "sense" | "internal" | "active";
+  readonly title: string;
+  readonly sliders: readonly UnifiedDockSliderSpec[];
 }
 
 export interface PaintBrushProps {
@@ -39,15 +64,32 @@ export interface RealityPatchProps {
   }) => void;
 }
 
+export interface DockPresetItem {
+  readonly id: string;
+  readonly label: string;
+  readonly summary?: string;
+}
+
 interface Props {
   selectedIds: number[];
   selectedEntity: RealmEntitySelection | null;
   snapshot: RealmSnapshot;
+  populationCount: number;
+  customAgentCount: number;
   centerOffsetPx: number;
-  leftPanelInsetPx?: number;
+  phaseColumns: readonly PhaseColumnSpec[];
+  presets?: readonly DockPresetItem[];
+  activePreset?: string | null;
+  onSelectPreset?: (id: string) => void;
+  loopOpen: boolean;
+  loopEnabled: boolean;
+  onToggleLoopBreakout: () => void;
+  loopBreakout?: ReactNode;
+  highlightedRole?: AifRole | null;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   sigma2ToConfidence: (sigma2: number) => number;
   confidenceToSigma2: (conf: number) => number;
-  buildOverrideSliders: (targets: readonly RealmAgent[]) => readonly SelectionOverrideSliderSpec[];
   onClearSelection: () => void;
   onSelectIds: (ids: number[]) => void;
   onFlipBelief: (ids: number[]) => void;
@@ -56,6 +98,12 @@ interface Props {
   onPinConfidence: (ids: number[], pinned: boolean, confidence?: number) => void;
   realityProps?: RealityPatchProps;
   paintProps?: PaintBrushProps;
+}
+
+function formatPopulationCount(count: number): string {
+  if (count >= 1_000_000) return "1M";
+  if (count >= 1_000) return `${Math.round(count / 1000)}k`;
+  return String(count);
 }
 
 function roleWord(a: RealmAgent, isLeader: boolean): string {
@@ -77,11 +125,22 @@ export function SelectionDock({
   selectedIds,
   selectedEntity,
   snapshot,
+  populationCount,
+  customAgentCount,
   centerOffsetPx,
-  leftPanelInsetPx = 344,
+  phaseColumns,
+  presets = [],
+  activePreset = null,
+  onSelectPreset,
+  loopOpen,
+  loopEnabled,
+  onToggleLoopBreakout,
+  loopBreakout,
+  highlightedRole = null,
+  collapsed,
+  onToggleCollapse,
   sigma2ToConfidence,
   confidenceToSigma2,
-  buildOverrideSliders,
   onClearSelection,
   onSelectIds,
   onFlipBelief,
@@ -91,17 +150,26 @@ export function SelectionDock({
   realityProps,
   paintProps,
 }: Props) {
-  const sideTotal = leftPanelInsetPx + 314 + 24;
   const dockStyle = {
     left: `calc(50% + ${centerOffsetPx}px)`,
-    width: `min(716px, max(440px, calc(100vw - ${sideTotal}px)))`,
+    width: "min(1080px, calc(100vw - 320px))",
+  };
+  const toolDockStyle = {
+    left: `calc(50% + ${centerOffsetPx}px)`,
+    width: "min(760px, calc(100vw - 320px))",
   };
 
   if (selectedEntity?.kind === "paint" && paintProps) {
     const deg = vecAngleDeg(paintProps.bx, paintProps.by);
     const mag = Math.max(0.92, Math.hypot(paintProps.bx, paintProps.by));
     return (
-      <section className="sr-sel-dock" style={dockStyle} aria-label="Paint World Brush controls">
+      <section
+        className="sr-sel-dock is-selecting"
+        style={toolDockStyle}
+        data-unified-dock=""
+        aria-label="Paint World Brush controls"
+      >
+        {loopOpen && loopBreakout}
         <div className="sr-sel-top">
           <div className="sr-sel-top-left">
             <span className="sr-sel-name">
@@ -184,7 +252,13 @@ export function SelectionDock({
     const deg = vecAngleDeg(p.bx, p.by);
     const mag = Math.max(0.92, Math.hypot(p.bx, p.by));
     return (
-      <section className="sr-sel-dock" style={dockStyle} aria-label="Reality source controls">
+      <section
+        className="sr-sel-dock is-selecting"
+        style={toolDockStyle}
+        data-unified-dock=""
+        aria-label="Reality source controls"
+      >
+        {loopOpen && loopBreakout}
         <div className="sr-sel-top">
           <div className="sr-sel-top-left">
             <span className="sr-sel-name">
@@ -206,8 +280,8 @@ export function SelectionDock({
               type="button"
               className="sr-close-btn"
               onClick={onClearSelection}
-              title="Close detail bar (Esc)"
-              aria-label="Close detail bar"
+              title="Close reality controls (Esc)"
+              aria-label="Close reality controls"
             >
               ×
             </button>
@@ -284,14 +358,15 @@ export function SelectionDock({
   const targets = selectedIds
     .map((id) => snapshot.agents[id])
     .filter((a): a is RealmAgent => Boolean(a && a.alive));
-  if (targets.length === 0) return null;
-
+  const isSelecting = targets.length > 0;
   const targetIds = targets.map((a) => a.id);
   const single = targets.length === 1 ? targets[0]! : null;
   const anyCustom = targets.some((a) => a.hasCustomOverrides);
-  const avgMask = targets.reduce((s, a) => s + a.maskGap, 0) / targets.length;
-  const avgGate = targets.reduce((s, a) => s + a.gate, 0) / targets.length;
-  const avgEmp = targets.reduce((s, a) => s + a.empowerment, 0) / targets.length;
+  const avgMask = isSelecting ? targets.reduce((s, a) => s + a.maskGap, 0) / targets.length : 0;
+  const avgGate = isSelecting ? targets.reduce((s, a) => s + a.gate, 0) / targets.length : 0;
+  const avgEmp = isSelecting
+    ? targets.reduce((s, a) => s + a.empowerment, 0) / targets.length
+    : 0;
 
   const clusterPeers = single
     ? snapshot.agents
@@ -303,133 +378,303 @@ export function SelectionDock({
         .map((a) => a.id)
     : [];
 
-  const overrideSliders = buildOverrideSliders(targets);
+  const visiblePresets =
+    isSelecting && targets.length < 2
+      ? presets.filter((p) => p.id !== "cult_vs_mainstream")
+      : presets;
+
+  const presetStrip =
+    visiblePresets.length > 0 && onSelectPreset ? (
+      <div
+        className={`sr-dock-presets${isSelecting ? " in-selection" : ""}`}
+        role="group"
+        aria-label={
+          isSelecting
+            ? `Apply preset to selected ${single ? `Agent #${single.id}` : `${targets.length} agents`}`
+            : "Apply preset to all agents"
+        }
+      >
+        {isSelecting && (
+          <span className="sr-dock-presets-label">
+            Preset → {single ? `#${single.id}` : `${targets.length} selected`}
+          </span>
+        )}
+        <div className="sr-dock-presets-chips">
+          {visiblePresets.map((pr) => (
+            <button
+              key={pr.id}
+              type="button"
+              className={`sr-dock-preset-chip${!isSelecting && activePreset === pr.id ? " active" : ""}`}
+              onClick={() => onSelectPreset(pr.id)}
+              title={
+                isSelecting
+                  ? `Apply ${pr.label} settings to ${single ? `Agent #${single.id}` : `these ${targets.length} agents`}`
+                  : pr.summary ?? pr.label
+              }
+            >
+              {pr.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    ) : null;
 
   return (
     <section
-      className="sr-sel-dock"
+      className={`sr-sel-dock sr-unified-dock${isSelecting ? " is-selecting" : ""}${collapsed ? " is-collapsed" : ""}`}
       style={dockStyle}
+      data-unified-dock=""
       aria-label={
-        single ? `Selected Agent #${single.id} detail controls` : `${targets.length} selected agents controls`
+        single
+          ? `Controls for Agent #${single.id}`
+          : isSelecting
+            ? `Controls for ${targets.length} selected agents`
+            : `Global controls for all ${formatPopulationCount(populationCount)} agents`
       }
     >
+      {loopOpen && loopBreakout}
+
       <div className="sr-sel-top">
         <div className="sr-sel-top-left">
-          {single ? (
-            <span className="sr-sel-name">
-              <span
-                className="sr-mind-swatch"
-                style={{
-                  width: 9,
-                  height: 9,
-                  background: beliefVecColor(single.bx, single.by, 1),
-                  borderColor: beliefVecColor(single.sx, single.sy, 1),
-                }}
-              />
-              <strong>Agent #{single.id}</strong>
-              <span className="sr-sel-role">
-                {roleWord(
-                  single,
-                  snapshot.metrics.apexId === single.id && snapshot.metrics.hierarchyAsymmetry > 0.19,
+          {!isSelecting ? (
+            <>
+              <span className="sr-dock-scope-pill">
+                Editing: <strong>All {formatPopulationCount(populationCount)} agents</strong>
+              </span>
+              {customAgentCount > 0 && (
+                <span
+                  className="sr-dock-custom-pill"
+                  title={`${customAgentCount} agents have custom per-agent overrides`}
+                >
+                  {customAgentCount} custom
+                </span>
+              )}
+              {presetStrip}
+            </>
+          ) : (
+            <>
+              <span className="sr-dock-scope-pill selecting">
+                {single ? (
+                  <span className="sr-sel-name">
+                    <span
+                      className="sr-mind-swatch"
+                      style={{
+                        width: 9,
+                        height: 9,
+                        background: beliefVecColor(single.bx, single.by, 1),
+                        borderColor: beliefVecColor(single.sx, single.sy, 1),
+                      }}
+                    />
+                    <strong>Editing: Agent #{single.id}</strong>
+                    <span className="sr-sel-role">
+                      ·{" "}
+                      {roleWord(
+                        single,
+                        snapshot.metrics.apexId === single.id &&
+                          snapshot.metrics.hierarchyAsymmetry > 0.19,
+                      )}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="sr-sel-name">
+                    <span className="sr-ctx-swatches">
+                      {targets.slice(0, 5).map((t) => (
+                        <i key={t.id} style={{ background: beliefVecColor(t.bx, t.by, 1) }} />
+                      ))}
+                    </span>
+                    <strong>Editing: {targets.length} agents</strong>
+                  </span>
                 )}
               </span>
-            </span>
-          ) : (
-            <span className="sr-sel-name">
-              <span className="sr-ctx-swatches">
-                {targets.slice(0, 5).map((t) => (
-                  <i key={t.id} style={{ background: beliefVecColor(t.bx, t.by, 1) }} />
-                ))}
-              </span>
-              <strong>{targets.length} agents</strong>
-            </span>
-          )}
 
-          <span className="sr-sel-facts">
-            <span>
-              <em>Speech</em>{" "}
-              {avgMask < 0.16 ? "matches belief" : `masks belief (${Math.round(avgMask * 100)}%)`}
-            </span>
-            <span>
-              <em>Openness</em> {Math.round(avgGate * 100)}%
-            </span>
-            <span>
-              <em>Agency</em> {Math.round(avgEmp * 100)}%
-            </span>
-          </span>
+              <span className="sr-sel-facts">
+                <span>
+                  <em>Speech</em>{" "}
+                  {avgMask < 0.16 ? "matches belief" : `masks belief (${Math.round(avgMask * 100)}%)`}
+                </span>
+                <span>
+                  <em>Openness</em> {Math.round(avgGate * 100)}%
+                </span>
+                <span>
+                  <em>Agency</em> {Math.round(avgEmp * 100)}%
+                </span>
+              </span>
+            </>
+          )}
         </div>
 
         <div className="sr-sel-top-right">
+          {isSelecting && (
+            <div className="sr-sel-header-actions">
+              <button
+                type="button"
+                className="sr-sel-act"
+                onClick={() => onFlipBelief(targetIds)}
+                title="Turn this agent's private belief to the opposite"
+              >
+                Flip view
+              </button>
+              {single &&
+                clusterPeers.length > 1 &&
+                clusterPeers.length < snapshot.metrics.aliveCount && (
+                  <button
+                    type="button"
+                    className="sr-sel-cluster-btn"
+                    onClick={() => onSelectIds(clusterPeers)}
+                    title="Select everyone in this agent's group"
+                  >
+                    Select group ({clusterPeers.length})
+                  </button>
+                )}
+              {anyCustom && (
+                <button
+                  type="button"
+                  className="sr-sel-cluster-btn"
+                  onClick={() => onResetOverrides(targetIds)}
+                  title="Drop custom settings and follow the group sliders again"
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                className="sr-sel-clear-pill"
+                onClick={onClearSelection}
+                title="Clear selection and return to all agents (Esc)"
+                aria-label="Clear selection (Esc · All)"
+              >
+                <span className="sr-sel-clear-hint">Esc · All</span>
+                <span aria-hidden="true">×</span>
+              </button>
+              <span className="sr-dock-head-sep" aria-hidden="true" />
+            </div>
+          )}
+
           <button
             type="button"
-            className="sr-close-btn"
-            onClick={onClearSelection}
-            title="Clear selection (Esc)"
-            aria-label="Clear selection"
+            className={`sr-dock-loop-btn${loopOpen ? " open" : ""}${!loopEnabled ? " loop-off" : ""}`}
+            onClick={onToggleLoopBreakout}
+            aria-expanded={loopOpen}
+            title={
+              loopEnabled
+                ? "Inspect the Active Inference Loop"
+                : "Active Inference Loop is OFF (click to inspect or turn on)"
+            }
           >
-            ×
+            <span className="sr-dock-loop-q" aria-hidden="true">
+              ?
+            </span>
+            <span>Loop</span>
+            <span
+              className={`sr-dock-loop-dot${loopEnabled ? " on" : " off"}`}
+              aria-hidden="true"
+            />
+          </button>
+
+          <button
+            type="button"
+            className="sr-dock-collapse-btn"
+            onClick={onToggleCollapse}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "Expand control dock" : "Collapse control dock"}
+            title={collapsed ? "Expand control dock" : "Collapse control dock"}
+          >
+            {collapsed ? "▴" : "▾"}
           </button>
         </div>
       </div>
 
-      <LiveConfidenceSlider
-        targets={targets}
-        sigma2ToConfidence={sigma2ToConfidence}
-        confidenceToSigma2={confidenceToSigma2}
-        onDragConfidence={onDragConfidence}
-        onPinConfidence={onPinConfidence}
-      />
+      {isSelecting && presetStrip}
 
-      {overrideSliders.length > 0 && (
-        <div className="sr-sel-sliders">
-          {overrideSliders.map((sl) => (
-            <DockSlider
-              key={sl.key}
-              label={sl.label}
-              leftHint={sl.leftHint}
-              rightHint={sl.rightHint}
-              summary={sl.summary}
-              onChange={sl.onChange}
-              onReset={sl.onReset}
+      {!collapsed && (
+        <div className="sr-dock-body">
+          {isSelecting && (
+            <LiveConfidenceSlider
+              compact
+              targets={targets}
+              sigma2ToConfidence={sigma2ToConfidence}
+              confidenceToSigma2={confidenceToSigma2}
+              onDragConfidence={onDragConfidence}
+              onPinConfidence={onPinConfidence}
             />
-          ))}
+          )}
+
+          <div className="sr-dock-phases">
+            {phaseColumns.map((col) => {
+              const roleMeta = AIF_ROLES[col.role];
+              const isHighlighted =
+                loopOpen && (highlightedRole === col.role || highlightedRole === "energy");
+              return (
+                <div
+                  key={col.role}
+                  className={`sr-dock-phase${isHighlighted ? " highlighted" : ""}`}
+                  style={
+                    isHighlighted
+                      ? {
+                          borderColor: roleMeta.border,
+                          background: roleMeta.tint,
+                        }
+                      : undefined
+                  }
+                >
+                  <div className="sr-dock-phase-head" style={{ color: roleMeta.color }}>
+                    <span>{col.title}</span>
+                  </div>
+                  <div className="sr-dock-slider-list">
+                    {col.sliders.map((sl) => {
+                      if (isSelecting) {
+                        if (sl.perAgentOverride) {
+                          return (
+                            <DockSlider
+                              key={sl.key}
+                              label={sl.label}
+                              leftHint={sl.leftHint}
+                              rightHint={sl.rightHint}
+                              summary={sl.perAgentOverride.summary}
+                              onChange={sl.perAgentOverride.onChange}
+                              onReset={sl.perAgentOverride.onReset}
+                              explainOpen={sl.explainOpen}
+                              onExplain={sl.onExplain}
+                            />
+                          );
+                        }
+                        return (
+                          <DockSlider
+                            key={sl.key}
+                            label={sl.label}
+                            leftHint={sl.leftHint}
+                            rightHint={sl.rightHint}
+                            value={sl.globalValue}
+                            onChange={sl.onGlobalChange}
+                            scopeBadge="World"
+                            muted
+                            title="Global setting — applies to the whole world"
+                            explainOpen={sl.explainOpen}
+                            onExplain={sl.onExplain}
+                          />
+                        );
+                      }
+                      return (
+                        <DockSlider
+                          key={sl.key}
+                          label={sl.label}
+                          leftHint={sl.leftHint}
+                          rightHint={sl.rightHint}
+                          value={sl.globalValue}
+                          onChange={sl.onGlobalChange}
+                          overrideNote={sl.overrideNote}
+                          explainOpen={sl.explainOpen}
+                          onExplain={sl.onExplain}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
-
-      <div className="sr-sel-actions">
-        <div className="sr-sel-actions-main">
-          <button
-            type="button"
-            className="sr-sel-act"
-            onClick={() => onFlipBelief(targetIds)}
-            title="Turn this agent's private belief to the opposite"
-          >
-            Flip view
-          </button>
-        </div>
-        <div className="sr-sel-actions-side">
-          {single && clusterPeers.length > 1 && clusterPeers.length < snapshot.metrics.aliveCount && (
-            <button
-              type="button"
-              className="sr-sel-cluster-btn"
-              onClick={() => onSelectIds(clusterPeers)}
-              title="Select everyone in this agent's group"
-            >
-              Select group ({clusterPeers.length})
-            </button>
-          )}
-          {anyCustom && (
-            <button
-              type="button"
-              className="sr-sel-cluster-btn"
-              onClick={() => onResetOverrides(targetIds)}
-              title="Drop custom settings and follow the group sliders again"
-            >
-              Use group settings
-            </button>
-          )}
-        </div>
-      </div>
     </section>
   );
 }

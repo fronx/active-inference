@@ -28,18 +28,37 @@ export function ExplainerPanel({
     const place = () => {
       const r = anchor.getBoundingClientRect();
       const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const horizPad = 12;
+      const contentH = Math.min(panelRef.current?.scrollHeight ?? 420, vh - gap * 2);
+      const inLowerHalf = r.top + r.height / 2 > vh * 0.5;
+
+      if (inLowerHalf) {
+        const dockEl = anchor.closest(".sr-loop-breakout")
+          ? null
+          : anchor.closest<HTMLElement>(".sr-sel-dock");
+        const ceilingTop = dockEl ? Math.min(r.top, dockEl.getBoundingClientRect().top) : r.top;
+        const availAbove = Math.max(160, ceilingTop - gap * 2);
+        const usedH = Math.min(contentH, availAbove);
+        const left = clamp(r.left, horizPad, Math.max(horizPad, vw - width - horizPad));
+        const top = Math.max(gap, ceilingTop - gap - usedH);
+        const maxH = Math.max(160, ceilingTop - gap - top);
+        setPos({ left, top, maxH });
+        return;
+      }
+
       let left: number;
       if (vw - r.right - gap * 2 >= width) left = r.right + gap;
       else if (r.left - gap * 2 >= width) left = r.left - width - gap;
-      else left = clamp(r.left, gap, vw - width - gap);
-      const vh = window.innerHeight;
-      const contentH = Math.min(panelRef.current?.scrollHeight ?? 420, vh - gap * 2);
+      else left = clamp(r.left, horizPad, Math.max(horizPad, vw - width - horizPad));
+      left = clamp(left, horizPad, Math.max(horizPad, vw - width - horizPad));
       const top = clamp(Math.min(r.top, vh - contentH - gap), gap, vh - gap - 160);
       setPos({ left, top, maxH: vh - top - gap });
     };
     place();
     const ro = new ResizeObserver(place);
     ro.observe(anchor);
+    if (panelRef.current) ro.observe(panelRef.current);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
@@ -47,7 +66,7 @@ export function ExplainerPanel({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchor, width, placed, gap]);
+  }, [anchor, width, placed, gap, showMath, spec.title]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

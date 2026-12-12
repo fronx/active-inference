@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { WebGL2Renderer } from "../lab/WebGL2Renderer.js";
-import type { WorldFrameSoA } from "../../../packages/aif-ts/src/runtime/protocol.js";
+import {
+  EDGE_VERT_FLOATS,
+  MAX_EXTERNAL_GPU_AGENTS,
+  MAX_EXTERNAL_GPU_EDGE_VERTS,
+  type GpuCameraParams,
+  type GpuExternalFrameInput,
+} from "../gpu/WebGpuLevel1cEngine.js";
+import { AGENT_STRIDE_FLOATS } from "../gpu/level1cShaders.js";
 import { beliefVecColor, beliefVecRGB, clamp } from "./colorMap.js";
 import type { ContextMenuPos } from "./ContextMenu.js";
 import { HoverTooltip } from "./HoverTooltip.js";
@@ -24,6 +30,11 @@ interface Props {
   paintRadius?: number;
   paintBx?: number;
   paintBy?: number;
+  gpuMode?: boolean;
+  webGpuReady?: boolean;
+  onGpuCanvasMount?: (canvas: HTMLCanvasElement | null) => void;
+  onRenderGpu?: (camera: GpuCameraParams) => void;
+  onRenderExternalGpu?: (frame: GpuExternalFrameInput) => void;
   describeHover?: (
     target: RealmHoverTarget,
     snapshot: RealmSnapshot,
@@ -70,10 +81,11 @@ function getViewport(
   arenaRadius: number,
   cam: CameraState,
 ): Viewport {
-  const padLeft = w > 960 ? leftPanelInsetPx : 24;
-  const padRight = w > 1060 ? 300 : 36;
-  const padTop = 96;
-  const padBottom = 44;
+  const isEdgeToEdge = leftPanelInsetPx === 0;
+  const padLeft = isEdgeToEdge ? 18 : w > 960 ? leftPanelInsetPx : 24;
+  const padRight = isEdgeToEdge ? (w > 1060 ? 304 : 36) : w > 1060 ? 300 : 36;
+  const padTop = isEdgeToEdge ? 114 : 96;
+  const padBottom = isEdgeToEdge ? 188 : 44;
   const usableW = Math.max(300, w - padLeft - padRight);
   const usableH = Math.max(260, h - padTop - padBottom);
   const extent = Math.max(0.92, arenaRadius) / 0.92;
@@ -359,6 +371,11 @@ export function RealmCanvas({
   paintRadius = 0.24,
   paintBx = 0.75,
   paintBy = 0.0,
+  gpuMode = false,
+  webGpuReady = false,
+  onGpuCanvasMount,
+  onRenderGpu,
+  onRenderExternalGpu,
   describeHover,
   onSelect,
   onSelectMany,
@@ -371,19 +388,17 @@ export function RealmCanvas({
   registerScreenToWorld,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const glRendererRef = useRef<WebGL2Renderer | null>(null);
-  const glFailedRef = useRef(false);
-  const glUploadRef = useRef<{
-    count: number;
-    gridN: number;
-    y: Float32Array;
-    vy: Float32Array;
-    zx: Float32Array;
-    zy: Float32Array;
-    lambda: Float32Array;
-    alpha: Float32Array;
-  } | null>(null);
+  const gpuCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onRenderGpuRef = useRef(onRenderGpu);
+  onRenderGpuRef.current = onRenderGpu;
+  const onRenderExternalGpuRef = useRef(onRenderExternalGpu);
+  onRenderExternalGpuRef.current = onRenderExternalGpu;
+  const extAgentsScratchRef = useRef(
+    new Float32Array(MAX_EXTERNAL_GPU_AGENTS * AGENT_STRIDE_FLOATS),
+  );
+  const extEdgesScratchRef = useRef(
+    new Float32Array(MAX_EXTERNAL_GPU_EDGE_VERTS * EDGE_VERT_FLOATS),
+  );
   const draggingPatchRef = useRef(false);
   const draggingBeliefIdRef = useRef<number | null>(null);
   const paintingRef = useRef(false);
@@ -439,6 +454,8 @@ export function RealmCanvas({
     paintRadius,
     paintBx,
     paintBy,
+    gpuMode,
+    webGpuReady,
   });
   const bgCacheRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
   const membranesRef = useRef<{
@@ -485,16 +502,32 @@ export function RealmCanvas({
     paintRadius,
     paintBx,
     paintBy,
+    gpuMode,
+    webGpuReady,
   };
+
+  useEffect(() => {
+    onGpuCanvasMount?.(gpuCanvasRef.current);
+    return () => onGpuCanvasMount?.(null);
+  }, [onGpuCanvasMount]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const sync = () => {
-      sizeRef.current = {
-        w: Math.max(1, Math.round(canvas.clientWidth)),
-        h: Math.max(1, Math.round(canvas.clientHeight)),
-      };
+      const w = Math.max(1, Math.round(canvas.clientWidth));
+      const h = Math.max(1, Math.round(canvas.clientHeight));
+      sizeRef.current = { w, h };
+      const gpuEl = gpuCanvasRef.current;
+      if (gpuEl) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const tw = Math.round(w * dpr);
+        const th = Math.round(h * dpr);
+        if (gpuEl.width !== tw || gpuEl.height !== th) {
+          gpuEl.width = tw;
+          gpuEl.height = th;
+        }
+      }
     };
     sync();
     const ro = new ResizeObserver(sync);
@@ -520,6 +553,8 @@ export function RealmCanvas({
       paintRadius: pRadius,
       paintBx: pBx,
       paintBy: pBy,
+      gpuMode: isGpuMode,
+      webGpuReady: isWebGpuReady,
     } = uiRef.current;
 
     const selSet = new Set(selIds);
@@ -538,244 +573,185 @@ export function RealmCanvas({
     const vp = getViewport(cw, ch, leftInset, snap.arenaRadius, camRef.current);
     vpRef.current = vp;
 
-    // Fast GPU path: WebGL2 Instanced rendering for large sparse crowds (N > 120 in space projection)
-    const useWebGL2 =
-      curProj === "space" && snap.soa !== undefined && snap.soa.count > 120;
-    const glCanvas = glCanvasRef.current;
-    if (useWebGL2 && glCanvas && snap.soa && !glFailedRef.current) {
-      if (glCanvas.style.display !== "block") glCanvas.style.display = "block";
-      if (!glRendererRef.current) {
-        try {
-          glRendererRef.current = new WebGL2Renderer(glCanvas);
-        } catch {
-          glFailedRef.current = true;
-          glCanvas.style.display = "none";
-        }
-      }
-      const glRend = glRendererRef.current;
-      if (glRend) {
-        const src = snap.soa;
-        const N = src.count;
-        const gN = src.grid?.gridN ?? 0;
-        if (
-          !glUploadRef.current ||
-          glUploadRef.current.count !== N ||
-          glUploadRef.current.gridN !== gN
-        ) {
-          glUploadRef.current = {
-            count: N,
-            gridN: gN,
-            y: new Float32Array(N),
-            vy: new Float32Array(N),
-            zx: new Float32Array(gN * gN),
-            zy: new Float32Array(gN * gN),
-            lambda: new Float32Array(gN * gN),
-            alpha: new Float32Array(gN * gN),
-          };
-        }
-        const up = glUploadRef.current;
-        for (let i = 0; i < N; i++) {
-          up.y[i] = -src.y[i]!;
-          up.vy[i] = -src.vy[i]!;
-        }
-        if (src.grid && gN >= 2) {
-          for (let gy = 0; gy < gN; gy++) {
-            const dstRow = (gN - 1 - gy) * gN;
-            const srcRow = gy * gN;
-            up.zx.set(src.grid.zx.subarray(srcRow, srcRow + gN), dstRow);
-            up.zy.set(src.grid.zy.subarray(srcRow, srcRow + gN), dstRow);
-            up.lambda.set(src.grid.lambda.subarray(srcRow, srcRow + gN), dstRow);
-            up.alpha.set(src.grid.alpha.subarray(srcRow, srcRow + gN), dstRow);
-          }
-        }
-        const glSoa: WorldFrameSoA = {
-          ...src,
-          y: up.y,
-          vy: up.vy,
-          ...(src.grid
-            ? {
-                grid: {
-                  ...src.grid,
-                  zx: up.zx,
-                  zy: up.zy,
-                  lambda: up.lambda,
-                  alpha: up.alpha,
-                },
-              }
-            : {}),
-        };
-        const safeArena = Math.max(snap.arenaRadius, 0.25);
-        const glBaseScale = (Math.max(1, Math.min(cw, ch)) * 0.43) / safeArena;
-        const glCam = {
-          centerX: (cw * 0.5 - vp.cx) / vp.scale,
-          centerY: (vp.cy - ch * 0.5) / vp.scale,
-          zoom: vp.scale / Math.max(1e-6, glBaseScale),
-        };
-        glRend.render(glSoa, {
-          camera: glCam,
-          arenaRadius: snap.arenaRadius,
-          commCutActive: snap.commCut,
-          selectedAgentId: selIds.length > 0 ? selIds[selIds.length - 1]! : null,
-          showGrid: true,
-          showEdges: !snap.commCut,
-          showForces: false,
-          breakdown: null,
-        });
-
-        // Sync display coords for hit-testing & lightweight 2D overlay (reticles, patch, marquee, brush)
-        const disp = dispRef.current;
-        if (disp.x.length < N) {
-          disp.x = new Float64Array(N);
-          disp.y = new Float64Array(N);
-          disp.tx = new Float64Array(N);
-          disp.ty = new Float64Array(N);
-        }
-        for (let i = 0; i < N; i++) {
-          disp.x[i] = src.x[i]!;
-          disp.y[i] = src.y[i]!;
-          disp.tx[i] = src.x[i]!;
-          disp.ty[i] = src.y[i]!;
-        }
-        disp.initCount = N;
-
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, targetW, targetH);
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-        if (snap.patch.active) {
-          const [px, py] = toScreen(snap.patch.x, snap.patch.y, vp);
-          const prPx = snap.patch.radius * vp.scale;
-          const [rr, rg, rb] = beliefVecRGB(snap.patch.bx, snap.patch.by);
-          ctx.save();
-          ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = selEnt?.kind === "reality" ? "#ffffff" : "rgba(226, 232, 240, 0.52)";
-          ctx.lineWidth = selEnt?.kind === "reality" ? 1.8 : 1.2;
-          ctx.beginPath();
-          ctx.arc(px, py, prPx, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.fillStyle = `rgb(${rr}, ${rg}, ${rb})`;
-          ctx.beginPath();
-          ctx.arc(px, py, 8.5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = "#f8fafc";
-          ctx.lineWidth = 2;
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        if (marqueeRef.current.active) {
-          const m = marqueeRef.current;
-          ctx.save();
-          ctx.fillStyle = "rgba(56, 189, 248, 0.10)";
-          ctx.strokeStyle = "rgba(125, 211, 252, 0.72)";
-          ctx.lineWidth = 1.1;
-          ctx.setLineDash([4, 3]);
-          ctx.fillRect(Math.min(m.x0, m.x1), Math.min(m.y0, m.y1), Math.abs(m.x1 - m.x0), Math.abs(m.y1 - m.y0));
-          ctx.strokeRect(Math.min(m.x0, m.x1), Math.min(m.y0, m.y1), Math.abs(m.x1 - m.x0), Math.abs(m.y1 - m.y0));
-          ctx.restore();
-        }
-        return;
-      }
-    } else if (glCanvas && glCanvas.style.display !== "none") {
-      glCanvas.style.display = "none";
-    }
-
-    // 1. Level-1 Cached Deep-Indigo Bioluminescent Soup Backdrop + 44px Micro-Dot Grid
-    const bgKey = `${cw}x${ch}@${dpr}:${leftInset}:soup1`;
-    if (!bgCacheRef.current || bgCacheRef.current.key !== bgKey) {
-      const off = bgCacheRef.current?.canvas ?? document.createElement("canvas");
-      off.width = targetW;
-      off.height = targetH;
-      const bctx = off.getContext("2d", { alpha: false });
-      if (bctx) {
-        bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const bg = bctx.createRadialGradient(
-          vp.baseCx,
-          vp.baseCy - 26,
-          24,
-          vp.baseCx,
-          vp.baseCy,
-          Math.max(cw, ch) * 0.78,
-        );
-        bg.addColorStop(0, "#17224a");
-        bg.addColorStop(0.48, "#0e1530");
-        bg.addColorStop(1, "#070b18");
-        bctx.fillStyle = bg;
-        bctx.fillRect(0, 0, cw, ch);
-
-        const cornerCool = bctx.createRadialGradient(
-          vp.padLeft + 60,
-          vp.padTop + 40,
-          10,
-          vp.padLeft + 60,
-          vp.padTop + 40,
-          Math.max(cw, ch) * 0.42,
-        );
-        cornerCool.addColorStop(0, "rgba(79, 70, 229, 0.08)");
-        cornerCool.addColorStop(1, "rgba(79, 70, 229, 0)");
-        bctx.fillStyle = cornerCool;
-        bctx.fillRect(0, 0, cw, ch);
-
-        bctx.fillStyle = "rgba(165, 195, 255, 0.065)";
-        const step = 44;
-        for (let gx = vp.baseCx % step; gx < cw; gx += step) {
-          for (let gy = vp.baseCy % step; gy < ch; gy += step) {
-            bctx.fillRect(gx, gy, 1.2, 1.2);
-          }
-        }
-      }
-      bgCacheRef.current = { canvas: off, key: bgKey };
-    }
-
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(bgCacheRef.current.canvas, 0, 0);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    // 1b. Mutable World Substrate z(x, y) subtly illuminated beneath the soup
-    if (curProj === "space" && snap.grid.gridN >= 2) {
-      const { grid } = snap;
-      const cellW = (2 * grid.halfExtent) / grid.gridN;
-      const cellPx = cellW * vp.scale;
-      for (let gy = 0; gy < grid.gridN; gy++) {
-        const wy = -grid.halfExtent + (gy + 0.5) * cellW;
-        for (let gx = 0; gx < grid.gridN; gx++) {
-          const wx = -grid.halfExtent + (gx + 0.5) * cellW;
-          const idx = gy * grid.gridN + gx;
-          const zx = grid.zx[idx] ?? 0;
-          const zy = grid.zy[idx] ?? 0;
-          const alpha = grid.alpha[idx] ?? 0;
-          const mag = Math.hypot(zx, zy);
-          const [sx, sy] = toScreen(wx, wy, vp);
-          const [r, g, b] = beliefVecRGB(zx, zy);
-          const opacity = clamp(0.015 + mag * 0.075 + alpha * 0.17, 0.01, 0.26);
-          ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${opacity.toFixed(3)})`;
-          ctx.fillRect(sx - cellPx * 0.5, sy - cellPx * 0.5, cellPx + 0.8, cellPx + 0.8);
-        }
+    // Fast WebGPU Compute + Instanced Render path (1k / 10k / 100k / 1M agents in space projection)
+    const gpuCanvas = gpuCanvasRef.current;
+    if (isGpuMode && curProj === "space" && gpuCanvas) {
+      if (gpuCanvas.width !== targetW || gpuCanvas.height !== targetH) {
+        gpuCanvas.width = targetW;
+        gpuCanvas.height = targetH;
       }
 
-      if (snap.terrainMode === "pockets_and_basins") {
-        const sc = snap.arenaRadius / 0.92;
+      onRenderGpuRef.current?.({
+        viewportW: cw,
+        viewportH: ch,
+        vpCx: vp.cx,
+        vpCy: vp.cy,
+        worldScale: vp.scale,
+        dpr,
+        padLeft: vp.padLeft,
+        padTop: vp.padTop,
+        baseCx: vp.baseCx,
+        baseCy: vp.baseCy,
+      });
+
+      // Transparent 2D overlay: reveals WebGPU canvas underneath & draws Reality patch / Paint brush cursor
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      if (snap.patch.active) {
+        const [px, py] = toScreen(snap.patch.x, snap.patch.y, vp);
+        const prPx = snap.patch.radius * vp.scale;
+        const [rr, rg, rb] = beliefVecRGB(snap.patch.bx, snap.patch.by);
         ctx.save();
         ctx.setLineDash([4, 4]);
-        ctx.strokeStyle = "rgba(110, 231, 183, 0.22)";
-        ctx.lineWidth = 1.1;
-        for (const [px, py, pr] of [
-          [-0.48 * sc, 0.36 * sc, 0.42 * sc],
-          [-0.48 * sc, -0.36 * sc, 0.42 * sc],
-        ] as const) {
-          const [cx, cy] = toScreen(px, py, vp);
-          ctx.beginPath();
-          ctx.arc(cx, cy, pr * vp.scale, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        const [bx, by] = toScreen(0.42 * sc, 0, vp);
-        ctx.strokeStyle = "rgba(248, 113, 113, 0.22)";
+        ctx.strokeStyle = selEnt?.kind === "reality" ? "#ffffff" : "rgba(226, 232, 240, 0.52)";
+        ctx.lineWidth = selEnt?.kind === "reality" ? 1.8 : 1.2;
         ctx.beginPath();
-        ctx.arc(bx, by, 0.44 * sc * vp.scale, 0, Math.PI * 2);
+        ctx.arc(px, py, prPx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = `rgb(${rr}, ${rg}, ${rb})`;
+        ctx.beginPath();
+        ctx.arc(px, py, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#f8fafc";
+        ctx.lineWidth = 2;
         ctx.stroke();
         ctx.restore();
       }
+
+      if (pActive && cursorScreenRef.current) {
+        const { x: cx, y: cy } = cursorScreenRef.current;
+        const effRad = Math.max(pRadius, snap.arenaRadius * 0.08);
+        const rPx = effRad * vp.scale;
+        const [rr, rg, rb] = beliefVecRGB(pBx, pBy);
+        ctx.save();
+        ctx.fillStyle = `rgba(${rr}, ${rg}, ${rb}, 0.14)`;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = `rgba(${rr}, ${rg}, ${rb}, 0.85)`;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      }
+      return;
+    }
+
+    const useExternalGpu =
+      !isGpuMode &&
+      isWebGpuReady &&
+      Boolean(gpuCanvas) &&
+      onRenderExternalGpuRef.current !== undefined &&
+      snap.agents.length <= MAX_EXTERNAL_GPU_AGENTS;
+
+    if (!useExternalGpu) {
+      // 1. Canvas 2D Fallback Backdrop + 44px Micro-Dot Grid (when WebGPU unavailable)
+      const bgKey = `${cw}x${ch}@${dpr}:${leftInset}:soup1`;
+      if (!bgCacheRef.current || bgCacheRef.current.key !== bgKey) {
+        const off = bgCacheRef.current?.canvas ?? document.createElement("canvas");
+        off.width = targetW;
+        off.height = targetH;
+        const bctx = off.getContext("2d", { alpha: false });
+        if (bctx) {
+          bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          const bg = bctx.createRadialGradient(
+            vp.baseCx,
+            vp.baseCy - 26,
+            24,
+            vp.baseCx,
+            vp.baseCy,
+            Math.max(cw, ch) * 0.78,
+          );
+          bg.addColorStop(0, "#17224a");
+          bg.addColorStop(0.48, "#0e1530");
+          bg.addColorStop(1, "#070b18");
+          bctx.fillStyle = bg;
+          bctx.fillRect(0, 0, cw, ch);
+
+          const cornerCool = bctx.createRadialGradient(
+            vp.padLeft + 60,
+            vp.padTop + 40,
+            10,
+            vp.padLeft + 60,
+            vp.padTop + 40,
+            Math.max(cw, ch) * 0.42,
+          );
+          cornerCool.addColorStop(0, "rgba(79, 70, 229, 0.08)");
+          cornerCool.addColorStop(1, "rgba(79, 70, 229, 0)");
+          bctx.fillStyle = cornerCool;
+          bctx.fillRect(0, 0, cw, ch);
+
+          bctx.fillStyle = "rgba(165, 195, 255, 0.065)";
+          const step = 44;
+          for (let gx = vp.baseCx % step; gx < cw; gx += step) {
+            for (let gy = vp.baseCy % step; gy < ch; gy += step) {
+              bctx.fillRect(gx, gy, 1.2, 1.2);
+            }
+          }
+        }
+        bgCacheRef.current = { canvas: off, key: bgKey };
+      }
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(bgCacheRef.current.canvas, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // 1b. Mutable World Substrate z(x, y)
+      if (curProj === "space" && snap.grid.gridN >= 2) {
+        const { grid } = snap;
+        const cellW = (2 * grid.halfExtent) / grid.gridN;
+        const cellPx = cellW * vp.scale;
+        for (let gy = 0; gy < grid.gridN; gy++) {
+          const wy = -grid.halfExtent + (gy + 0.5) * cellW;
+          for (let gx = 0; gx < grid.gridN; gx++) {
+            const wx = -grid.halfExtent + (gx + 0.5) * cellW;
+            const idx = gy * grid.gridN + gx;
+            const zx = grid.zx[idx] ?? 0;
+            const zy = grid.zy[idx] ?? 0;
+            const alpha = grid.alpha[idx] ?? 0;
+            const mag = Math.hypot(zx, zy);
+            const [sx, sy] = toScreen(wx, wy, vp);
+            const [r, g, b] = beliefVecRGB(zx, zy);
+            const opacity = clamp(0.015 + mag * 0.075 + alpha * 0.17, 0.01, 0.26);
+            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${opacity.toFixed(3)})`;
+            ctx.fillRect(sx - cellPx * 0.5, sy - cellPx * 0.5, cellPx + 0.8, cellPx + 0.8);
+          }
+        }
+
+        if (snap.terrainMode === "pockets_and_basins") {
+          const sc = snap.arenaRadius / 0.92;
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = "rgba(110, 231, 183, 0.22)";
+          ctx.lineWidth = 1.1;
+          for (const [px, py, pr] of [
+            [-0.48 * sc, 0.36 * sc, 0.42 * sc],
+            [-0.48 * sc, -0.36 * sc, 0.42 * sc],
+          ] as const) {
+            const [cx, cy] = toScreen(px, py, vp);
+            ctx.beginPath();
+            ctx.arc(cx, cy, pr * vp.scale, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          const [bx, by] = toScreen(0.42 * sc, 0, vp);
+          ctx.strokeStyle = "rgba(248, 113, 113, 0.22)";
+          ctx.beginPath();
+          ctx.arc(bx, by, 0.44 * sc * vp.scale, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    } else {
+      if (gpuCanvas && (gpuCanvas.width !== targetW || gpuCanvas.height !== targetH)) {
+        gpuCanvas.width = targetW;
+        gpuCanvas.height = targetH;
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
     const { agents, edges, clusters, metrics, patch } = snap;
@@ -838,8 +814,8 @@ export function RealmCanvas({
     }
     ctx.restore();
 
-    // Arena ring
-    if (curProj === "space") {
+    // Arena ring (rendered in WebGPU when useExternalGpu is true)
+    if (!useExternalGpu && curProj === "space") {
       const [ax0, ay0] = toScreen(0, 0, vp);
       ctx.save();
       ctx.strokeStyle = "rgba(148, 163, 184, 0.10)";
@@ -1125,178 +1101,426 @@ export function RealmCanvas({
       ctx.restore();
     }
 
-    // 6. Peer Trust & Deference Edges (or Predictive Silence Error Pipes)
-    if (!snap.commCut) {
-      for (const e of edges) {
-        const ax = disp.x[e.from];
-        const ay = disp.y[e.from];
-        const bx = disp.x[e.to];
-        const by = disp.y[e.to];
-        if (ax === undefined || ay === undefined || bx === undefined || by === undefined) continue;
-        const [x1, y1] = toScreen(ax, ay, vp);
-        const [x2, y2] = toScreen(bx, by, vp);
-        const aFrom = agents[e.from]!;
-        const aTo = agents[e.to]!;
-        const isSelEdge = hasSel && (selSet.has(e.from) || selSet.has(e.to));
-
-        if (errorsOn) {
-          const err = clamp(e.surprise / 1.1, 0, 1);
-          if (err < 0.14 && !isSelEdge) continue;
-          ctx.strokeStyle = `rgba(251, 146, 60, ${(0.08 + 0.65 * err * e.effWeight).toFixed(3)})`;
-          ctx.lineWidth = 0.8 + 2.4 * err;
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x2, y2);
-          ctx.stroke();
-          continue;
-        }
-
-        const alpha = isSelEdge
-          ? clamp(0.18 + 0.55 * e.effWeight, 0.18, 0.72)
-          : e.isPrimaryBranch
-            ? clamp(0.16 + 0.45 * e.effWeight, 0.14, 0.56)
-            : clamp(0.05 + 0.24 * e.effWeight, 0.04, 0.28);
-
-        const col =
-          e.isPrimaryBranch && aFrom.maskGap > 0.16
-            ? `rgba(192, 132, 252, ${alpha.toFixed(3)})`
-            : beliefVecColor(0.5 * (aFrom.sx + aTo.sx), 0.5 * (aFrom.sy + aTo.sy), alpha);
-
-        ctx.strokeStyle = col;
-        ctx.lineWidth = e.isPrimaryBranch ? 1.8 : isSelEdge ? 1.4 : 0.9;
-        ctx.beginPath();
-        if (curProj === "tree" && e.isPrimaryBranch) {
-          const midY = y2 + (y1 - y2) * 0.55;
-          ctx.moveTo(x2, y2);
-          ctx.bezierCurveTo(x2, midY, x1, midY, x1, y1);
-        } else {
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x2, y2);
-        }
-        ctx.stroke();
-      }
-    }
-
-    // 7. Bioluminescent Morphing Minds + Trails + Semantic Rings
+    // 6 & 7. Unified WebGPU Render (edges + trails + morphing minds) OR Canvas 2D fallback
     const nowSec = performance.now() / 1000;
     const pulse = 0.5 + 0.5 * Math.sin(nowSec * 5.2);
     const zoomScaleR = clamp(Math.sqrt(vp.scale / 360), 0.72, 1.35);
 
-    for (let i = 0; i < N; i++) {
-      const a = agents[i]!;
-      if (!a.alive) continue;
-      const [ax, ay] = toScreen(disp.x[i]!, disp.y[i]!, vp);
+    if (useExternalGpu) {
+      const edgeVerts = extEdgesScratchRef.current;
+      let evVerts = 0;
+      const pushSeg = (
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+        r: number,
+        g: number,
+        b: number,
+        a: number,
+      ) => {
+        if (evVerts + 2 > MAX_EXTERNAL_GPU_EDGE_VERTS) return;
+        const o1 = evVerts * EDGE_VERT_FLOATS;
+        edgeVerts[o1] = x1;
+        edgeVerts[o1 + 1] = y1;
+        edgeVerts[o1 + 4] = r;
+        edgeVerts[o1 + 5] = g;
+        edgeVerts[o1 + 6] = b;
+        edgeVerts[o1 + 7] = a;
+        const o2 = o1 + EDGE_VERT_FLOATS;
+        edgeVerts[o2] = x2;
+        edgeVerts[o2 + 1] = y2;
+        edgeVerts[o2 + 4] = r;
+        edgeVerts[o2 + 5] = g;
+        edgeVerts[o2 + 6] = b;
+        edgeVerts[o2 + 7] = a;
+        evVerts += 2;
+      };
 
-      if (curProj === "space" && a.trailX.length > 1) {
-        ctx.beginPath();
-        for (let k = 0; k < a.trailX.length; k++) {
-          const [tx, ty] = toScreen(a.trailX[k]!, a.trailY[k]!, vp);
-          if (k === 0) ctx.moveTo(tx, ty);
-          else ctx.lineTo(tx, ty);
+      if (!snap.commCut) {
+        for (const e of edges) {
+          const ax = disp.x[e.from];
+          const ay = disp.y[e.from];
+          const bx = disp.x[e.to];
+          const by = disp.y[e.to];
+          if (ax === undefined || ay === undefined || bx === undefined || by === undefined) continue;
+          const aFrom = agents[e.from]!;
+          const aTo = agents[e.to]!;
+          const isSelEdge = hasSel && (selSet.has(e.from) || selSet.has(e.to));
+
+          let r = 0.6;
+          let g = 0.7;
+          let b = 0.9;
+          let alpha = 0.2;
+          if (errorsOn) {
+            const err = clamp(e.surprise / 1.1, 0, 1);
+            if (err < 0.14 && !isSelEdge) continue;
+            r = 251 / 255;
+            g = 146 / 255;
+            b = 60 / 255;
+            alpha = 0.08 + 0.65 * err * e.effWeight;
+          } else {
+            alpha = isSelEdge
+              ? clamp(0.18 + 0.55 * e.effWeight, 0.18, 0.72)
+              : e.isPrimaryBranch
+                ? clamp(0.16 + 0.45 * e.effWeight, 0.14, 0.56)
+                : clamp(0.05 + 0.24 * e.effWeight, 0.04, 0.28);
+            if (e.isPrimaryBranch && aFrom.maskGap > 0.16) {
+              r = 192 / 255;
+              g = 132 / 255;
+              b = 252 / 255;
+            } else {
+              const [cr, cg, cb] = beliefVecRGB(
+                0.5 * (aFrom.sx + aTo.sx),
+                0.5 * (aFrom.sy + aTo.sy),
+              );
+              r = cr / 255;
+              g = cg / 255;
+              b = cb / 255;
+            }
+          }
+
+          if (curProj === "tree" && e.isPrimaryBranch) {
+            const midY = by + (ay - by) * 0.55;
+            const segs = 6;
+            let pxPrev = bx;
+            let pyPrev = by;
+            for (let s = 1; s <= segs; s++) {
+              const t = s / segs;
+              const u = 1 - t;
+              const u2 = u * u;
+              const t2 = t * t;
+              const cx = u2 * u * bx + 3 * u2 * t * bx + 3 * u * t2 * ax + t2 * t * ax;
+              const cy = u2 * u * by + 3 * u2 * t * midY + 3 * u * t2 * midY + t2 * t * ay;
+              pushSeg(pxPrev, pyPrev, cx, cy, r, g, b, alpha);
+              pxPrev = cx;
+              pyPrev = cy;
+            }
+          } else {
+            pushSeg(ax, ay, bx, by, r, g, b, alpha);
+          }
         }
-        ctx.strokeStyle = beliefVecColor(a.bx, a.by, 0.22);
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
       }
 
-      const isApex = metrics.apexId === a.id && metrics.hierarchyAsymmetry > 0.19;
-      const isSel = selSet.has(a.id);
-      const baseR = (isApex ? 12.5 : isSel ? 11.2 : 9.4) * zoomScaleR;
-      const heading = curProj === "space" ? Math.atan2(a.vy, a.vx) : 0;
-      const morph = curProj === "space" ? a.wingMorph : 0;
-
-      ctx.save();
-      if (hasAnyDockSel && !isSel && curProj !== "belief") {
-        ctx.globalAlpha = 0.78;
+      if (curProj === "space") {
+        for (let i = 0; i < N; i++) {
+          const a = agents[i]!;
+          if (!a.alive || a.trailX.length < 2) continue;
+          const [cr, cg, cb] = beliefVecRGB(a.bx, a.by);
+          const r = cr / 255;
+          const g = cg / 255;
+          const b = cb / 255;
+          for (let k = 1; k < a.trailX.length; k++) {
+            pushSeg(
+              a.trailX[k - 1]!,
+              a.trailY[k - 1]!,
+              a.trailX[k]!,
+              a.trailY[k]!,
+              r,
+              g,
+              b,
+              0.22,
+            );
+          }
+        }
       }
 
-      if (isSel) {
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
-        ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        ctx.arc(ax, ay, baseR + 5.0, 0, Math.PI * 2);
-        ctx.stroke();
+      const extAgents = extAgentsScratchRef.current;
+      let gpuCountExt = 0;
+      for (let i = 0; i < N && gpuCountExt < MAX_EXTERNAL_GPU_AGENTS; i++) {
+        const a = agents[i]!;
+        if (!a.alive) continue;
+        const off = gpuCountExt * AGENT_STRIDE_FLOATS;
+        const isApex = metrics.apexId === a.id && metrics.hierarchyAsymmetry > 0.19;
+        const isSel = selSet.has(a.id);
+        const morph = curProj === "space" ? clamp(a.wingMorph, 0, 1) : 0;
+        const sizeCode = isApex ? 6.0 : isSel ? 4.0 : 2.0;
+        const tagCode =
+          a.groupTag === "outsider"
+            ? 3
+            : a.groupTag === "mainstream"
+              ? 2
+              : a.groupTag === "cult"
+                ? 1
+                : 0;
+        const gc = clamp(a.gate, 1e-4, 1 - 1e-4);
+
+        extAgents[off] = disp.x[i]!;
+        extAgents[off + 1] = disp.y[i]!;
+        extAgents[off + 2] = a.vx;
+        extAgents[off + 3] = a.vy;
+        extAgents[off + 4] = a.bx;
+        extAgents[off + 5] = a.by;
+        extAgents[off + 6] = a.sx;
+        extAgents[off + 7] = a.sy;
+        extAgents[off + 8] = a.bx;
+        extAgents[off + 9] = a.by;
+        extAgents[off + 10] = a.sigma2;
+        extAgents[off + 11] = Math.log(gc / (1 - gc));
+        extAgents[off + 12] = a.empowerment;
+        extAgents[off + 13] = a.maskGap;
+        extAgents[off + 14] = sizeCode + morph;
+        extAgents[off + 15] = tagCode;
+        gpuCountExt += 1;
       }
-      if (isApex) {
-        ctx.strokeStyle = "#fbbf24";
-        ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        ctx.arc(ax, ay, baseR + 3.4, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (a.maskGap > 0.16) {
-        ctx.strokeStyle = "rgba(192, 132, 252, 0.9)";
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(ax, ay, baseR + 3.0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (a.sigma2 > 0.38) {
+
+      onRenderExternalGpuRef.current?.({
+        camera: {
+          viewportW: cw,
+          viewportH: ch,
+          vpCx: vp.cx,
+          vpCy: vp.cy,
+          worldScale: vp.scale,
+          dpr,
+          padLeft: vp.padLeft,
+          padTop: vp.padTop,
+          baseCx: vp.baseCx,
+          baseCy: vp.baseCy,
+        },
+        count: gpuCountExt,
+        agentsData: extAgents,
+        edgeVertsData: edgeVerts,
+        edgeVertCount: evVerts,
+        arenaRadius: snap.arenaRadius,
+        terrainMode: snap.terrainMode,
+        showField: curProj === "space",
+        grid: snap.grid,
+        time: snap.t,
+      });
+
+      // Overlay crisp 2D interactive rings (selected, apex, pinned, realityStrain, custom) + #id labels
+      for (let i = 0; i < N; i++) {
+        const a = agents[i]!;
+        if (!a.alive) continue;
+        const isApex = metrics.apexId === a.id && metrics.hierarchyAsymmetry > 0.19;
+        const isSel = selSet.has(a.id);
+        if (!isSel && !isApex && !a.isBeliefPinned && a.realityStrain <= 0.18 && !a.hasCustomOverrides) {
+          continue;
+        }
+        const [ax, ay] = toScreen(disp.x[i]!, disp.y[i]!, vp);
+        const baseR = (isApex ? 12.5 : isSel ? 11.2 : 9.4) * zoomScaleR;
         ctx.save();
-        ctx.setLineDash([2.5, 2.5]);
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.72)";
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(ax, ay, baseR + 4.4, 0, Math.PI * 2);
-        ctx.stroke();
+        if (isSel) {
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 5.0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (isApex) {
+          ctx.strokeStyle = "#fbbf24";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 3.4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (a.isBeliefPinned) {
+          ctx.setLineDash([3, 2]);
+          ctx.strokeStyle = `rgba(251, 191, 36, ${(0.55 + 0.45 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 6.4, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (a.realityStrain > 0.18) {
+          const strong = a.realityStrain > 0.45;
+          ctx.setLineDash([3, 2]);
+          ctx.strokeStyle = strong
+            ? `rgba(251, 113, 133, ${(0.45 + 0.45 * pulse).toFixed(2)})`
+            : `rgba(251, 191, 36, ${(0.42 + 0.42 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 5.8, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (a.hasCustomOverrides) {
+          ctx.setLineDash([2, 2]);
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 6.8, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (isSel || isApex) {
+          ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
+          ctx.fillStyle = "rgba(241, 245, 249, 0.85)";
+          ctx.textAlign = "center";
+          ctx.fillText(`#${a.id}`, ax, ay + baseR + 13);
+        }
         ctx.restore();
       }
-      if (a.isBeliefPinned) {
-        ctx.save();
-        ctx.setLineDash([3, 2]);
-        ctx.strokeStyle = `rgba(251, 191, 36, ${(0.55 + 0.45 * pulse).toFixed(2)})`;
-        ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        ctx.arc(ax, ay, baseR + 6.4, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      } else if (a.realityStrain > 0.18) {
-        const strong = a.realityStrain > 0.45;
-        ctx.save();
-        ctx.setLineDash([3, 2]);
-        ctx.strokeStyle = strong
-          ? `rgba(251, 113, 133, ${(0.45 + 0.45 * pulse).toFixed(2)})`
-          : `rgba(251, 191, 36, ${(0.42 + 0.42 * pulse).toFixed(2)})`;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(ax, ay, baseR + 5.8, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-      if (a.hasCustomOverrides) {
-        ctx.save();
-        ctx.setLineDash([2, 2]);
-        ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.arc(ax, ay, baseR + 6.8, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
+    } else {
+      // 6. Canvas 2D Fallback Peer Trust & Deference Edges (or Predictive Silence Error Pipes)
+      if (!snap.commCut) {
+        for (const e of edges) {
+          const ax = disp.x[e.from];
+          const ay = disp.y[e.from];
+          const bx = disp.x[e.to];
+          const by = disp.y[e.to];
+          if (ax === undefined || ay === undefined || bx === undefined || by === undefined) continue;
+          const [x1, y1] = toScreen(ax, ay, vp);
+          const [x2, y2] = toScreen(bx, by, vp);
+          const aFrom = agents[e.from]!;
+          const aTo = agents[e.to]!;
+          const isSelEdge = hasSel && (selSet.has(e.from) || selSet.has(e.to));
 
-      drawMorphingMind(
-        ctx,
-        ax,
-        ay,
-        baseR,
-        heading,
-        morph,
-        a.bx,
-        a.by,
-        a.sx,
-        a.sy,
-        a.maskGap,
-        a.gate,
-      );
+          if (errorsOn) {
+            const err = clamp(e.surprise / 1.1, 0, 1);
+            if (err < 0.14 && !isSelEdge) continue;
+            ctx.strokeStyle = `rgba(251, 146, 60, ${(0.08 + 0.65 * err * e.effWeight).toFixed(3)})`;
+            ctx.lineWidth = 0.8 + 2.4 * err;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            continue;
+          }
 
-      if (isSel || isApex) {
-        ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
-        ctx.fillStyle = "rgba(241, 245, 249, 0.85)";
-        ctx.textAlign = "center";
-        ctx.fillText(`#${a.id}`, ax, ay + baseR + 13);
+          const alpha = isSelEdge
+            ? clamp(0.18 + 0.55 * e.effWeight, 0.18, 0.72)
+            : e.isPrimaryBranch
+              ? clamp(0.16 + 0.45 * e.effWeight, 0.14, 0.56)
+              : clamp(0.05 + 0.24 * e.effWeight, 0.04, 0.28);
+
+          const col =
+            e.isPrimaryBranch && aFrom.maskGap > 0.16
+              ? `rgba(192, 132, 252, ${alpha.toFixed(3)})`
+              : beliefVecColor(0.5 * (aFrom.sx + aTo.sx), 0.5 * (aFrom.sy + aTo.sy), alpha);
+
+          ctx.strokeStyle = col;
+          ctx.lineWidth = e.isPrimaryBranch ? 1.8 : isSelEdge ? 1.4 : 0.9;
+          ctx.beginPath();
+          if (curProj === "tree" && e.isPrimaryBranch) {
+            const midY = y2 + (y1 - y2) * 0.55;
+            ctx.moveTo(x2, y2);
+            ctx.bezierCurveTo(x2, midY, x1, midY, x1, y1);
+          } else {
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+          }
+          ctx.stroke();
+        }
       }
 
-      ctx.restore();
+      // 7. Canvas 2D Fallback Bioluminescent Morphing Minds + Trails + Semantic Rings
+      for (let i = 0; i < N; i++) {
+        const a = agents[i]!;
+        if (!a.alive) continue;
+        const [ax, ay] = toScreen(disp.x[i]!, disp.y[i]!, vp);
+
+        if (curProj === "space" && a.trailX.length > 1) {
+          ctx.beginPath();
+          for (let k = 0; k < a.trailX.length; k++) {
+            const [tx, ty] = toScreen(a.trailX[k]!, a.trailY[k]!, vp);
+            if (k === 0) ctx.moveTo(tx, ty);
+            else ctx.lineTo(tx, ty);
+          }
+          ctx.strokeStyle = beliefVecColor(a.bx, a.by, 0.22);
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
+        const isApex = metrics.apexId === a.id && metrics.hierarchyAsymmetry > 0.19;
+        const isSel = selSet.has(a.id);
+        const baseR = (isApex ? 12.5 : isSel ? 11.2 : 9.4) * zoomScaleR;
+        const heading = curProj === "space" ? Math.atan2(a.vy, a.vx) : 0;
+        const morph = curProj === "space" ? a.wingMorph : 0;
+
+        ctx.save();
+        if (hasAnyDockSel && !isSel && curProj !== "belief") {
+          ctx.globalAlpha = 0.78;
+        }
+
+        if (isSel) {
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 5.0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (isApex) {
+          ctx.strokeStyle = "#fbbf24";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 3.4, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (a.maskGap > 0.16) {
+          ctx.strokeStyle = "rgba(192, 132, 252, 0.9)";
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 3.0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (a.sigma2 > 0.38) {
+          ctx.save();
+          ctx.setLineDash([2.5, 2.5]);
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.72)";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 4.4, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (a.isBeliefPinned) {
+          ctx.save();
+          ctx.setLineDash([3, 2]);
+          ctx.strokeStyle = `rgba(251, 191, 36, ${(0.55 + 0.45 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 6.4, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        } else if (a.realityStrain > 0.18) {
+          const strong = a.realityStrain > 0.45;
+          ctx.save();
+          ctx.setLineDash([3, 2]);
+          ctx.strokeStyle = strong
+            ? `rgba(251, 113, 133, ${(0.45 + 0.45 * pulse).toFixed(2)})`
+            : `rgba(251, 191, 36, ${(0.42 + 0.42 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 5.8, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (a.hasCustomOverrides) {
+          ctx.save();
+          ctx.setLineDash([2, 2]);
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 6.8, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        drawMorphingMind(
+          ctx,
+          ax,
+          ay,
+          baseR,
+          heading,
+          morph,
+          a.bx,
+          a.by,
+          a.sx,
+          a.sy,
+          a.maskGap,
+          a.gate,
+        );
+
+        if (isSel || isApex) {
+          ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
+          ctx.fillStyle = "rgba(241, 245, 249, 0.85)";
+          ctx.textAlign = "center";
+          ctx.fillText(`#${a.id}`, ax, ay + baseR + 13);
+        }
+
+        ctx.restore();
+      }
     }
 
     // 8. Live -∇F Force Vectors on Focal Agent
@@ -1370,13 +1594,6 @@ export function RealmCanvas({
   }, [registerScreenToWorld]);
 
   useEffect(() => {
-    return () => {
-      glRendererRef.current?.dispose();
-      glRendererRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
     drawFrame(snapshot);
   }, [
     drawFrame,
@@ -1390,6 +1607,8 @@ export function RealmCanvas({
     paintRadius,
     paintBx,
     paintBy,
+    gpuMode,
+    webGpuReady,
   ]);
 
   const hitTestHover = (sx: number, sy: number): RealmHoverTarget | null => {
@@ -1400,6 +1619,10 @@ export function RealmCanvas({
     if (snap.patch.active && uiRef.current.projection === "space") {
       const [px, py] = toScreen(snap.patch.x, snap.patch.y, vp);
       if (Math.hypot(sx - px, sy - py) <= 16) return { kind: "reality" };
+    }
+
+    if (uiRef.current.gpuMode && uiRef.current.projection === "space") {
+      return null;
     }
 
     let bestId = -1;
@@ -1471,14 +1694,16 @@ export function RealmCanvas({
     }
 
     let hitAgentId: number | null = null;
-    let bestD = 18;
-    for (let i = 0; i < snap.agents.length; i++) {
-      if (!snap.agents[i]?.alive) continue;
-      const [ax, ay] = toScreen(disp.x[i]!, disp.y[i]!, vp);
-      const d = Math.hypot(sx - ax, sy - ay);
-      if (d < bestD) {
-        bestD = d;
-        hitAgentId = i;
+    if (!(uiRef.current.gpuMode && uiRef.current.projection === "space")) {
+      let bestD = 18;
+      for (let i = 0; i < snap.agents.length; i++) {
+        if (!snap.agents[i]?.alive) continue;
+        const [ax, ay] = toScreen(disp.x[i]!, disp.y[i]!, vp);
+        const d = Math.hypot(sx - ax, sy - ay);
+        if (d < bestD) {
+          bestD = d;
+          hitAgentId = i;
+        }
       }
     }
 
@@ -1648,7 +1873,7 @@ export function RealmCanvas({
     const sy = e.clientY - rect.top;
     const oldCam = camRef.current;
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    const nextZoom = clamp(oldCam.zoom * factor, 0.5, 16.0);
+    const nextZoom = clamp(oldCam.zoom * factor, 0.5, 64.0);
     const vp = vpRef.current;
     const wx = (sx - vp.cx) / vp.scale;
     const wy = (sy - vp.cy) / vp.scale;
@@ -1687,12 +1912,17 @@ export function RealmCanvas({
   const hoverText =
     hover && describeHover ? describeHover(hover.t, snapshot, showErrors) : null;
 
+  const showGpuCanvas = Boolean(
+    (gpuMode && projection === "space") ||
+      (!gpuMode && webGpuReady && snapshot.agents.length <= MAX_EXTERNAL_GPU_AGENTS),
+  );
+
   return (
     <>
       <canvas
-        ref={glCanvasRef}
+        ref={gpuCanvasRef}
         className="realm-canvas"
-        style={{ display: "none", pointerEvents: "none" }}
+        style={{ display: showGpuCanvas ? "block" : "none", pointerEvents: "none" }}
       />
       <canvas
         ref={canvasRef}
@@ -1712,8 +1942,12 @@ export function RealmCanvas({
       {(Math.abs(camUi.zoom - 1) > 0.04 || camUi.moved) && (
         <button
           type="button"
-          className="sr-cam-reset"
-          style={{ left: leftPanelInsetPx + 14 }}
+          className={`sr-cam-reset${leftPanelInsetPx === 0 ? " edge" : ""}`}
+          style={
+            leftPanelInsetPx === 0
+              ? { left: 14, top: 116 }
+              : { left: leftPanelInsetPx + 14 }
+          }
           onClick={resetCam}
           title="Reset camera zoom & pan"
         >

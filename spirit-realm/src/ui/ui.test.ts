@@ -233,6 +233,15 @@ describe("Shared UI library & Level 1c didactic adapter", () => {
     expect(glideCtrl.model).toBe(cvmModel);
     expect(glideCtrl.model.state.agents.every((a) => a.groupTag === null)).toBe(true);
 
+    // Contextual preset application: applies exclusively to selected agents without moving global controls
+    const beforeCtrl = glideCtrl.getControls();
+    expect(glideCtrl.applyPresetToSelection("cult", [0, 1])).toBe(true);
+    expect(glideCtrl.getControls().conformityPressure).toBeCloseTo(beforeCtrl.conformityPressure, 5);
+    expect(glideCtrl.model.state.agents[0]!.groupTag).toBe("cult");
+    expect(glideCtrl.model.state.agents[1]!.groupTag).toBe("cult");
+    expect(glideCtrl.model.state.agents[2]!.groupTag).toBeNull();
+    expect(glideCtrl.model.state.agents[0]!.piConformity).toBeGreaterThan(3.0);
+
     // 1,000-node sparse WebGL2 crowd mode builds zero-N^2 SoA snapshot cleanly
     glideCtrl.setPopulation(1000);
     glideCtrl.step(0.016, 0.016);

@@ -158,6 +158,7 @@ export interface UiTermForceSummary {
   readonly equation: string;
   readonly provenance: ProvenanceTier;
   readonly dof: number;
+  readonly constants?: Readonly<Record<string, number>>;
   readonly exactGrad: boolean;
   readonly enabled: boolean;
   readonly energy: number;

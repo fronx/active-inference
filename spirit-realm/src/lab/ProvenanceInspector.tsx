@@ -294,7 +294,17 @@ export function ProvenanceInspector({
                 <div className="lab-term-metrics">
                   <span>F_k = {fmt(term.energy, 4)}</span>
                   <span>‖∇F_k‖ = {fmt(norm, 3)}</span>
-                  <span>dof={term.dof}</span>
+                  <span
+                    title={
+                      term.constants
+                        ? Object.entries(term.constants)
+                            .map(([k, v]) => `${k} = ${v}`)
+                            .join(", ")
+                        : undefined
+                    }
+                  >
+                    dof={term.dof}
+                  </span>
                 </div>
 
                 {term.spatialForce && isEnabled && (

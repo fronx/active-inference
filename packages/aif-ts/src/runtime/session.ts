@@ -144,6 +144,7 @@ export function toUiTermBreakdown<G = Float64Array>(
       equation: entry.equation,
       provenance: entry.provenance,
       dof: entry.dof,
+      ...(entry.constants !== undefined ? { constants: entry.constants } : {}),
       exactGrad: entry.exactGrad,
       enabled: entry.enabled,
       energy: entry.energy,

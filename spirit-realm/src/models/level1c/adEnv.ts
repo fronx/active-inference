@@ -68,7 +68,11 @@ export interface Level1cAdEnv {
   readonly peers: () => readonly Level1cAdPeer[];
   readonly influencedPeers: () => readonly Level1cAdInfluencedPeer[];
   readonly nearbyBodies: (radius: number) => readonly Level1cAdBodyNeighbor[];
-  readonly horizon: () => Var;
+  readonly horizon: (opts?: {
+    readonly betaOcc?: number;
+    readonly occEpsD2?: number;
+    readonly occRays?: number;
+  }) => Var;
   readonly worldFieldError: () => Var;
   readonly worldWork: (baseCi: Var) => Var;
 }
@@ -228,11 +232,13 @@ export const autodiffTerm = createAutodiffTermFactory<
       kOcc: Var,
       disp: VarVec2,
       d2: Var,
+      occEpsD2: number,
+      occRays: number,
     ): void => {
-      const invREps = tape.div(1, d2.add(OCC_EPS_D2).sqrt());
+      const invREps = tape.div(1, d2.add(occEpsD2).sqrt());
       const dxHat = disp.x.mul(invREps);
       const dyHat = disp.y.mul(invREps);
-      for (let m = 0; m < OCC_RAYS; m++) {
+      for (let m = 0; m < occRays; m++) {
         const cm = dxHat.mul(RAY_UX[m]!).add(dyHat.mul(RAY_UY[m]!)).neg();
         if (cm.value > 0) {
           tauRay[m] = tauRay[m]!.add(kOcc.mul(cm.sq().sq()));
@@ -240,9 +246,17 @@ export const autodiffTerm = createAutodiffTermFactory<
       }
     };
 
-    const horizon = (): Var => {
+    const horizon = (opts?: {
+      readonly betaOcc?: number;
+      readonly occEpsD2?: number;
+      readonly occRays?: number;
+    }): Var => {
+      const betaOcc = opts?.betaOcc ?? BETA_OCC;
+      const occEpsD2 = opts?.occEpsD2 ?? OCC_EPS_D2;
+      const occRays = Math.min(OCC_RAYS, opts?.occRays ?? OCC_RAYS);
+
       const tauRay: Var[] = [];
-      for (let m = 0; m < OCC_RAYS; m++) {
+      for (let m = 0; m < occRays; m++) {
         tauRay.push(tape.constant(0));
       }
 
@@ -255,7 +269,7 @@ export const autodiffTerm = createAutodiffTermFactory<
           const disp = pos.sub(b.pos);
           const d2 = disp.normSq();
           const kOcc = d2.mul(-inv2Rw2).exp();
-          accumulateRayOcclusion(tauRay, kOcc, disp, d2);
+          accumulateRayOcclusion(tauRay, kOcc, disp, d2, occEpsD2, occRays);
         }
       } else {
         const idx = state.spatialIndex!;
@@ -267,16 +281,16 @@ export const autodiffTerm = createAutodiffTermFactory<
           if (d2.value >= occK.cutoffRadius2) return;
           const kOcc = wendlandC2Var(tape, d2, occK.cutoffRadius);
           if (kOcc.value > 0) {
-            accumulateRayOcclusion(tauRay, kOcc, disp, d2);
+            accumulateRayOcclusion(tauRay, kOcc, disp, d2, occEpsD2, occRays);
           }
         });
       }
 
       let geomSum = tape.constant(0);
-      for (let m = 0; m < OCC_RAYS; m++) {
-        geomSum = geomSum.add(tauRay[m]!.mul(-BETA_OCC).exp());
+      for (let m = 0; m < occRays; m++) {
+        geomSum = geomSum.add(tauRay[m]!.mul(-betaOcc).exp());
       }
-      return geomSum.mul(1 / OCC_RAYS);
+      return geomSum.mul(1 / occRays);
     };
 
     const worldFieldError = (): Var => {

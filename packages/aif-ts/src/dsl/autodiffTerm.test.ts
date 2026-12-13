@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CompositeFreeEnergy, createAutodiffTermFactory } from "./energy.js";
+import { CompositeFreeEnergy, composeFreeEnergy, createAutodiffTermFactory } from "./energy.js";
 import { Tape, VarVec2, Vec2 } from "../math/index.js";
 import { wendlandC2Kernel, wendlandC2Var } from "../spatial/kernels.js";
 
@@ -116,5 +116,80 @@ describe("createAutodiffTermFactory & wendlandC2Var", () => {
       expect(tape.grad(vx)).toBeCloseTo(kOut.dKFactor * dx, 12);
       expect(tape.grad(vy)).toBeCloseTo(kOut.dKFactor * dy, 12);
     }
+  });
+
+  it("composes structural provenance tiers via composeFreeEnergy and auto-counts declared constants into dof", () => {
+    const term = createAutodiffTermFactory<ParticleState, undefined, ParticleGrad, ParticleEnv>({
+      createEnv(tape, state) {
+        return {
+          tape,
+          pos: VarVec2.variable(tape, state.pos),
+          target: state.target,
+          precision: state.precision,
+        };
+      },
+      scatterGrad(tape, env, out) {
+        out.pos.addPairScaled(tape.grad(env.pos.x), tape.grad(env.pos.y), 1);
+      },
+    });
+
+    const composite = composeFreeEnergy({
+      id: "structural_test",
+      label: "Structural Test VFE",
+      inference: [
+        term({
+          id: "quadratic_obs",
+          label: "Quadratic observation error",
+          equation: "0.5 * pi * ||x - target||^2",
+          formula: ({ pos, target, precision }) => pos.quadErrorTo(target, precision),
+        }),
+      ],
+      world: [
+        term({
+          id: "arena_wall",
+          label: "Arena containment",
+          equation: "0.5 * k_a * max(0, ||x|| - r_a)^2",
+          constants: { k: 3.0, r: 0.85 },
+          formula: ({ tape, pos }, c) => {
+            const norm = pos.norm();
+            return norm.value > c.r ? norm.sub(c.r).sq().mul(0.5 * c.k) : tape.constant(0);
+          },
+        }),
+      ],
+      priors: [
+        term({
+          id: "origin_prior",
+          label: "Origin pull",
+          equation: "0.5 * alpha * ||x||^2",
+          constants: { alpha: 0.4 },
+          formula: ({ pos }, c) => pos.normSq().mul(0.5 * c.alpha),
+        }),
+      ],
+    });
+
+    expect(composite.hasGraftDebt()).toBe(false);
+    const prov = composite.describeProvenance();
+    expect(prov.map((p) => [p.id, p.provenance, p.dof])).toEqual([
+      ["quadratic_obs", "T0_PURE_AIF", 0],
+      ["arena_wall", "T1_WORLD_PHYSICS", 2],
+      ["origin_prior", "T2_REGIME_PRIOR", 1],
+    ]);
+    expect(prov[0]?.constants).toBeUndefined();
+    expect(prov[1]?.constants).toEqual({ k: 3.0, r: 0.85 });
+
+    const state: ParticleState = {
+      pos: new Vec2(1.0, 0.2),
+      target: new Vec2(0.1, -0.3),
+      precision: 2.0,
+    };
+    const breakdown = composite.evalTermBreakdown(state, undefined, {
+      createGrad: () => ({ pos: new Vec2() }),
+    });
+    expect(breakdown.terms.map((t) => [t.id, t.dof, t.constants])).toEqual([
+      ["quadratic_obs", 0, undefined],
+      ["arena_wall", 2, { k: 3.0, r: 0.85 }],
+      ["origin_prior", 1, { alpha: 0.4 }],
+    ]);
+    expect(breakdown.totalEnergy).toBeGreaterThan(0);
   });
 });

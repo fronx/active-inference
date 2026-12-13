@@ -38,6 +38,8 @@ export interface ProvenanceTermDescriptor {
   readonly provenance: ProvenanceTier;
   /** Honest count of free dimensionless tuning constants / magic numbers in this term */
   readonly dof: number;
+  /** Declared fixed constants backing `dof` (auto-counted when supplied via `autodiffTerm`) */
+  readonly constants?: Readonly<Record<string, number>>;
   /** Whether analytically differentiated in grad(F) and eligible for FD verification */
   readonly exactGrad: boolean;
   /** Optional source file + symbol summary */
@@ -60,6 +62,7 @@ export interface EnergyTerm<S, C = undefined, G = Float64Array> {
   readonly label: string;
   readonly provenance: ProvenanceTier;
   readonly dof: number;
+  readonly constants?: Readonly<Record<string, number>>;
   readonly equation: string;
   /** Defaults to `true` when omitted because every EnergyTerm supplies `grad()`. */
   readonly exactGrad?: boolean;
@@ -82,6 +85,7 @@ export interface TermInspectionEntry<G = Float64Array> {
   readonly equation: string;
   readonly provenance: ProvenanceTier;
   readonly dof: number;
+  readonly constants?: Readonly<Record<string, number>>;
   readonly exactGrad: boolean;
   readonly enabled: boolean;
   readonly energy: number;
@@ -156,6 +160,7 @@ export function describeEnergyTerm<S, C, G>(
     provenance: term.provenance,
     dof: term.dof,
     exactGrad: term.exactGrad ?? true,
+    ...(term.constants !== undefined ? { constants: { ...term.constants } } : {}),
     ...(term.codeRef !== undefined ? { codeRef: term.codeRef } : {}),
     ...(term.notes !== undefined ? { notes: term.notes } : {}),
     ...(term.phenomena !== undefined ? { phenomena: [...term.phenomena] } : {}),
@@ -397,6 +402,7 @@ export class CompositeFreeEnergy<S, C = undefined, G = Float64Array> {
           equation: term.equation,
           provenance: term.provenance,
           dof: term.dof,
+          ...(term.constants !== undefined ? { constants: { ...term.constants } } : {}),
           exactGrad: term.exactGrad ?? true,
           enabled: false,
           energy: 0,
@@ -424,6 +430,7 @@ export class CompositeFreeEnergy<S, C = undefined, G = Float64Array> {
         equation: term.equation,
         provenance: term.provenance,
         dof: term.dof,
+        ...(term.constants !== undefined ? { constants: { ...term.constants } } : {}),
         exactGrad: term.exactGrad ?? true,
         enabled: true,
         energy,
@@ -551,11 +558,68 @@ export function createAutodiffEnergyTerm<C = undefined>(
   };
 }
 
-export interface BoundAutodiffTermSpec<Env> {
+export type TierlessEnergyTerm<S, C = undefined, G = Float64Array> = Omit<
+  EnergyTerm<S, C, G>,
+  "provenance"
+> & {
+  readonly provenance?: ProvenanceTier;
+};
+
+export interface TieredCompositeSpec<S, C = undefined, G = Float64Array> {
+  readonly id?: string;
+  readonly label?: string;
+  readonly disabledIds?: Iterable<string>;
+  /** `T0_PURE_AIF`: Core Variational Free Energy & Bayesian inference terms */
+  readonly inference?: readonly TierlessEnergyTerm<S, C, G>[];
+  /** `T1_WORLD_PHYSICS`: Physical world & embodiment terms */
+  readonly world?: readonly TierlessEnergyTerm<S, C, G>[];
+  /** `T2_REGIME_PRIOR`: Explicit agent preferences & regime priors */
+  readonly priors?: readonly TierlessEnergyTerm<S, C, G>[];
+  /** `T3_GRAFT_DEBT`: Ad-hoc heuristics or grafted terms (omit when zero graft debt) */
+  readonly grafts?: readonly TierlessEnergyTerm<S, C, G>[];
+  /** Auxiliary non-gradient laws (world PDEs, Laplace curvature updates) */
+  readonly aux?: readonly ProvenanceTermDescriptor[];
+}
+
+function assignTier<S, C, G>(
+  terms: readonly TierlessEnergyTerm<S, C, G>[] | undefined,
+  provenance: ProvenanceTier,
+): EnergyTerm<S, C, G>[] {
+  if (!terms) return [];
+  return terms.map((term) => ({ ...term, provenance }));
+}
+
+/**
+ * Compose a {@link CompositeFreeEnergy} by structural epistemic role rather than repeating
+ * `provenance` tier strings on every term. Moving a term between buckets updates its tier cleanly.
+ */
+export function composeFreeEnergy<S, C = undefined, G = Float64Array>(
+  spec: TieredCompositeSpec<S, C, G>,
+): CompositeFreeEnergy<S, C, G> {
+  const terms: EnergyTerm<S, C, G>[] = [
+    ...assignTier(spec.inference, "T0_PURE_AIF"),
+    ...assignTier(spec.world, "T1_WORLD_PHYSICS"),
+    ...assignTier(spec.priors, "T2_REGIME_PRIOR"),
+    ...assignTier(spec.grafts, "T3_GRAFT_DEBT"),
+  ];
+  return new CompositeFreeEnergy<S, C, G>(terms, spec.aux ?? [], {
+    ...(spec.id !== undefined ? { id: spec.id } : {}),
+    ...(spec.label !== undefined ? { label: spec.label } : {}),
+    ...(spec.disabledIds !== undefined ? { disabledIds: spec.disabledIds } : {}),
+  });
+}
+
+export interface BoundAutodiffTermSpec<
+  Env,
+  Consts extends Record<string, number> = Record<string, never>,
+> {
   readonly id: string;
   readonly label: string;
-  readonly provenance: ProvenanceTier;
-  readonly dof: number;
+  readonly provenance?: ProvenanceTier;
+  /** Declared fixed constants; injected into `formula(env, constants)` and auto-counted as `dof`. */
+  readonly constants?: Consts;
+  /** Optional explicit DoF override; defaults to `Object.keys(constants ?? {}).length`. */
+  readonly dof?: number;
   readonly equation: string;
   readonly codeRef?: string;
   readonly notes?: string;
@@ -564,7 +628,16 @@ export interface BoundAutodiffTermSpec<Env> {
    * Forward Variational Free Energy formula evaluated on a domain-specific AD environment `Env`.
    * Both `eval()` and `grad()` execute this single expression via `Tape.backward()`.
    */
-  readonly formula: (env: Env) => Var;
+  readonly formula: (env: Env, constants: Readonly<Consts>) => Var;
+}
+
+export interface BoundAutodiffTermBuilder<S, C, G, Env> {
+  <Consts extends Record<string, number> = Record<string, never>>(
+    spec: BoundAutodiffTermSpec<Env, Consts> & { readonly provenance: ProvenanceTier },
+  ): EnergyTerm<S, C, G>;
+  <Consts extends Record<string, number> = Record<string, never>>(
+    spec: BoundAutodiffTermSpec<Env, Consts> & { readonly provenance?: undefined },
+  ): TierlessEnergyTerm<S, C, G>;
 }
 
 export interface AutodiffEnvAdapter<S, C, G, Env> {
@@ -575,34 +648,45 @@ export interface AutodiffEnvAdapter<S, C, G, Env> {
 /**
  * Create a model-specific {@link EnergyTerm} binder powered by reverse-mode autodiff (`Tape` / `Var`).
  * Unlike {@link createAutodiffEnergyTerm} (which assumes flat `Float64Array` state & gradients),
- * this adapter lifts structured model state `(S, C)` into a rich differentiable `Env` and scatters
- * exact `Tape` adjoints back into structured gradient accumulators `G`.
+ * this adapter lifts structured model state `(S, C)` into a rich differentiable `Env`, injects
+ * declared fixed `constants` (auto-counting `dof`), and scatters `Tape` adjoints back into `G`.
  */
 export function createAutodiffTermFactory<S, C, G, Env>(
   adapter: AutodiffEnvAdapter<S, C, G, Env>,
-): (spec: BoundAutodiffTermSpec<Env>) => EnergyTerm<S, C, G> {
-  return (spec: BoundAutodiffTermSpec<Env>): EnergyTerm<S, C, G> => ({
-    id: spec.id,
-    label: spec.label,
-    provenance: spec.provenance,
-    dof: spec.dof,
-    equation: spec.equation,
-    exactGrad: true,
-    ...(spec.codeRef !== undefined ? { codeRef: spec.codeRef } : {}),
-    ...(spec.notes !== undefined ? { notes: spec.notes } : {}),
-    ...(spec.phenomena !== undefined ? { phenomena: spec.phenomena } : {}),
-    eval(state: S, ctx: C): number {
-      const tape = new Tape();
-      const env = adapter.createEnv(tape, state, ctx);
-      return spec.formula(env).value;
-    },
-    grad(state: S, ctx: C, out: G): void {
-      const tape = new Tape();
-      const env = adapter.createEnv(tape, state, ctx);
-      const root = spec.formula(env);
-      tape.backward(root);
-      adapter.scatterGrad(tape, env, out);
-    },
-  });
+): BoundAutodiffTermBuilder<S, C, G, Env> {
+  return (<Consts extends Record<string, number> = Record<string, never>>(
+    spec: BoundAutodiffTermSpec<Env, Consts>,
+  ): TierlessEnergyTerm<S, C, G> => {
+    const constants = spec.constants
+      ? ({ ...spec.constants } as Readonly<Consts>)
+      : ({} as Readonly<Consts>);
+    const constKeys = Object.keys(constants);
+    const dof = spec.dof ?? constKeys.length;
+
+    return {
+      id: spec.id,
+      label: spec.label,
+      ...(spec.provenance !== undefined ? { provenance: spec.provenance } : {}),
+      dof,
+      ...(constKeys.length > 0 ? { constants } : {}),
+      equation: spec.equation,
+      exactGrad: true,
+      ...(spec.codeRef !== undefined ? { codeRef: spec.codeRef } : {}),
+      ...(spec.notes !== undefined ? { notes: spec.notes } : {}),
+      ...(spec.phenomena !== undefined ? { phenomena: spec.phenomena } : {}),
+      eval(state: S, ctx: C): number {
+        const tape = new Tape();
+        const env = adapter.createEnv(tape, state, ctx);
+        return spec.formula(env, constants).value;
+      },
+      grad(state: S, ctx: C, out: G): void {
+        const tape = new Tape();
+        const env = adapter.createEnv(tape, state, ctx);
+        const root = spec.formula(env, constants);
+        tape.backward(root);
+        adapter.scatterGrad(tape, env, out);
+      },
+    };
+  }) as BoundAutodiffTermBuilder<S, C, G, Env>;
 }
 

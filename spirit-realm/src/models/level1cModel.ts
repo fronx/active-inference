@@ -19,8 +19,8 @@
 
 import {
   CompositeFreeEnergy,
+  composeFreeEnergy,
   type EnergyBreakdown,
-  type EnergyTerm,
   type ProvenanceTermDescriptor,
   type TermBreakdownReport,
 } from "../../../packages/aif-ts/src/dsl/energy.js";
@@ -41,6 +41,7 @@ import {
   ARENA_K,
   BELIEF_BOUND_K,
   BELIEF_BOUND_R,
+  BETA_OCC,
   BIN_K,
   BIN_M,
   BODY_K,
@@ -50,10 +51,13 @@ import {
   LEVEL1C_MAX_SIG2,
   LEVEL1C_MIN_SIG2,
   LEVEL1C_VERIFIED_PHENOMENA,
+  OCC_EPS_D2,
+  OCC_RAYS,
   RING_R0,
   SPACE_K,
   SPARSE_SLOT_CAPACITY,
   SPEED_WELL_K,
+  Z0,
   createLevel1cGrad,
   type Level1cAgentGrad,
   type Level1cAgentOverrides,
@@ -138,213 +142,6 @@ export { level1cAgentAccessors } from "./level1c/sandboxTools.js";
 export function buildLevel1cEnergy(
   field: SpatialGridField,
 ): CompositeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad> {
-  const terms: EnergyTerm<Level1cState, Level1cEvalCtx, Level1cAgentGrad>[] = [
-    // 1. T0_PURE_AIF: Markov-Blanket BMS, Velocity Alignment & IG_2D Trust KL
-    autodiffTerm({
-      id: "social_belief_bms",
-      label: "Markov-Blanket BMS, Velocity Alignment & IG_2D Trust KL",
-      provenance: "T0_PURE_AIF",
-      dof: 1,
-      equation:
-        "(1/Z_0) * sum_{j!=i} [K_ij * (W_ij * (E_b + E_v - C_0) + (1 - W_ij) * E_out * psi) + KL(W_ij || pi_ij)]",
-      formula: ({ tape, params, agent, peers }) => {
-        const a = agent.raw;
-        let total = tape.constant(0);
-        for (const { peer, w, inRange, k, ellPrior } of peers()) {
-          let term = tape.bernoulliKL(w, ellPrior);
-          if (inRange) {
-            const errB = agent.belief.quadErrorTo(peer.speech, a.piBms);
-            const errV = agent.vel.quadErrorTo(peer.vel, params.velAlign);
-            const eIn = errB.add(errV).sub(a.c0);
-            const psi = errB.welsch();
-            const pairE = w.mul(eIn).add(tape.sub(1, w).mul(a.eOut).mul(psi));
-            term = term.add(k.mul(pairE));
-          }
-          total = total.add(term.mul(INV_Z0));
-        }
-        return total;
-      },
-    }),
-
-    // 2. T0_PURE_AIF: Trusted-Peer Public Speech Conformity Precision
-    autodiffTerm({
-      id: "social_conformity",
-      label: "Trusted-Peer Public Speech Conformity",
-      provenance: "T0_PURE_AIF",
-      dof: 0,
-      equation: "(Pi_c / 2Z_0) * sum_{j!=i} K_ij * W_ij * ||s_i - s_j||^2",
-      formula: ({ tape, params, agent, peers }) => {
-        const a = agent.raw;
-        if (params.commCut || a.piConformity <= 0) return tape.constant(0);
-        let total = tape.constant(0);
-        for (const { peer, w, inRange, k } of peers()) {
-          if (!inRange) continue;
-          total = total.add(k.mul(w).mul(agent.speech.quadErrorTo(peer.speech, a.piConformity)).mul(INV_Z0));
-        }
-        return total;
-      },
-    }),
-
-    // 3. T0_PURE_AIF: Active Sensory Gate Bernoulli KL Prior
-    autodiffTerm({
-      id: "sensory_gate_kl",
-      label: "Active Sensory Gate Bernoulli KL Prior",
-      provenance: "T0_PURE_AIF",
-      dof: 0,
-      equation: "kappa_g * KL(g_i || g_0)",
-      formula: ({ tape, params, agent }) => {
-        const g0 = clamp(agent.raw.g0, 0.04, 0.96);
-        return tape.bernoulliKL(agent.gate, Math.log(g0 / (1 - g0))).mul(params.kappaG);
-      },
-    }),
-
-    // 4. T2_REGIME_PRIOR: Counterfactual Work & Precision-Normalized Kalman Empowerment Deficit
-    autodiffTerm({
-      id: "agency_empowerment",
-      label: "Counterfactual Work & Kalman Empowerment Deficit",
-      provenance: "T2_REGIME_PRIOR",
-      dof: 1,
-      equation:
-        "0.5 * kappa_E * [max(0, E_pref,i - A_aim,i * tanh(gamma_w * sum w_A * DeltaPhi_ig + w_soc * R_soc,i))]^2",
-      formula: ({ tape, params, agent, horizon, worldWork, influencedPeers }) => {
-        if (params.kappaE <= 0) return tape.constant(0);
-        const a = agent.raw;
-        const gVal = agent.gate.clamp(1e-7, 1 - 1e-7);
-        const rWorld = worldWork(horizon().mul(gVal).mul(params.etaW * a.actionAim));
-
-        let rSoc = tape.constant(0);
-        for (const { peer, k, wji } of influencedPeers()) {
-          const gain = level1cKalmanGain(peer.sigma2, a.sigma2, peer.sigmaSoc2);
-          rSoc = rSoc.add(k.mul(((peer.piBms * INV_Z0) * wji * gain) / peer.totalBeliefPrec));
-        }
-
-        const emp = rWorld.mul(params.gammaW).add(rSoc.mul(params.wSoc)).tanh().mul(a.actionAim);
-        const def = tape.max(0, tape.sub(a.ePref, emp));
-        return def.sq().mul(0.5 * params.kappaE);
-      },
-    }),
-
-    // 5. T2_REGIME_PRIOR: Generalized-Coordinates Zero-Constant Kinetic Self-Propulsion
-    autodiffTerm({
-      id: "kinetic_self_propulsion",
-      label: "Zero-Constant Epistemic & Authorship Kinetic Speed",
-      provenance: "T2_REGIME_PRIOR",
-      dof: 1,
-      equation: "0.25 * k_v * (||v_i||^2 - (v_max * A_aim,i * J_auth,i)^2)^2",
-      formula: ({ agent }) => {
-        const vp = agent.raw.vPref;
-        return agent.vel.normSq().sub(vp * vp).sq().mul(0.25 * SPEED_WELL_K);
-      },
-    }),
-
-    // 6. T0_PURE_AIF: Speech-Belief Authenticity Precision
-    autodiffTerm({
-      id: "authenticity_cost",
-      label: "Speech-Belief Authenticity Precision",
-      provenance: "T0_PURE_AIF",
-      dof: 0,
-      equation: "0.5 * Pi_auth,i * ||s_i - b_i||^2",
-      formula: ({ agent }) => agent.speech.quadErrorTo(agent.belief, agent.raw.piAuth),
-    }),
-
-    // 7. T1_WORLD_PHYSICS: Gated 8-Ray Directional Horizon Transmittance World Likelihood
-    autodiffTerm({
-      id: "world_likelihood",
-      label: "Gated 8-Ray Horizon Transmittance World Likelihood",
-      provenance: "T1_WORLD_PHYSICS",
-      dof: 3,
-      equation: "0.5 * Pi_w * e_geom(x_i) * g_i * sum_g w_A * K_w(x_i, g) * ||b_i - z_g||^2",
-      formula: ({ params, agent, horizon, worldFieldError }) => {
-        const gVal = agent.gate.clamp(1e-7, 1 - 1e-7);
-        let energy = horizon().mul(gVal).mul(worldFieldError()).mul(0.5 * params.piWorld);
-
-        if (params.patchActive) {
-          const inv2Rp2 = 0.5 / (params.patchRadius * params.patchRadius);
-          const kP = agent.pos.distSqTo({ x: params.patchX, y: params.patchY }).mul(-inv2Rp2).exp();
-          energy = energy.add(
-            agent.belief.quadErrorTo({ x: params.patchBx, y: params.patchBy }, kP.mul(params.patchStrength)),
-          );
-        }
-        return energy;
-      },
-    }),
-
-    // 8. T1_WORLD_PHYSICS: Solid-Body Exclusion, Personal Spacing & Soft Arena/Belief Bounds
-    autodiffTerm({
-      id: "body_space_arena",
-      label: "Solid-Body Exclusion, Personal Spacing & Arena Bounds",
-      provenance: "T1_WORLD_PHYSICS",
-      dof: 5,
-      equation: "U_body(r_body) + U_space(r_space) + U_arena(R) + U_belief(R_b)",
-      formula: ({ tape, params, agent, nearbyBodies }) => {
-        const spaceR = effectiveSpaceRadius(params.bodyRadius);
-        const queryR = Math.max(spaceR, params.bodyRadius);
-        let energy = tape.constant(0);
-
-        for (const { dist } of nearbyBodies(queryR)) {
-          if (dist.value < spaceR) {
-            energy = energy.add(tape.sub(spaceR, dist).sq().mul(0.5 * SPACE_K));
-          }
-          if (dist.value < params.bodyRadius) {
-            energy = energy.add(tape.sub(params.bodyRadius, dist).sq().mul(0.5 * BODY_K));
-          }
-        }
-
-        const rArena = agent.pos.norm();
-        if (rArena.value > params.arenaRadius) {
-          energy = energy.add(rArena.sub(params.arenaRadius).sq().mul(0.5 * ARENA_K));
-        }
-        const bMag = agent.belief.norm();
-        if (bMag.value > BELIEF_BOUND_R) {
-          energy = energy.add(bMag.sub(BELIEF_BOUND_R).sq().mul(0.5 * BELIEF_BOUND_K));
-        }
-        return energy;
-      },
-    }),
-
-    // 9. T2_REGIME_PRIOR: Slow Personal Identity Anchor
-    autodiffTerm({
-      id: "identity_anchor",
-      label: "Slow Personal Identity Anchor Prior",
-      provenance: "T2_REGIME_PRIOR",
-      dof: 0,
-      equation: "0.5 * Pi_self,i * ||b_i - b0_i||^2",
-      formula: ({ agent }) => agent.belief.quadErrorTo(agent.raw.anchor, agent.raw.piSelf),
-    }),
-
-    // 10. T2_REGIME_PRIOR: Isotropic 2D Stance-Conviction Ring Prior
-    autodiffTerm({
-      id: "conviction_ring",
-      label: "Isotropic 2D Stance-Conviction Ring Prior",
-      provenance: "T2_REGIME_PRIOR",
-      dof: 1,
-      equation: "0.25 * k_ring * (||b_i||^2 - r_0^2)^2",
-      formula: ({ tape, params, agent }) =>
-        params.kRing <= 0
-          ? tape.constant(0)
-          : agent.belief.normSq().sub(RING_R0 * RING_R0).sq().mul(0.25 * params.kRing),
-    }),
-
-    // 11. T2_REGIME_PRIOR: Optional Binary Either-Or Worldview Well
-    autodiffTerm({
-      id: "binary_worldview",
-      label: "Optional Binary Either-Or Worldview Prior",
-      provenance: "T2_REGIME_PRIOR",
-      dof: 2,
-      equation: "g_bin * (0.5 * b_x^2 - (m/k) * logCosh(k * b_x) + 0.75 * b_y^2)",
-      formula: ({ tape, params, agent }) => {
-        if (params.gBinary <= 0) return tape.constant(0);
-        const b = agent.belief;
-        return b.x
-          .sq()
-          .mul(0.5)
-          .sub(b.x.mul(BIN_K).logCosh().mul(BIN_M / BIN_K))
-          .add(b.y.sq().mul(0.75))
-          .mul(params.gBinary);
-      },
-    }),
-  ];
-
   const laplaceVarianceAux: ProvenanceTermDescriptor = {
     id: "laplace_posterior_variance",
     label: "Laplace-Curvature Empirical-Bayes Posterior Variance",
@@ -355,14 +152,211 @@ export function buildLevel1cEnergy(
     exactGrad: false,
   };
 
-  return new CompositeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad>(
-    terms,
-    [field.describeProvenance(), laplaceVarianceAux],
-    {
-      id: "spirit_realm_level1c_vfe",
-      label: "Level 1c Zero-Graft-Debt Variational Free Energy",
-    },
-  );
+  return composeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad>({
+    id: "spirit_realm_level1c_vfe",
+    label: "Level 1c Zero-Graft-Debt Variational Free Energy",
+
+    // T0_PURE_AIF: Core Variational Free Energy & Bayesian Inference
+    inference: [
+      autodiffTerm({
+        id: "social_belief_bms",
+        label: "Markov-Blanket BMS, Velocity Alignment & IG_2D Trust KL",
+        constants: { z0: Z0 },
+        equation:
+          "(1/Z_0) * sum_{j!=i} [K_ij * (W_ij * (E_b + E_v - C_0) + (1 - W_ij) * E_out * psi) + KL(W_ij || pi_ij)]",
+        formula: ({ tape, params, agent, peers }, c) => {
+          const a = agent.raw;
+          let total = tape.constant(0);
+          for (const { peer, w, inRange, k, ellPrior } of peers()) {
+            let term = tape.bernoulliKL(w, ellPrior);
+            if (inRange) {
+              const errB = agent.belief.quadErrorTo(peer.speech, a.piBms);
+              const errV = agent.vel.quadErrorTo(peer.vel, params.velAlign);
+              const eIn = errB.add(errV).sub(a.c0);
+              const psi = errB.welsch();
+              const pairE = w.mul(eIn).add(tape.sub(1, w).mul(a.eOut).mul(psi));
+              term = term.add(k.mul(pairE));
+            }
+            total = total.add(term.mul(1 / c.z0));
+          }
+          return total;
+        },
+      }),
+
+      autodiffTerm({
+        id: "social_conformity",
+        label: "Trusted-Peer Public Speech Conformity",
+        equation: "(Pi_c / 2Z_0) * sum_{j!=i} K_ij * W_ij * ||s_i - s_j||^2",
+        formula: ({ tape, params, agent, peers }) => {
+          const a = agent.raw;
+          if (params.commCut || a.piConformity <= 0) return tape.constant(0);
+          let total = tape.constant(0);
+          for (const { peer, w, inRange, k } of peers()) {
+            if (!inRange) continue;
+            total = total.add(
+              k.mul(w).mul(agent.speech.quadErrorTo(peer.speech, a.piConformity)).mul(INV_Z0),
+            );
+          }
+          return total;
+        },
+      }),
+
+      autodiffTerm({
+        id: "sensory_gate_kl",
+        label: "Active Sensory Gate Bernoulli KL Prior",
+        equation: "kappa_g * KL(g_i || g_0)",
+        formula: ({ tape, params, agent }) => {
+          const g0 = clamp(agent.raw.g0, 0.04, 0.96);
+          return tape.bernoulliKL(agent.gate, Math.log(g0 / (1 - g0))).mul(params.kappaG);
+        },
+      }),
+
+      autodiffTerm({
+        id: "authenticity_cost",
+        label: "Speech-Belief Authenticity Precision",
+        equation: "0.5 * Pi_auth,i * ||s_i - b_i||^2",
+        formula: ({ agent }) => agent.speech.quadErrorTo(agent.belief, agent.raw.piAuth),
+      }),
+    ],
+
+    // T1_WORLD_PHYSICS: Physical World Coupling, Horizon Occlusion & Embodiment
+    world: [
+      autodiffTerm({
+        id: "world_likelihood",
+        label: "Gated 8-Ray Horizon Transmittance World Likelihood",
+        constants: { betaOcc: BETA_OCC, occEpsD2: OCC_EPS_D2, occRays: OCC_RAYS },
+        equation: "0.5 * Pi_w * e_geom(x_i) * g_i * sum_g w_A * K_w(x_i, g) * ||b_i - z_g||^2",
+        formula: ({ params, agent, horizon, worldFieldError }, c) => {
+          const gVal = agent.gate.clamp(1e-7, 1 - 1e-7);
+          let energy = horizon(c).mul(gVal).mul(worldFieldError()).mul(0.5 * params.piWorld);
+
+          if (params.patchActive) {
+            const inv2Rp2 = 0.5 / (params.patchRadius * params.patchRadius);
+            const kP = agent.pos.distSqTo({ x: params.patchX, y: params.patchY }).mul(-inv2Rp2).exp();
+            energy = energy.add(
+              agent.belief.quadErrorTo(
+                { x: params.patchBx, y: params.patchBy },
+                kP.mul(params.patchStrength),
+              ),
+            );
+          }
+          return energy;
+        },
+      }),
+
+      autodiffTerm({
+        id: "body_space_arena",
+        label: "Solid-Body Exclusion, Personal Spacing & Arena Bounds",
+        constants: {
+          spaceK: SPACE_K,
+          bodyK: BODY_K,
+          arenaK: ARENA_K,
+          beliefBoundK: BELIEF_BOUND_K,
+          beliefBoundR: BELIEF_BOUND_R,
+        },
+        equation: "U_body(r_body) + U_space(r_space) + U_arena(R) + U_belief(R_b)",
+        formula: ({ tape, params, agent, nearbyBodies }, c) => {
+          const spaceR = effectiveSpaceRadius(params.bodyRadius);
+          const queryR = Math.max(spaceR, params.bodyRadius);
+          let energy = tape.constant(0);
+
+          for (const { dist } of nearbyBodies(queryR)) {
+            if (dist.value < spaceR) {
+              energy = energy.add(tape.sub(spaceR, dist).sq().mul(0.5 * c.spaceK));
+            }
+            if (dist.value < params.bodyRadius) {
+              energy = energy.add(tape.sub(params.bodyRadius, dist).sq().mul(0.5 * c.bodyK));
+            }
+          }
+
+          const rArena = agent.pos.norm();
+          if (rArena.value > params.arenaRadius) {
+            energy = energy.add(rArena.sub(params.arenaRadius).sq().mul(0.5 * c.arenaK));
+          }
+          const bMag = agent.belief.norm();
+          if (bMag.value > c.beliefBoundR) {
+            energy = energy.add(bMag.sub(c.beliefBoundR).sq().mul(0.5 * c.beliefBoundK));
+          }
+          return energy;
+        },
+      }),
+    ],
+
+    // T2_REGIME_PRIOR: Agent Preferences, Kinetic Drive & Stance Priors
+    priors: [
+      autodiffTerm({
+        id: "agency_empowerment",
+        label: "Counterfactual Work & Kalman Empowerment Deficit",
+        constants: { z0: Z0 },
+        equation:
+          "0.5 * kappa_E * [max(0, E_pref,i - A_aim,i * tanh(gamma_w * sum w_A * DeltaPhi_ig + w_soc * R_soc,i))]^2",
+        formula: ({ tape, params, agent, horizon, worldWork, influencedPeers }, c) => {
+          if (params.kappaE <= 0) return tape.constant(0);
+          const a = agent.raw;
+          const gVal = agent.gate.clamp(1e-7, 1 - 1e-7);
+          const rWorld = worldWork(horizon().mul(gVal).mul(params.etaW * a.actionAim));
+
+          let rSoc = tape.constant(0);
+          for (const { peer, k, wji } of influencedPeers()) {
+            const gain = level1cKalmanGain(peer.sigma2, a.sigma2, peer.sigmaSoc2);
+            rSoc = rSoc.add(k.mul(((peer.piBms / c.z0) * wji * gain) / peer.totalBeliefPrec));
+          }
+
+          const emp = rWorld.mul(params.gammaW).add(rSoc.mul(params.wSoc)).tanh().mul(a.actionAim);
+          const def = tape.max(0, tape.sub(a.ePref, emp));
+          return def.sq().mul(0.5 * params.kappaE);
+        },
+      }),
+
+      autodiffTerm({
+        id: "kinetic_self_propulsion",
+        label: "Zero-Constant Epistemic & Authorship Kinetic Speed",
+        constants: { speedWellK: SPEED_WELL_K },
+        equation: "0.25 * k_v * (||v_i||^2 - (v_max * A_aim,i * J_auth,i)^2)^2",
+        formula: ({ agent }, c) => {
+          const vp = agent.raw.vPref;
+          return agent.vel.normSq().sub(vp * vp).sq().mul(0.25 * c.speedWellK);
+        },
+      }),
+
+      autodiffTerm({
+        id: "identity_anchor",
+        label: "Slow Personal Identity Anchor Prior",
+        equation: "0.5 * Pi_self,i * ||b_i - b0_i||^2",
+        formula: ({ agent }) => agent.belief.quadErrorTo(agent.raw.anchor, agent.raw.piSelf),
+      }),
+
+      autodiffTerm({
+        id: "conviction_ring",
+        label: "Isotropic 2D Stance-Conviction Ring Prior",
+        constants: { r0: RING_R0 },
+        equation: "0.25 * k_ring * (||b_i||^2 - r_0^2)^2",
+        formula: ({ tape, params, agent }, c) =>
+          params.kRing <= 0
+            ? tape.constant(0)
+            : agent.belief.normSq().sub(c.r0 * c.r0).sq().mul(0.25 * params.kRing),
+      }),
+
+      autodiffTerm({
+        id: "binary_worldview",
+        label: "Optional Binary Either-Or Worldview Prior",
+        constants: { k: BIN_K, m: BIN_M },
+        equation: "g_bin * (0.5 * b_x^2 - (m/k) * logCosh(k * b_x) + 0.75 * b_y^2)",
+        formula: ({ tape, params, agent }, c) => {
+          if (params.gBinary <= 0) return tape.constant(0);
+          const b = agent.belief;
+          return b.x
+            .sq()
+            .mul(0.5)
+            .sub(b.x.mul(c.k).logCosh().mul(c.m / c.k))
+            .add(b.y.sq().mul(0.75))
+            .mul(params.gBinary);
+        },
+      }),
+    ],
+
+    aux: [field.describeProvenance(), laplaceVarianceAux],
+  });
 }
 
 // ---------------------------------------------------------------------------

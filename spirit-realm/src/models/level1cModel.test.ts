@@ -714,22 +714,30 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     const hier = new Level1cModel({ ...hierSpec.params, needsEnabled: true }, 42);
     const cult = new Level1cModel({ ...cultSpec.params, needsEnabled: true }, 42);
 
+    const meanSpeed = (m: Level1cModel) =>
+      m.state.agents.reduce((acc, a) => acc + a.vel.norm(), 0) / m.state.agents.length;
+    const meanVitality = (m: Level1cModel) =>
+      m.state.agents.reduce((acc, a) => acc + a.vitality, 0) / m.state.agents.length;
+
+    let hierSpeedSum = 0;
+    let cultSpeedSum = 0;
     let hierHarvestWork = 0;
     let cultHarvestWork = 0;
     for (let s = 0; s < 260; s++) {
       hier.step(0.025);
       cult.step(0.025);
+      hierSpeedSum += meanSpeed(hier);
+      cultSpeedSum += meanSpeed(cult);
       for (const site of hier.state.resourceSites) hierHarvestWork += site.harvestRate * 0.025;
       for (const site of cult.state.resourceSites) cultHarvestWork += site.harvestRate * 0.025;
     }
 
-    const meanSpeed = (m: Level1cModel) =>
-      m.state.agents.reduce((acc, a) => acc + a.vel.norm(), 0) / m.state.agents.length;
     const hierRelocs = hier.state.resourceSites.reduce((acc, s) => acc + s.relocations, 0);
     const cultRelocs = cult.state.resourceSites.reduce((acc, s) => acc + s.relocations, 0);
 
-    expect(meanSpeed(hier)).toBeGreaterThan(meanSpeed(cult) * 1.4);
+    expect(hierSpeedSum / 260).toBeGreaterThan((cultSpeedSum / 260) * 1.2);
     expect(hierHarvestWork + hierRelocs).toBeGreaterThan(cultHarvestWork + cultRelocs);
+    expect(meanVitality(hier)).toBeGreaterThan(meanVitality(cult));
   });
 
   it("Interoceptive Laplace variance: harvesting scout earns sharper precision and authority over a hungry core", () => {
@@ -773,6 +781,8 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
   });
 
   it("Hinged kappaGNeed preserves Cult epistemic shelter when well-fed in cult_vs_mainstream", () => {
+    expect(computeNeedsKappa(0, 0.92).kappaNeed).toBe(0);
+    expect(computeNeedsKappa(1, 0.92).kappaNeed).toBeGreaterThan(3.0);
     expect(computeNeedsKappa(0, 0.92).kappaGNeed).toBe(0);
     expect(computeNeedsKappa(0.22, 0.92).kappaGNeed).toBeLessThan(0.1);
     expect(computeNeedsKappa(1, 0.92).kappaGNeed).toBeCloseTo(1.6, 6);
@@ -791,6 +801,32 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(cultMeanGate).toBeLessThan(0.65);
     expect(mainMeanGate).toBeGreaterThan(0.9);
     expect(cultMeanGate).toBeLessThan(mainMeanGate);
+  });
+
+  it("Satiation release: Flock agents enter deposits hungry and peel away once satiated", () => {
+    const flockSpec = DIDACTIC_PRESETS.find((p) => p.id === "flock")!;
+    const m = new Level1cModel({ ...flockSpec.params, needsEnabled: true }, 42);
+    const n = m.state.agents.length;
+    const hungryEntry = Array.from({ length: n }, () => false);
+    const exitedSatiated = new Set<number>();
+
+    for (let s = 0; s < 300; s++) {
+      m.step(0.025);
+      for (let i = 0; i < n; i++) {
+        const a = m.state.agents[i]!;
+        const insideAny = m.state.resourceSites.some(
+          (site) => site.energy > 0.02 && Math.hypot(a.x - site.x, a.y - site.y) < site.radius,
+        );
+        if (insideAny && a.vitality < 0.85) {
+          hungryEntry[i] = true;
+        } else if (!insideAny && hungryEntry[i] && a.vitality > 0.85) {
+          exitedSatiated.add(i);
+          hungryEntry[i] = false;
+        }
+      }
+    }
+
+    expect(exitedSatiated.size).toBeGreaterThanOrEqual(6);
   });
 
   it("rejects unbound symbols at exprTerm definition time and unwired non-local terms in Level1cRuntime", () => {

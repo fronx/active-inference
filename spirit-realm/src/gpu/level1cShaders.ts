@@ -1763,10 +1763,9 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       col = mix(col, vec3<f32>(0.973, 0.980, 0.988), borderA);
     }
 
-    // Opt-in Needs layer: World Resource Sites (emerald solo soft + amber collective stubborn)
+    // Opt-in Needs layer: World Resource Deposits (area ~ energy, depth ~ energy & active yield)
     if (needs.header.x > 0.5) {
       let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
-      let timeS = ren.r2.w;
       for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
         if (sIdx >= siteCount) {
           break;
@@ -1787,22 +1786,27 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
 
         let dSitePx = length(vec2<f32>(wx, wy) - sPos) * worldScale;
         let rPx = max(12.0, sRad * worldScale);
-        if (dSitePx < rPx + 18.0) {
-          let washT = clamp(1.0 - dSitePx / rPx, 0.0, 1.0);
-          let pulse = 1.0 + 0.14 * sin(timeS * 3.8 + f32(sIdx)) * select(0.0, 1.0, yieldFrac > 0.25);
-          col = col + sCol * (0.04 + 0.14 * energyFrac) * washT * washT * pulse;
-
+        if (dSitePx < rPx + 6.0) {
           let sAng = atan2(wy - sPos.y, wx - sPos.x);
           let dash = select(1.0, step(0.0, sin(sAng * 12.0)), isStubborn);
-          let ringD = abs(dSitePx - rPx);
-          let ringA = (1.0 - smoothstep(0.0, 1.8, ringD)) * dash * (0.34 + 0.46 * energyFrac);
+          let ringA = (1.0 - smoothstep(0.0, 1.6, abs(dSitePx - rPx))) * dash * (0.16 + 0.18 * energyFrac);
           col = mix(col, sCol, ringA);
 
-          let coreR = 4.2 + 4.4 * energyFrac;
-          let coreA = 1.0 - smoothstep(coreR - 1.0, coreR + 1.0, dSitePx);
-          let coreRim = 1.0 - smoothstep(0.3, 1.5, abs(dSitePx - coreR));
-          col = mix(col, mix(vec3<f32>(0.08, 0.12, 0.20), sCol, 0.45 + 0.55 * energyFrac), coreA * 0.92);
-          col = mix(col, vec3<f32>(0.94, 0.98, 1.0), coreRim * 0.62);
+          let poolR = max(3.0, rPx * sqrt(energyFrac));
+          let inPool = 1.0 - smoothstep(poolR - 1.6, poolR + 1.2, dSitePx);
+          let h = clamp(1.0 - dSitePx / max(poolR, 1.0), 0.0, 1.0);
+          let mound = h * h * (3.0 - 2.0 * h);
+          let activeLift = select(1.0 + 0.28 * yieldFrac, 0.48 + 0.72 * yieldFrac, isStubborn);
+          let depthAlpha = inPool * (0.14 + 0.54 * energyFrac) * (0.35 + 0.65 * mound) * clamp(activeLift, 0.4, 1.25);
+          let coreTint = mix(
+            sCol,
+            vec3<f32>(0.92, 0.99, 0.96),
+            0.35 * mound * mound * energyFrac * clamp(activeLift, 0.5, 1.2)
+          );
+          col = mix(col, coreTint, clamp(depthAlpha, 0.0, 0.88));
+
+          let poolRim = (1.0 - smoothstep(0.0, 1.5, abs(dSitePx - poolR))) * (0.28 + 0.48 * energyFrac) * clamp(activeLift, 0.5, 1.15);
+          col = mix(col, sCol, clamp(poolRim, 0.0, 0.9));
         }
       }
     }

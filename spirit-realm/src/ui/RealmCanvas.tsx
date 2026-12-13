@@ -1171,29 +1171,41 @@ export function RealmCanvas({
       ctx.restore();
     }
 
-    // 5b. Opt-in Needs Resource Sites (Canvas 2D fallback when GPU field shader is inactive)
+    // 5b. Opt-in Needs Resource Deposits (Canvas 2D fallback when GPU field shader is inactive)
     if (snap.needsEnabled && snap.resourceSites && curProj === "space" && !useDirectExactGpu && !useExternalGpu) {
       for (const s of snap.resourceSites) {
         const [sxPos, syPos] = toScreen(s.x, s.y, vp);
         const rPx = Math.max(12, s.radius * vp.scale);
         const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
+        const yieldFrac = clamp(s.lastYield, 0, 1);
+        const activeLift = s.kind === 1 ? 0.48 + 0.72 * yieldFrac : 1.0 + 0.28 * yieldFrac;
+        const poolR = Math.max(3, rPx * Math.sqrt(eFrac));
         const rgb = s.kind === 1 ? "245, 158, 11" : "52, 211, 153";
         ctx.save();
-        ctx.fillStyle = `rgba(${rgb}, ${(0.06 + 0.12 * eFrac).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(sxPos, syPos, rPx, 0, Math.PI * 2);
-        ctx.fill();
         if (s.kind === 1) ctx.setLineDash([4, 4]);
-        ctx.strokeStyle = `rgba(${rgb}, ${(0.35 + 0.45 * eFrac).toFixed(3)})`;
-        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = `rgba(${rgb}, ${(0.16 + 0.18 * eFrac).toFixed(3)})`;
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.arc(sxPos, syPos, rPx, 0, Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = `rgba(${rgb}, ${(0.5 + 0.48 * eFrac).toFixed(3)})`;
+
+        const grad = ctx.createRadialGradient(sxPos, syPos, 0, sxPos, syPos, poolR);
+        const centerA = clamp((0.2 + 0.55 * eFrac) * activeLift, 0.08, 0.82);
+        const edgeA = clamp((0.06 + 0.2 * eFrac) * activeLift, 0.03, 0.38);
+        grad.addColorStop(0, `rgba(${rgb}, ${centerA.toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${rgb}, ${edgeA.toFixed(3)})`);
+        ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(sxPos, syPos, 4.2 + 4.2 * eFrac, 0, Math.PI * 2);
+        ctx.arc(sxPos, syPos, poolR, 0, Math.PI * 2);
         ctx.fill();
+
+        const rimA = clamp((0.28 + 0.48 * eFrac) * clamp(activeLift, 0.5, 1.15), 0.14, 0.9);
+        ctx.strokeStyle = `rgba(${rgb}, ${rimA.toFixed(3)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(sxPos, syPos, poolR, 0, Math.PI * 2);
+        ctx.stroke();
         ctx.restore();
       }
     }

@@ -735,14 +735,14 @@ export function createAutodiffTermFactory<S, C, G, Env>(
   }) as BoundAutodiffTermBuilder<S, C, G, Env>;
 }
 
-export interface BoundExprTermSpec {
+export interface BoundExprTermSpec<TZeroGuard extends string = string> {
   readonly id: string;
   readonly label: string;
   readonly provenance?: ProvenanceTier;
   /** Structural scope used by CPU & GPU compilers to auto-dispatch `local` vs `peer`/`body`/`field` terms. */
   readonly scope?: EnergyTermScope;
   /** Optional formula symbol name whose positivity skips evaluation (`symbol > 0`). */
-  readonly zeroGuard?: string;
+  readonly zeroGuard?: TZeroGuard;
   /** Pure mathematical formula parsed once into an `Expr` AST (single source of truth). */
   readonly formula: string;
   /** Declared fixed constants required by `formula`; audited and auto-counted into `dof`. */
@@ -756,9 +756,17 @@ export interface BoundExprTermSpec {
   readonly phenomena?: readonly string[];
 }
 
-export interface BoundExprTermBuilder<S, C, G> {
-  (spec: BoundExprTermSpec & { readonly provenance: ProvenanceTier }): EnergyTerm<S, C, G>;
-  (spec: BoundExprTermSpec & { readonly provenance?: undefined }): TierlessEnergyTerm<S, C, G>;
+export interface BoundExprTermBuilder<S, C, G, TZeroGuard extends string = string> {
+  (spec: BoundExprTermSpec<TZeroGuard> & { readonly provenance: ProvenanceTier }): EnergyTerm<
+    S,
+    C,
+    G
+  >;
+  (spec: BoundExprTermSpec<TZeroGuard> & { readonly provenance?: undefined }): TierlessEnergyTerm<
+    S,
+    C,
+    G
+  >;
 }
 
 export interface ExprEnvAdapter<S, C, G, Env extends ExprEvalEnv> {
@@ -782,9 +790,13 @@ export interface ExprEnvAdapter<S, C, G, Env extends ExprEvalEnv> {
  * expression string parsed into an {@link Expr} AST. One source yields `eval()`, exact `grad()`
  * via `Tape.backward()`, audited `dof` from used constants, and auto-generated Unicode/LaTeX/MathML.
  */
-export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
-  adapter: ExprEnvAdapter<S, C, G, Env>,
-): BoundExprTermBuilder<S, C, G> {
+export function createExprTermFactory<
+  S,
+  C,
+  G,
+  Env extends ExprEvalEnv,
+  TZeroGuard extends string = string,
+>(adapter: ExprEnvAdapter<S, C, G, Env>): BoundExprTermBuilder<S, C, G, TZeroGuard> {
   let runtimeSchemaChecked = false;
   const checkRuntimeOnce = (env: Env): void => {
     if (!runtimeSchemaChecked && adapter.envSchema) {
@@ -793,7 +805,7 @@ export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
     }
   };
 
-  return ((spec: BoundExprTermSpec): TierlessEnergyTerm<S, C, G> => {
+  return ((spec: BoundExprTermSpec<TZeroGuard>): TierlessEnergyTerm<S, C, G> => {
     const ast = simplifyExpr(parseExpr(spec.formula));
     const constants = spec.constants ? { ...spec.constants } : {};
     const audit = extractUsedConstants(ast, constants);
@@ -864,7 +876,7 @@ export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
         adapter.scatterGrad(tape, env, out);
       },
     };
-  }) as BoundExprTermBuilder<S, C, G>;
+  }) as BoundExprTermBuilder<S, C, G, TZeroGuard>;
 }
 
 /**

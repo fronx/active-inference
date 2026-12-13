@@ -12,7 +12,7 @@ import { createExprTermFactory } from "../../../../packages/aif-ts/src/dsl/energ
 import type { Tape, Var } from "../../../../packages/aif-ts/src/math/diff.js";
 import type { ExprEnvSchema, ExprEvalEnv } from "../../../../packages/aif-ts/src/math/expr.js";
 import { clamp } from "../../../../packages/aif-ts/src/math/kalman.js";
-import { VarVec2 } from "../../../../packages/aif-ts/src/math/vec2.js";
+import { VarVec2, type ReadonlyVec2 } from "../../../../packages/aif-ts/src/math/vec2.js";
 import { wendlandC2Var } from "../../../../packages/aif-ts/src/spatial/kernels.js";
 import {
   BETA_OCC,
@@ -48,7 +48,7 @@ export interface Level1cExprEnv extends ExprEvalEnv {
  * Declarative environment schema validated statically when each `LEVEL1C_TERMS` formula is parsed
  * (catching unbound symbols or typos even inside currently empty aggregation domains).
  */
-export const LEVEL1C_ENV_SCHEMA: ExprEnvSchema = {
+export const LEVEL1C_ENV_SCHEMA = {
   vectors: ["b_i", "s_i", "x_i", "v_i", "b0_i", "x_p", "b_p"],
   scalars: [
     "Z_0",
@@ -99,7 +99,11 @@ export const LEVEL1C_ENV_SCHEMA: ExprEnvSchema = {
     },
     sites: { scalars: ["R_s"], vectors: ["x_s"] },
   },
-};
+} as const satisfies ExprEnvSchema;
+
+export type Level1cVectorSymbol = (typeof LEVEL1C_ENV_SCHEMA.vectors)[number];
+export type Level1cScalarSymbol = (typeof LEVEL1C_ENV_SCHEMA.scalars)[number];
+export type Level1cDomainName = keyof typeof LEVEL1C_ENV_SCHEMA.domains;
 
 /** Construct the reverse-mode AD evaluation environment for one Level 1c agent. */
 export function createLevel1cExprEnv(
@@ -242,56 +246,54 @@ export function createLevel1cExprEnv(
     const urgency = needsActive ? clamp(1 - a.vitality, 0, 1) : 0;
     const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, P.arenaRadius);
 
-    return {
-      agent: { belief, speech, pos, vel, gate },
-      trustVars,
-      vectors: {
-        b_i: belief,
-        s_i: speech,
-        x_i: pos,
-        v_i: vel,
-        b0_i: a.anchor,
-        x_p: { x: P.patchX, y: P.patchY },
-        b_p: { x: P.patchBx, y: P.patchBy },
-      },
-      scalars: {
-        Z_0: Z0,
-        ...constants,
-        g_i: gate,
-        ell_g0: Math.log(g0i / (1 - g0i)),
-        pi_bms: a.piBms,
-        vel_align: P.velAlign,
-        c_0: a.c0,
-        E_out: a.eOut,
-        pi_c: P.commCut ? 0 : a.piConformity,
-        kappa_g: P.kappaG,
-        pi_auth: a.piAuth,
-        pi_w: P.piWorld,
-        r_w: P.worldRadius,
-        r_wf: fld.worldRadius,
-        w_A: level1cCellAreaWeight(fld),
-        w_A_field: fld.cellArea / (2 * Math.PI * P.worldRadius * P.worldRadius),
-        pi_patch: P.patchActive ? P.patchStrength : 0,
-        r_p: Math.max(1e-6, P.patchRadius),
-        r_space: effectiveSpaceRadius(P.bodyRadius),
-        r_body: P.bodyRadius,
-        R_arena: P.arenaRadius,
-        eta_w: P.etaW,
-        A_aim: a.actionAim,
-        kappa_E: P.kappaE,
-        E_pref: a.ePref,
-        gamma_w: P.gammaW,
-        w_soc: P.wSoc,
-        v_pref: a.vPref,
-        pi_self: a.piSelf,
-        k_ring: P.kRing,
-        g_bin: P.gBinary,
-        c_dist: cDist,
-        kappa_need: needsActive ? kappaNeed : 0,
-        kappa_g_need: needsActive ? kappaGNeed : 0,
-        e_geom: getHorizon,
-      },
-      domains: {
+    const vectors: Record<Level1cVectorSymbol, VarVec2 | ReadonlyVec2> = {
+      b_i: belief,
+      s_i: speech,
+      x_i: pos,
+      v_i: vel,
+      b0_i: a.anchor,
+      x_p: { x: P.patchX, y: P.patchY },
+      b_p: { x: P.patchBx, y: P.patchBy },
+    };
+
+    const baseScalars: Record<Level1cScalarSymbol, Var | number | (() => Var)> = {
+      Z_0: Z0,
+      g_i: gate,
+      ell_g0: Math.log(g0i / (1 - g0i)),
+      pi_bms: a.piBms,
+      vel_align: P.velAlign,
+      c_0: a.c0,
+      E_out: a.eOut,
+      pi_c: P.commCut ? 0 : a.piConformity,
+      kappa_g: P.kappaG,
+      pi_auth: a.piAuth,
+      pi_w: P.piWorld,
+      r_w: P.worldRadius,
+      r_wf: fld.worldRadius,
+      w_A: level1cCellAreaWeight(fld),
+      w_A_field: fld.cellArea / (2 * Math.PI * P.worldRadius * P.worldRadius),
+      pi_patch: P.patchActive ? P.patchStrength : 0,
+      r_p: Math.max(1e-6, P.patchRadius),
+      r_space: effectiveSpaceRadius(P.bodyRadius),
+      r_body: P.bodyRadius,
+      R_arena: P.arenaRadius,
+      eta_w: P.etaW,
+      A_aim: a.actionAim,
+      kappa_E: P.kappaE,
+      E_pref: a.ePref,
+      gamma_w: P.gammaW,
+      w_soc: P.wSoc,
+      v_pref: a.vPref,
+      pi_self: a.piSelf,
+      k_ring: P.kRing,
+      g_bin: P.gBinary,
+      c_dist: cDist,
+      kappa_need: needsActive ? kappaNeed : 0,
+      kappa_g_need: needsActive ? kappaGNeed : 0,
+      e_geom: getHorizon,
+    };
+
+    const domains: Record<Level1cDomainName, () => Iterable<ExprEvalEnv>> = {
         peers: getPeers,
 
         influencedPeers: () => {
@@ -436,7 +438,14 @@ export function createLevel1cExprEnv(
           }
           return out;
         },
-      },
+    };
+
+    return {
+      agent: { belief, speech, pos, vel, gate },
+      trustVars,
+      vectors,
+      scalars: { ...baseScalars, ...constants },
+      domains,
     };
 }
 
@@ -449,7 +458,8 @@ export const exprTerm = createExprTermFactory<
   Level1cState,
   Level1cEvalCtx,
   Level1cAgentGrad,
-  Level1cExprEnv
+  Level1cExprEnv,
+  Level1cScalarSymbol
 >({
   envLabel: "spirit-realm/src/models/level1c/adEnv.ts (createEnv)",
   envSchema: LEVEL1C_ENV_SCHEMA,
@@ -463,7 +473,7 @@ export const exprTerm = createExprTermFactory<
       rays: "m = 1..8",
       occPeers: "j ≠ i",
       sites: "s ∈ sites",
-    },
+    } satisfies Record<Level1cDomainName, string>,
   },
   createEnv: createLevel1cExprEnv,
 

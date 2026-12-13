@@ -20,8 +20,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { Tape } from "../../../packages/aif-ts/src/math/diff.js";
+import type { ExprDomainSchema } from "../../../packages/aif-ts/src/math/expr.js";
 import { checkStrokeRatchet } from "../../../packages/aif-ts/src/workbench/ratchet.js";
-import { LEVEL1C_ENV_SCHEMA, createLevel1cExprEnv, exprTerm } from "./level1c/adEnv.js";
+import {
+  LEVEL1C_ENV_SCHEMA,
+  createLevel1cExprEnv,
+  exprTerm,
+  type Level1cDomainName,
+  type Level1cScalarSymbol,
+  type Level1cVectorSymbol,
+} from "./level1c/adEnv.js";
 import { Level1cRuntime } from "./level1c/integrators.js";
 import { DIDACTIC_PRESETS } from "./level1cDidacticAdapter.js";
 import {
@@ -675,7 +683,8 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       sorted(Object.keys(LEVEL1C_ENV_SCHEMA.domains ?? {})),
     );
 
-    for (const [domName, domSchema] of Object.entries(LEVEL1C_ENV_SCHEMA.domains ?? {})) {
+    for (const [domName, rawDomSchema] of Object.entries(LEVEL1C_ENV_SCHEMA.domains)) {
+      const domSchema: ExprDomainSchema = rawDomSchema;
       const items = [...env.domains![domName]!()];
       expect(items.length, `Expected non-empty domain "${domName}" for schema check`).toBeGreaterThan(0);
       const first = items[0]!;
@@ -715,5 +724,22 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       }
       expect(checked, `Expected compiler calls in ${path.basename(filePath)}`).toBeGreaterThan(0);
     }
+
+    // Compile-time schema check: invalid scalar/zeroGuard symbols must fail `tsc`
+    const validScalar: Level1cScalarSymbol = "k_ring";
+    const validVector: Level1cVectorSymbol = "b_i";
+    const validDomain: Level1cDomainName = "peers";
+    // @ts-expect-error "k_rng" is not a declared Level1cScalarSymbol
+    const badScalar: Level1cScalarSymbol = "k_rng";
+    const checkZeroGuardTypo = () =>
+      exprTerm({
+        id: "typo_zero_guard",
+        label: "Typo Zero Guard",
+        scope: "local",
+        // @ts-expect-error "k_rng" is not a declared Level1cScalarSymbol
+        zeroGuard: "k_rng",
+        formula: `0.5 * k_ring * ||b_i||^2`,
+      });
+    expect([validScalar, validVector, validDomain, badScalar, checkZeroGuardTypo]).toHaveLength(5);
   });
 });

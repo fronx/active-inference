@@ -784,6 +784,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     // Static check: every compileClosedFormJS / emitClosedFormBlock call site declares context:
     const callTargets = [
       path.resolve(MODELS_DIR, "level1c/integrators.ts"),
+      path.resolve(MODELS_DIR, "../gpu/wgslTermCompiler.ts"),
       path.resolve(MODELS_DIR, "../gpu/exactDenseShaders.ts"),
       path.resolve(MODELS_DIR, "../gpu/level1cShaders.ts"),
     ];

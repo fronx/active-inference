@@ -16,19 +16,22 @@
  * Layer boundary: ZERO imports from `../engine/*`.
  */
 
-import { assertAllTermsHandled } from "../../../packages/aif-ts/src/dsl/energy.js";
 import {
-  decomposeDomainTerm,
   emitClosedFormBlock,
-  emitDomainLoopBlock,
   extractAggSummand,
   extractLetBinding,
   extractLetBody,
   findAggBody,
   unwrapLet,
 } from "../../../packages/aif-ts/src/math/compileExpr.js";
-import { bin } from "../../../packages/aif-ts/src/math/expr.js";
 import { LEVEL1C_TERMS } from "../models/level1cModel.js";
+import {
+  emitWgslBodyPairBlocks,
+  emitWgslLocalBlocks,
+  emitWgslPeerBlocks,
+  emitWgslSiteBlocks,
+  partitionLevel1cWgslTerms,
+} from "./wgslTermCompiler.js";
 import { SIM_UNIFORM_WGSL, WGSL_LEVEL1C_CONSTANTS } from "./simUniforms.js";
 import {
   AGENT_STRIDE_BYTES,
@@ -668,49 +671,6 @@ fn dense_splat_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 const U = SIM_UNIFORM_WGSL;
 
-const EXACT_DENSE_LOCAL_VECTORS = {
-  b_i: { x: "bx", y: "by" },
-  b0_i: { x: "b0x", y: "b0y" },
-  s_i: { x: "sx", y: "sy" },
-  v_i: { x: "vx", y: "vy" },
-  x_i: { x: "x", y: "y" },
-} as const;
-
-const EXACT_DENSE_LOCAL_WRT = ["bx", "by", "sx", "sy", "vx", "vy", "x", "y", "g_i"] as const;
-
-const EXACT_DENSE_LOCAL_SYMBOL_MAP: Readonly<Record<string, string>> = {
-  bx: "bx",
-  by: "by",
-  b0x: "b0x",
-  b0y: "b0y",
-  sx: "sx",
-  sy: "sy",
-  vx: "vxN",
-  vy: "vyN",
-  x: "x",
-  y: "y",
-  g_i: "gate",
-  ell_g0: "ellG0",
-  pi_self: "ap.piSelf",
-  pi_auth: "ap.piAuth",
-  k_ring: U.kRing,
-  g_bin: U.gBinary,
-  v_pref: "vPrefN",
-  kappa_g: U.kappaG,
-  pi_w: U.piWorld,
-  pi_c: "ap.piConformity",
-  pi_bms: "ap.piBms",
-  c_0: "ap.c0",
-  E_out: "ap.eOut",
-  A_aim: "actionAim",
-  E_pref: "ap.ePref",
-  kappa_E: U.kappaE,
-  gamma_w: U.gammaW,
-  w_soc: U.wSoc,
-  R_arena: "arenaR",
-  r_body: "bodyR",
-};
-
 const EXACT_DENSE_LOCAL_GRAD_TARGETS: Readonly<Record<string, string>> = {
   bx: "acc.dFdbx",
   by: "acc.dFdby",
@@ -723,102 +683,10 @@ const EXACT_DENSE_LOCAL_GRAD_TARGETS: Readonly<Record<string, string>> = {
   g_i: "dFdg",
 };
 
-function filterConstants(
-  constants: Readonly<Record<string, number>> | undefined,
-  symbolMap: Readonly<Record<string, string>>,
-): Readonly<Record<string, number>> | undefined {
-  if (!constants) return undefined;
-  const out: Record<string, number> = {};
-  for (const [k, v] of Object.entries(constants)) {
-    if (!(k in symbolMap)) {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
-function resolveGuard(
-  zeroGuard: string | undefined,
-  symbolMap: Readonly<Record<string, string>>,
-  context: string,
-): string | undefined {
-  if (!zeroGuard) return undefined;
-  const mapped = symbolMap[zeroGuard];
-  if (!mapped) {
-    throw new Error(`[${context}] Missing symbolMap entry for zeroGuard "${zeroGuard}".`);
-  }
-  return `${mapped} > 0.0`;
-}
-
-/** Auto-derived WGSL code for all `scope: "local"`, `"peer"`, `"body"`, and `"sites"` Level 1c VFE terms. */
-const EXACT_DENSE_LOCAL_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "local");
-const EXACT_DENSE_PEER_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "peer");
-const EXACT_DENSE_BODY_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "body");
-const EXACT_DENSE_SITE_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "sites");
-
-assertAllTermsHandled(
-  Object.keys(LEVEL1C_TERMS),
-  [
-    ...EXACT_DENSE_LOCAL_TERMS.map((t) => t.id),
-    ...EXACT_DENSE_PEER_TERMS.map((t) => t.id),
-    ...EXACT_DENSE_BODY_TERMS.map((t) => t.id),
-    ...EXACT_DENSE_SITE_TERMS.map((t) => t.id),
-    "world_likelihood",
-    "agency_empowerment",
-  ],
+const EXACT_DENSE_TERMS = partitionLevel1cWgslTerms(
+  "exactDenseShaders.ts",
   "exactDenseShaders.ts (Exact-Dense WebGPU)",
 );
-
-const EXACT_DENSE_PEER_VECTORS = {
-  b_i: { x: "bx", y: "by" },
-  s_i: { x: "sx", y: "sy" },
-  v_i: { x: "vx", y: "vy" },
-  x_i: { x: "x", y: "y" },
-  b0_i: { x: "b0x", y: "b0y" },
-  s_j: { x: "sjx", y: "sjy" },
-  v_j: { x: "vjx", y: "vjy" },
-  x_j: { x: "xjx", y: "xjy" },
-} as const;
-
-const EXACT_DENSE_PEER_WRT = ["bx", "by", "sx", "sy", "vx", "vy", "K_ij", "W_ij"] as const;
-
-const EXACT_DENSE_PEER_SYMBOL_MAP: Readonly<Record<string, string>> = {
-  ...EXACT_DENSE_LOCAL_SYMBOL_MAP,
-  vx: "vx",
-  vy: "vy",
-  sjx: "b.beliefSpeech.z",
-  sjy: "b.beliefSpeech.w",
-  vjx: "b.posVel.z",
-  vjy: "b.posVel.w",
-  xjx: "b.posVel.x",
-  xjy: "b.posVel.y",
-  K_ij: "K",
-  W_ij: "w",
-  ell_ij: "ellPrior",
-  vel_align: "(velAlign * invVelScale2)",
-  Z_0: "6.0",
-};
-
-const EXACT_DENSE_PEER_GRAD_TARGETS: Readonly<Record<string, string>> = {
-  bx: "(*acc).dFdbx",
-  by: "(*acc).dFdby",
-  sx: "(*acc).dFdsx",
-  sy: "(*acc).dFdsy",
-  vx: "(*acc).dFdvx",
-  vy: "(*acc).dFdvy",
-  K_ij: "dFdK",
-  W_ij: "dW",
-};
-
-const EXACT_DENSE_PEER_DECOMPS = EXACT_DENSE_PEER_TERMS.map((t) => {
-  const decomp = decomposeDomainTerm(t.expr!, "peers", `exactDenseShaders.ts :: peer/${t.id}`);
-  if (decomp.aggOp !== "sum") {
-    throw new Error(
-      `[exactDenseShaders.ts :: peer/${t.id}] Expected aggOp "sum", got "${decomp.aggOp}".`,
-    );
-  }
-  return { term: t, decomp };
-});
 
 export const EXACT_DENSE_LOCAL_TERMS_WGSL = [
   "  // Auto-derived from LEVEL1C_TERMS via compileExpr.ts",
@@ -827,47 +695,36 @@ export const EXACT_DENSE_LOCAL_TERMS_WGSL = [
   "  let vPrefN = vPref / velScale;",
   "  let g0c = clamp(ap.g0, 0.04, 0.96);",
   "  let ellG0 = log(g0c / (1.0 - g0c));",
-  ...EXACT_DENSE_LOCAL_TERMS.map((t, idx) =>
-    emitClosedFormBlock({
+  ...emitWgslLocalBlocks({
+    entries: EXACT_DENSE_TERMS.local.map((t) => ({
+      id: t.id,
       expr: t.expr!,
       constants: t.constants,
-      vectors: EXACT_DENSE_LOCAL_VECTORS,
-      wrt: EXACT_DENSE_LOCAL_WRT,
-      symbolMap: EXACT_DENSE_LOCAL_SYMBOL_MAP,
-      target: "wgsl",
-      energyTarget: "acc.totalF",
-      gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
-      guard: resolveGuard(
-        t.zeroGuard,
-        EXACT_DENSE_LOCAL_SYMBOL_MAP,
-        `exactDenseShaders.ts :: local/${t.id}`,
-      ),
-      context: `exactDenseShaders.ts :: local/${t.id}`,
-      indent: "  ",
-      tempPrefix: `_loc${idx}_`,
-    }),
-  ),
-  ...EXACT_DENSE_PEER_DECOMPS.filter(({ decomp }) => decomp.residual !== null).map(
-    ({ term: t, decomp }, idx) =>
-      emitClosedFormBlock({
+      zeroGuard: t.zeroGuard,
+    })),
+    includeEnergy: true,
+    energyTarget: "acc.totalF",
+    gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
+    tempPrefix: "_loc",
+    indent: "  ",
+    contextTag: "exactDenseShaders.ts :: local",
+  }),
+  ...emitWgslLocalBlocks({
+    entries: EXACT_DENSE_TERMS.peer
+      .filter(({ decomp }) => decomp.residual !== null)
+      .map(({ term: t, decomp }) => ({
+        id: t.id,
         expr: decomp.residual!,
         constants: t.constants,
-        vectors: EXACT_DENSE_LOCAL_VECTORS,
-        wrt: EXACT_DENSE_LOCAL_WRT,
-        symbolMap: EXACT_DENSE_LOCAL_SYMBOL_MAP,
-        target: "wgsl",
-        energyTarget: "acc.totalF",
-        gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
-        guard: resolveGuard(
-          t.zeroGuard,
-          EXACT_DENSE_LOCAL_SYMBOL_MAP,
-          `exactDenseShaders.ts :: peer/${t.id} (residual)`,
-        ),
-        context: `exactDenseShaders.ts :: peer/${t.id} (residual)`,
-        indent: "  ",
-        tempPrefix: `_prr${idx}_`,
-      }),
-  ),
+        zeroGuard: t.zeroGuard,
+      })),
+    includeEnergy: true,
+    energyTarget: "acc.totalF",
+    gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
+    tempPrefix: "_prr",
+    indent: "  ",
+    contextTag: "exactDenseShaders.ts :: peer-residual",
+  }),
 ].join("\n");
 
 /** Auto-derived WGSL blocks for pairwise & field terms in `DENSE_STEP_AGENTS_WGSL`. */
@@ -875,29 +732,25 @@ const EXACT_DENSE_PEER_SOCIAL_WGSL = [
   "    let invVelScale2 = 1.0 / (velScale * velScale);",
   "    var dFdK: f32 = 0.0;",
   "    var dW: f32 = 0.0;",
-  ...EXACT_DENSE_PEER_DECOMPS.map(({ term: t, decomp }, idx) =>
-    [
-      `    // Auto-derived from LEVEL1C_TERMS.${t.id}`,
-      emitClosedFormBlock({
-        expr: bin("*", decomp.outerFactor, decomp.aggBody),
-        constants: filterConstants(t.constants, EXACT_DENSE_PEER_SYMBOL_MAP),
-        vectors: EXACT_DENSE_PEER_VECTORS,
-        wrt: EXACT_DENSE_PEER_WRT,
-        symbolMap: EXACT_DENSE_PEER_SYMBOL_MAP,
-        target: "wgsl",
-        energyTarget: "(*acc).totalF",
-        gradTargets: EXACT_DENSE_PEER_GRAD_TARGETS,
-        guard: resolveGuard(
-          t.zeroGuard,
-          EXACT_DENSE_PEER_SYMBOL_MAP,
-          `exactDenseShaders.ts :: peer/${t.id}`,
-        ),
-        context: `exactDenseShaders.ts :: peer/${t.id}`,
-        indent: "    ",
-        tempPrefix: `_pr${idx}_`,
-      }),
-    ].join("\n"),
-  ),
+  emitWgslPeerBlocks({
+    entries: EXACT_DENSE_TERMS.peer,
+    wrt: ["bx", "by", "sx", "sy", "vx", "vy", "K_ij", "W_ij"],
+    includeEnergy: true,
+    energyTarget: "(*acc).totalF",
+    gradTargets: {
+      bx: "(*acc).dFdbx",
+      by: "(*acc).dFdby",
+      sx: "(*acc).dFdsx",
+      sy: "(*acc).dFdsy",
+      vx: "(*acc).dFdvx",
+      vy: "(*acc).dFdvy",
+      K_ij: "dFdK",
+      W_ij: "dW",
+    },
+    indent: "    ",
+    tempPrefix: "_pr",
+    contextTag: "exactDenseShaders.ts",
+  }),
   "    let dK = -K * invRs2 * dFdK;",
   "    (*acc).socialDfx = (*acc).socialDfx + dK * dx;",
   "    (*acc).socialDfy = (*acc).socialDfy + dK * dy;",
@@ -933,73 +786,18 @@ const EXACT_DENSE_RSOC_WGSL = [
   "    (*acc).dRSocDy = (*acc).dRSocDy - invRs2 * K * dhSocDk * dy;",
 ].join("\n");
 
-const EXACT_DENSE_BODY_PAIR_VECTORS = {
-  x_i: { x: "dx", y: "dy" },
-  x_j: { x: "xj", y: "yj" },
-} as const;
-
-const EXACT_DENSE_BODY_PAIR_WRT = ["dx", "dy"] as const;
-
-const EXACT_DENSE_BODY_PAIR_SYMBOL_MAP: Readonly<Record<string, string>> = {
-  ...EXACT_DENSE_LOCAL_SYMBOL_MAP,
-  vx: "vx",
-  vy: "vy",
-  dx: "dx",
-  dy: "dy",
-  r_space: "spaceR",
-  r_body: "bodyR",
-  k_space: "effSpaceK",
-  k_body: "effBodyK",
-};
-
-const EXACT_DENSE_BODY_PAIR_GRAD_TARGETS: Readonly<Record<string, string>> = {
-  dx: "(*acc).dFdx",
-  dy: "(*acc).dFdy",
-};
-
-const EXACT_DENSE_BODY_DECOMPS = EXACT_DENSE_BODY_TERMS.map((t) => {
-  const decomp = decomposeDomainTerm(
-    t.expr!,
-    "nearbyBodies",
-    `exactDenseShaders.ts :: body/${t.id}`,
-  );
-  if (decomp.aggOp !== "sum") {
-    throw new Error(
-      `[exactDenseShaders.ts :: body/${t.id}] Expected aggOp "sum", got "${decomp.aggOp}".`,
-    );
-  }
-  return { term: t, decomp };
+const EXACT_DENSE_BODY_PAIR_WGSL = emitWgslBodyPairBlocks({
+  entries: EXACT_DENSE_TERMS.body,
+  kSpaceExpr: "effSpaceK",
+  kBodyExpr: "effBodyK",
+  baseGuard: "d2 < max(spaceR, bodyR) * max(spaceR, bodyR)",
+  includeEnergy: true,
+  energyTarget: "(*acc).totalF",
+  gradTargets: { dx: "(*acc).dFdx", dy: "(*acc).dFdy" },
+  indent: "  ",
+  tempPrefix: "_bdp",
+  contextTag: "exactDenseShaders.ts",
 });
-
-const EXACT_DENSE_BODY_PAIR_WGSL = EXACT_DENSE_BODY_DECOMPS.map(({ term: t, decomp }, idx) => {
-  const distGuard = "d2 < max(spaceR, bodyR) * max(spaceR, bodyR)";
-  const zeroGuard = resolveGuard(
-    t.zeroGuard,
-    EXACT_DENSE_BODY_PAIR_SYMBOL_MAP,
-    `exactDenseShaders.ts :: body/${t.id} (pair)`,
-  );
-  return [
-    `  // Auto-derived from LEVEL1C_TERMS.${t.id} (nearbyBodies)`,
-    emitClosedFormBlock({
-      expr: bin("*", decomp.outerFactor, decomp.aggBody),
-      constants: {
-        ...filterConstants(t.constants, EXACT_DENSE_BODY_PAIR_SYMBOL_MAP),
-        xj: 0,
-        yj: 0,
-      },
-      vectors: EXACT_DENSE_BODY_PAIR_VECTORS,
-      wrt: EXACT_DENSE_BODY_PAIR_WRT,
-      symbolMap: EXACT_DENSE_BODY_PAIR_SYMBOL_MAP,
-      target: "wgsl",
-      energyTarget: "(*acc).totalF",
-      gradTargets: EXACT_DENSE_BODY_PAIR_GRAD_TARGETS,
-      guard: zeroGuard ? `${zeroGuard} && (${distGuard})` : distGuard,
-      context: `exactDenseShaders.ts :: body/${t.id} (pair)`,
-      indent: "  ",
-      tempPrefix: `_bdp${idx}_`,
-    }),
-  ].join("\n");
-}).join("\n");
 
 const EXACT_DENSE_WORK_CELL_WGSL = [
   "      // Auto-derived from LEVEL1C_TERMS.agency_empowerment (workCells)",
@@ -1127,77 +925,33 @@ const EXACT_DENSE_AGENCY_OUTER_WGSL = [
   "  acc.dFdy = acc.dFdy + dFdRw * dRWorldSumDy + dFdRsoc * acc.dRSocDy;",
 ].join("\n");
 
-const EXACT_DENSE_BOUNDS_LOCAL_WGSL = EXACT_DENSE_BODY_DECOMPS.filter(
-  ({ decomp }) => decomp.residual !== null,
-)
-  .map(({ term: t, decomp }, idx) =>
-    [
-      `  // Auto-derived from LEVEL1C_TERMS.${t.id} (local arena + belief bounds)`,
-      emitClosedFormBlock({
-        expr: decomp.residual!,
-        constants: t.constants,
-        vectors: EXACT_DENSE_LOCAL_VECTORS,
-        wrt: EXACT_DENSE_LOCAL_WRT,
-        symbolMap: EXACT_DENSE_LOCAL_SYMBOL_MAP,
-        target: "wgsl",
-        energyTarget: "acc.totalF",
-        gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
-        guard: resolveGuard(
-          t.zeroGuard,
-          EXACT_DENSE_LOCAL_SYMBOL_MAP,
-          `exactDenseShaders.ts :: body/${t.id} (residual)`,
-        ),
-        context: `exactDenseShaders.ts :: body/${t.id} (residual)`,
-        indent: "  ",
-        tempPrefix: `_bdr${idx}_`,
-      }),
-    ].join("\n"),
-  )
-  .join("\n");
-
-const EXACT_DENSE_SITE_VECTORS = {
-  ...EXACT_DENSE_LOCAL_VECTORS,
-  x_s: { x: "xs", y: "ys" },
-} as const;
-
-const EXACT_DENSE_SITE_SYMBOL_MAP: Readonly<Record<string, string>> = {
-  ...EXACT_DENSE_LOCAL_SYMBOL_MAP,
-  xs: "siteX[sIdx]",
-  ys: "siteY[sIdx]",
-  R_s: "siteReward[sIdx]",
-  c_dist: "cDist",
-  kappa_need: "kappaNeed",
-  kappa_g_need: "kappaGNeed",
-};
-
-const EXACT_DENSE_SITE_TERMS_WGSL = EXACT_DENSE_SITE_TERMS.map((t, idx) =>
-  [
-    `    // Auto-derived from LEVEL1C_TERMS.${t.id} (sites)`,
-    emitDomainLoopBlock({
-      expr: t.expr!,
-      domain: "sites",
-      target: "wgsl",
-      itemCountExpr: "siteCount",
-      indexVar: "sIdx",
-      maxItems: 6,
+const EXACT_DENSE_BOUNDS_LOCAL_WGSL = emitWgslLocalBlocks({
+  entries: EXACT_DENSE_TERMS.body
+    .filter(({ decomp }) => decomp.residual !== null)
+    .map(({ term: t, decomp }) => ({
+      id: t.id,
+      expr: decomp.residual!,
       constants: t.constants,
-      vectors: EXACT_DENSE_SITE_VECTORS,
-      wrt: EXACT_DENSE_LOCAL_WRT,
-      symbolMap: EXACT_DENSE_SITE_SYMBOL_MAP,
-      energyTarget: "acc.totalF",
-      gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
-      guard: resolveGuard(
-        t.zeroGuard,
-        EXACT_DENSE_SITE_SYMBOL_MAP,
-        `exactDenseShaders.ts :: sites/${t.id}`,
-      ),
-      indent: "    ",
-      tempPrefix: `_site${idx}_`,
-      allowWgslPow: false,
-      context: `exactDenseShaders.ts :: sites/${t.id}`,
-    }),
-  ].join("\n"),
-).join("\n");
+      zeroGuard: t.zeroGuard,
+    })),
+  includeEnergy: true,
+  energyTarget: "acc.totalF",
+  gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
+  tempPrefix: "_bdr",
+  indent: "  ",
+  contextTag: "exactDenseShaders.ts :: body-residual",
+  commentFor: (id) => `Auto-derived from LEVEL1C_TERMS.${id} (local arena + belief bounds)`,
+}).join("\n");
+
+const EXACT_DENSE_SITE_TERMS_WGSL = emitWgslSiteBlocks({
+  entries: EXACT_DENSE_TERMS.sites,
+  includeEnergy: true,
+  energyTarget: "acc.totalF",
+  gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
+  tempPrefix: "_site",
+  indent: "    ",
+  contextTag: "exactDenseShaders.ts",
+});
 
 export const DENSE_STEP_AGENTS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}

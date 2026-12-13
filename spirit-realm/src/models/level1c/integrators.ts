@@ -66,6 +66,54 @@ import {
   type OccRayKernel,
 } from "./worldField.js";
 
+interface CoordGradAcc {
+  totalF: number;
+  dFdbx: number;
+  dFdby: number;
+  dFdsx: number;
+  dFdsy: number;
+  dFdvx: number;
+  dFdvy: number;
+  dFdx: number;
+  dFdy: number;
+  dFdg: number;
+}
+
+function zeroCoordAcc(acc: CoordGradAcc): void {
+  acc.totalF = 0;
+  acc.dFdbx = 0;
+  acc.dFdby = 0;
+  acc.dFdsx = 0;
+  acc.dFdsy = 0;
+  acc.dFdvx = 0;
+  acc.dFdvy = 0;
+  acc.dFdx = 0;
+  acc.dFdy = 0;
+  acc.dFdg = 0;
+}
+
+function compileDualJS<TFn extends (...args: never[]) => void>(
+  spec: Omit<Parameters<typeof compileClosedFormJS<TFn>>[0], "includeEnergy"> & {
+    readonly context: string;
+  },
+): { readonly full: TFn; readonly grad: TFn } {
+  return {
+    full: compileClosedFormJS<TFn>({ ...spec, includeEnergy: true, context: spec.context }),
+    grad: compileClosedFormJS<TFn>({ ...spec, includeEnergy: false, context: spec.context }),
+  };
+}
+
+function compileDualDomainJS<TFn extends (...args: never[]) => void>(
+  spec: Omit<Parameters<typeof compileDomainTermJS<TFn>>[0], "includeEnergy"> & {
+    readonly context: string;
+  },
+): { readonly full: TFn; readonly grad: TFn } {
+  return {
+    full: compileDomainTermJS<TFn>({ ...spec, includeEnergy: true, context: spec.context }),
+    grad: compileDomainTermJS<TFn>({ ...spec, includeEnergy: false, context: spec.context }),
+  };
+}
+
 /** Shared helper computing target speed with optional Needs hunger mobilization lift. */
 export function computeAgentTargetSpeed(a: Level1cAgentState, P: Level1cParams): number {
   const needsActive = Boolean(P.needsEnabled);
@@ -452,7 +500,7 @@ export class Level1cRuntime {
           : undefined;
         return {
           id: term.id,
-          full: compileClosedFormJS<LocalFn>({
+          ...compileDualJS<LocalFn>({
             argNames: ["a", "P", "gVal", "ellG0", "acc"],
             expr: term.expr,
             constants: term.constants,
@@ -460,18 +508,6 @@ export class Level1cRuntime {
             wrt: localWrt,
             symbolMap: localSymbolMap,
             energyTarget: "acc.totalF",
-            gradTargets: localGradTargets,
-            guard,
-            context: `integrators.ts :: local/${term.id}`,
-          }),
-          grad: compileClosedFormJS<LocalFn>({
-            argNames: ["a", "P", "gVal", "ellG0", "acc"],
-            expr: term.expr,
-            constants: term.constants,
-            vectors: localVectors,
-            wrt: localWrt,
-            symbolMap: localSymbolMap,
-            includeEnergy: false,
             gradTargets: localGradTargets,
             guard,
             context: `integrators.ts :: local/${term.id}`,
@@ -548,9 +584,24 @@ export class Level1cRuntime {
         const localGuard = term.zeroGuard
           ? `${localSymbolMap[term.zeroGuard] ?? term.zeroGuard} > 0`
           : undefined;
+        const resDual =
+          decomp.residual !== null
+            ? compileDualJS<LocalFn>({
+                argNames: ["a", "P", "gVal", "ellG0", "acc"],
+                expr: decomp.residual,
+                constants: peerConstants,
+                vectors: localVectors,
+                wrt: localWrt,
+                symbolMap: localSymbolMap,
+                energyTarget: "acc.totalF",
+                gradTargets: localGradTargets,
+                guard: localGuard,
+                context: `integrators.ts :: peer/${term.id} (residual)`,
+              })
+            : null;
         return {
           id: term.id,
-          full: compileClosedFormJS<PeerFn>({
+          ...compileDualJS<PeerFn>({
             argNames: ["a", "b", "P", "gVal", "ellG0", "K", "w", "ellPrior", "acc"],
             expr: aggExpr,
             constants: peerConstants,
@@ -562,48 +613,8 @@ export class Level1cRuntime {
             guard: peerGuard,
             context: `integrators.ts :: peer/${term.id}`,
           }),
-          grad: compileClosedFormJS<PeerFn>({
-            argNames: ["a", "b", "P", "gVal", "ellG0", "K", "w", "ellPrior", "acc"],
-            expr: aggExpr,
-            constants: peerConstants,
-            vectors: peerVectors,
-            wrt: peerWrt,
-            symbolMap: peerSymbolMap,
-            includeEnergy: false,
-            gradTargets: peerGradTargets,
-            guard: peerGuard,
-            context: `integrators.ts :: peer/${term.id}`,
-          }),
-          residualFull:
-            decomp.residual !== null
-              ? compileClosedFormJS<LocalFn>({
-                  argNames: ["a", "P", "gVal", "ellG0", "acc"],
-                  expr: decomp.residual,
-                  constants: peerConstants,
-                  vectors: localVectors,
-                  wrt: localWrt,
-                  symbolMap: localSymbolMap,
-                  energyTarget: "acc.totalF",
-                  gradTargets: localGradTargets,
-                  guard: localGuard,
-                  context: `integrators.ts :: peer/${term.id} (residual)`,
-                })
-              : null,
-          residualGrad:
-            decomp.residual !== null
-              ? compileClosedFormJS<LocalFn>({
-                  argNames: ["a", "P", "gVal", "ellG0", "acc"],
-                  expr: decomp.residual,
-                  constants: peerConstants,
-                  vectors: localVectors,
-                  wrt: localWrt,
-                  symbolMap: localSymbolMap,
-                  includeEnergy: false,
-                  gradTargets: localGradTargets,
-                  guard: localGuard,
-                  context: `integrators.ts :: peer/${term.id} (residual)`,
-                })
-              : null,
+          residualFull: resDual?.full ?? null,
+          residualGrad: resDual?.grad ?? null,
         };
       });
 
@@ -632,26 +643,13 @@ export class Level1cRuntime {
       b_j: { x: "bjx", y: "bjy" },
     };
     const bodyPairSymbolMap: Readonly<Record<string, string>> = {
+      ...localSymbolMap,
       dx: "dx",
       dy: "dy",
       r_space: "spaceR",
       r_body: "bodyR",
-      bx: "a.bx",
-      by: "a.by",
       bjx: "b.bx",
       bjy: "b.by",
-      sx: "a.sx",
-      sy: "a.sy",
-      vx: "a.vx",
-      vy: "a.vy",
-      pi_self: "a.piSelf",
-      pi_auth: "a.piAuth",
-      pi_bms: "a.piBms",
-      pi_c: "a.piConformity",
-      pi_w: "P.piWorld",
-      k_ring: "P.kRing",
-      g_bin: "P.gBinary",
-      R_arena: "P.arenaRadius",
     };
 
     this.bodyKernels = energy.terms
@@ -678,62 +676,39 @@ export class Level1cRuntime {
         const localGuard = term.zeroGuard
           ? `${localSymbolMap[term.zeroGuard] ?? term.zeroGuard} > 0`
           : undefined;
+        const pairDual = compileDualJS<BodyPairFn>({
+          argNames: ["dx", "dy", "spaceR", "bodyR", "a", "b", "P", "acc"],
+          expr: pairExpr,
+          constants: pairConstants,
+          vectors: bodyPairVectors,
+          wrt: ["dx", "dy"],
+          symbolMap: bodyPairSymbolMap,
+          energyTarget: "acc.totalF",
+          gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
+          guard: pairGuard,
+          context: `integrators.ts :: body/${term.id} (nearbyBodies)`,
+        });
+        const resDual =
+          decomp.residual !== null
+            ? compileDualJS<BoundsFn>({
+                argNames: ["a", "P", "gVal", "ellG0", "acc"],
+                expr: decomp.residual,
+                constants: term.constants,
+                vectors: localVectors,
+                wrt: localWrt,
+                symbolMap: localSymbolMap,
+                energyTarget: "acc.totalF",
+                gradTargets: localGradTargets,
+                guard: localGuard,
+                context: `integrators.ts :: body/${term.id} (residual)`,
+              })
+            : null;
         return {
           id: term.id,
-          pairFull: compileClosedFormJS<BodyPairFn>({
-            argNames: ["dx", "dy", "spaceR", "bodyR", "a", "b", "P", "acc"],
-            expr: pairExpr,
-            constants: pairConstants,
-            vectors: bodyPairVectors,
-            wrt: ["dx", "dy"],
-            symbolMap: bodyPairSymbolMap,
-            energyTarget: "acc.totalF",
-            gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
-            guard: pairGuard,
-            context: `integrators.ts :: body/${term.id} (nearbyBodies)`,
-          }),
-          pairGrad: compileClosedFormJS<BodyPairFn>({
-            argNames: ["dx", "dy", "spaceR", "bodyR", "a", "b", "P", "acc"],
-            expr: pairExpr,
-            constants: pairConstants,
-            vectors: bodyPairVectors,
-            wrt: ["dx", "dy"],
-            symbolMap: bodyPairSymbolMap,
-            includeEnergy: false,
-            gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
-            guard: pairGuard,
-            context: `integrators.ts :: body/${term.id} (nearbyBodies)`,
-          }),
-          residualFull:
-            decomp.residual !== null
-              ? compileClosedFormJS<BoundsFn>({
-                  argNames: ["a", "P", "gVal", "ellG0", "acc"],
-                  expr: decomp.residual,
-                  constants: term.constants,
-                  vectors: localVectors,
-                  wrt: localWrt,
-                  symbolMap: localSymbolMap,
-                  energyTarget: "acc.totalF",
-                  gradTargets: localGradTargets,
-                  guard: localGuard,
-                  context: `integrators.ts :: body/${term.id} (residual)`,
-                })
-              : null,
-          residualGrad:
-            decomp.residual !== null
-              ? compileClosedFormJS<BoundsFn>({
-                  argNames: ["a", "P", "gVal", "ellG0", "acc"],
-                  expr: decomp.residual,
-                  constants: term.constants,
-                  vectors: localVectors,
-                  wrt: localWrt,
-                  symbolMap: localSymbolMap,
-                  includeEnergy: false,
-                  gradTargets: localGradTargets,
-                  guard: localGuard,
-                  context: `integrators.ts :: body/${term.id} (residual)`,
-                })
-              : null,
+          pairFull: pairDual.full,
+          pairGrad: pairDual.grad,
+          residualFull: resDual?.full ?? null,
+          residualGrad: resDual?.grad ?? null,
         };
       });
 
@@ -778,7 +753,7 @@ export class Level1cRuntime {
           : undefined;
         return {
           id: term.id,
-          full: compileDomainTermJS<SiteFn>({
+          ...compileDualDomainJS<SiteFn>({
             argNames: [
               "a",
               "P",
@@ -801,34 +776,6 @@ export class Level1cRuntime {
             wrt: localWrt,
             symbolMap: siteSymbolMap,
             energyTarget: "acc.totalF",
-            includeEnergy: true,
-            gradTargets: localGradTargets,
-            guard,
-            context: `integrators.ts :: sites/${term.id}`,
-          }),
-          grad: compileDomainTermJS<SiteFn>({
-            argNames: [
-              "a",
-              "P",
-              "gVal",
-              "cDist",
-              "kappaNeed",
-              "kappaGNeed",
-              "siteCount",
-              "siteX",
-              "siteY",
-              "siteR",
-              "acc",
-            ],
-            expr: term.expr,
-            domain: "sites",
-            itemCountExpr: "siteCount",
-            indexVar: "sIdx",
-            constants: term.constants,
-            vectors: siteVectors,
-            wrt: localWrt,
-            symbolMap: siteSymbolMap,
-            includeEnergy: false,
             gradTargets: localGradTargets,
             guard,
             context: `integrators.ts :: sites/${term.id}`,
@@ -877,7 +824,7 @@ export class Level1cRuntime {
     const worldOuterExpr = extractLetBody(worldSpec.expr);
     const worldOuterSymMap = { pi_w: "P.piWorld", e_geom: "geomExp", g_c: "gVal", E_w: "worldErr" };
     const worldOuterGradTargets = { e_geom: "acc.dFdGeom", g_c: "acc.dFdg", E_w: "acc.dFdEw" };
-    this.kWorldOuterFull = compileClosedFormJS({
+    const worldOuterDual = compileDualJS<Level1cRuntime["kWorldOuterFull"]>({
       argNames: ["P", "geomExp", "gVal", "worldErr", "acc"],
       expr: worldOuterExpr,
       constants: { ...worldSpec.constants, E_patch: 0 },
@@ -887,16 +834,8 @@ export class Level1cRuntime {
       gradTargets: worldOuterGradTargets,
       context: "integrators.ts :: world_likelihood (outer)",
     });
-    this.kWorldOuterGrad = compileClosedFormJS({
-      argNames: ["P", "geomExp", "gVal", "worldErr", "acc"],
-      expr: worldOuterExpr,
-      constants: { ...worldSpec.constants, E_patch: 0 },
-      wrt: ["e_geom", "g_c", "E_w"],
-      symbolMap: worldOuterSymMap,
-      includeEnergy: false,
-      gradTargets: worldOuterGradTargets,
-      context: "integrators.ts :: world_likelihood (outer)",
-    });
+    this.kWorldOuterFull = worldOuterDual.full;
+    this.kWorldOuterGrad = worldOuterDual.grad;
 
     const occRayExpr = findAggBody(extractLetBinding(worldSpec.expr, "e_geom"), "occPeers");
     this.kOccRay = compileClosedFormJS({
@@ -987,7 +926,7 @@ export class Level1cRuntime {
       R_soc: "rsoc",
     };
     const agencyGradTargets = { R_w: "acc.dFdRw", R_soc: "acc.dFdRsoc" };
-    this.kAgencyFull = compileClosedFormJS({
+    const agencyDual = compileDualJS<Level1cRuntime["kAgencyFull"]>({
       argNames: ["a", "P", "rw", "rsoc", "acc"],
       expr: agencyOuterExpr,
       constants: agencySpec.constants,
@@ -997,16 +936,8 @@ export class Level1cRuntime {
       gradTargets: agencyGradTargets,
       context: "integrators.ts :: agency_empowerment (outer)",
     });
-    this.kAgencyGrad = compileClosedFormJS({
-      argNames: ["a", "P", "rw", "rsoc", "acc"],
-      expr: agencyOuterExpr,
-      constants: agencySpec.constants,
-      wrt: ["R_w", "R_soc"],
-      symbolMap: agencySymMap,
-      includeEnergy: false,
-      gradTargets: agencyGradTargets,
-      context: "integrators.ts :: agency_empowerment (outer)",
-    });
+    this.kAgencyFull = agencyDual.full;
+    this.kAgencyGrad = agencyDual.grad;
 
     assertAllTermsHandled(
       energy.termIds(),
@@ -1400,16 +1331,7 @@ export class Level1cRuntime {
     const urgency = clamp(1 - a.vitality, 0, 1);
     const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, this.state.params.arenaRadius);
     const scratch = this.needsStepScratch;
-    scratch.totalF = 0;
-    scratch.dFdbx = 0;
-    scratch.dFdby = 0;
-    scratch.dFdsx = 0;
-    scratch.dFdsy = 0;
-    scratch.dFdvx = 0;
-    scratch.dFdvy = 0;
-    scratch.dFdx = 0;
-    scratch.dFdy = 0;
-    scratch.dFdg = 0;
+    zeroCoordAcc(scratch);
 
     const siteKernels = this.siteKernels;
     let anySiteEnabled = false;
@@ -1559,16 +1481,7 @@ export class Level1cRuntime {
       const dGeomExpDx = this.dGeomDx[i]!;
       const dGeomExpDy = this.dGeomDy[i]!;
 
-      lAcc.totalF = 0;
-      lAcc.dFdbx = 0;
-      lAcc.dFdby = 0;
-      lAcc.dFdsx = 0;
-      lAcc.dFdsy = 0;
-      lAcc.dFdvx = 0;
-      lAcc.dFdvy = 0;
-      lAcc.dFdx = 0;
-      lAcc.dFdy = 0;
-      lAcc.dFdg = 0;
+      zeroCoordAcc(lAcc);
       const g0i = clamp(a.g0, 0.04, 0.96);
       const ellG0 = Math.log(g0i / (1 - g0i));
       const localKernels = this.localKernels;
@@ -1698,16 +1611,7 @@ export class Level1cRuntime {
           sumKWSurprise += K * w * db2;
 
           if (anyPeerEnabled) {
-            pAcc.totalF = 0;
-            pAcc.dFdbx = 0;
-            pAcc.dFdby = 0;
-            pAcc.dFdsx = 0;
-            pAcc.dFdsy = 0;
-            pAcc.dFdvx = 0;
-            pAcc.dFdvy = 0;
-            pAcc.dFdx = 0;
-            pAcc.dFdy = 0;
-            pAcc.dFdg = 0;
+            zeroCoordAcc(pAcc);
             pAcc.dFdK = 0;
             pAcc.dFdW = 0;
 
@@ -1787,16 +1691,7 @@ export class Level1cRuntime {
       }
 
       if (anyBodyResidualEnabled) {
-        bdAcc.totalF = 0;
-        bdAcc.dFdbx = 0;
-        bdAcc.dFdby = 0;
-        bdAcc.dFdsx = 0;
-        bdAcc.dFdsy = 0;
-        bdAcc.dFdvx = 0;
-        bdAcc.dFdvy = 0;
-        bdAcc.dFdx = 0;
-        bdAcc.dFdy = 0;
-        bdAcc.dFdg = 0;
+        zeroCoordAcc(bdAcc);
         for (let bi = 0; bi < bodyKernels.length; bi++) {
           const bk = bodyKernels[bi]!;
           if (bk.residualFull && !this.energy.isDisabled(bk.id)) {
@@ -2038,15 +1933,7 @@ export class Level1cRuntime {
       const dGeomExpDx = this.dGeomDx[i]!;
       const dGeomExpDy = this.dGeomDy[i]!;
 
-      lAcc.dFdbx = 0;
-      lAcc.dFdby = 0;
-      lAcc.dFdsx = 0;
-      lAcc.dFdsy = 0;
-      lAcc.dFdvx = 0;
-      lAcc.dFdvy = 0;
-      lAcc.dFdx = 0;
-      lAcc.dFdy = 0;
-      lAcc.dFdg = 0;
+      zeroCoordAcc(lAcc);
       const g0i = clamp(a.g0, 0.04, 0.96);
       const ellG0 = Math.log(g0i / (1 - g0i));
       const localKernels = this.localKernels;
@@ -2253,15 +2140,7 @@ export class Level1cRuntime {
             const dby = a.by - b.sy;
             sumKWSurprise += K * w * (dbx * dbx + dby * dby);
 
-            pAcc.dFdbx = 0;
-            pAcc.dFdby = 0;
-            pAcc.dFdsx = 0;
-            pAcc.dFdsy = 0;
-            pAcc.dFdvx = 0;
-            pAcc.dFdvy = 0;
-            pAcc.dFdx = 0;
-            pAcc.dFdy = 0;
-            pAcc.dFdg = 0;
+            zeroCoordAcc(pAcc);
             pAcc.dFdK = 0;
             pAcc.dFdW = 0;
 
@@ -2301,15 +2180,7 @@ export class Level1cRuntime {
       }
 
       if (anyBodyResidualEnabled) {
-        bdAcc.dFdbx = 0;
-        bdAcc.dFdby = 0;
-        bdAcc.dFdsx = 0;
-        bdAcc.dFdsy = 0;
-        bdAcc.dFdvx = 0;
-        bdAcc.dFdvy = 0;
-        bdAcc.dFdx = 0;
-        bdAcc.dFdy = 0;
-        bdAcc.dFdg = 0;
+        zeroCoordAcc(bdAcc);
         for (let bi = 0; bi < bodyKernels.length; bi++) {
           const bk = bodyKernels[bi]!;
           if (bk.residualGrad && !this.energy.isDisabled(bk.id)) {

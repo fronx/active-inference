@@ -9,6 +9,8 @@
  * remains smooth and finite at `d = 0` AND vanishes to second order at `d = rCut`.
  */
 
+import type { Tape, Var } from "../math/diff.js";
+
 export type CompactKernelKind = "wendland_c2" | "tapered_gaussian_c2" | "gaussian";
 
 /** Mutable scratch record for zero-allocation hot-loop kernel evaluation. */
@@ -171,4 +173,20 @@ export function unboundedGaussianKernel(rSigma: number): CompactKernel2D {
       out.dKFactor = -g * invRSigma2;
     },
   };
+}
+
+/**
+ * Differentiable Wendland C2 compactly supported radial basis kernel on a reverse-mode `Tape`:
+ *   `K(u) = (1 - u)^4 * (4u + 1)` for `u = sqrt(d2) / rCut in [0, 1)`, `0` for `u >= 1`.
+ */
+export function wendlandC2Var(tape: Tape, d2: Var, rCut: number): Var {
+  if (!Number.isFinite(rCut) || rCut <= 0) {
+    throw new Error(`wendlandC2Var requires finite rCut > 0, got ${rCut}.`);
+  }
+  if (d2.value >= rCut * rCut) {
+    return tape.constant(0);
+  }
+  const u = d2.sqrt().mul(1 / rCut);
+  const om = tape.sub(1, u);
+  return om.sq().sq().mul(u.mul(4).add(1));
 }

@@ -8,6 +8,8 @@
  *   returning `this` for fluent hot-loop integration without GC churn.
  */
 
+import type { Tape, Var } from "./diff.js";
+
 export interface ReadonlyVec2 {
   readonly x: number;
   readonly y: number;
@@ -151,4 +153,66 @@ export function quadraticForm(a: ReadonlyVec2, b: ReadonlyVec2, precision: numbe
   const dx = a.x - b.x;
   const dy = a.y - b.y;
   return 0.5 * precision * (dx * dx + dy * dy);
+}
+
+/**
+ * Differentiable 2D vector backed by a reverse-mode `Tape` (`Var` pair).
+ * Enables declarative `Var` vector algebra inside `EnergyTerm` formulas so `eval()`
+ * and `grad()` execute the same equation without manual x/y chain-rule wiring.
+ */
+export class VarVec2 {
+  public readonly tape: Tape;
+  public readonly x: Var;
+  public readonly y: Var;
+
+  constructor(tape: Tape, x: Var, y: Var) {
+    this.tape = tape;
+    this.x = x;
+    this.y = y;
+  }
+
+  public static variable(tape: Tape, v: ReadonlyVec2): VarVec2 {
+    return new VarVec2(tape, tape.variable(v.x), tape.variable(v.y));
+  }
+
+  public static constant(tape: Tape, v: ReadonlyVec2): VarVec2 {
+    return new VarVec2(tape, tape.constant(v.x), tape.constant(v.y));
+  }
+
+  public add(other: VarVec2 | ReadonlyVec2): VarVec2 {
+    return new VarVec2(this.tape, this.x.add(other.x), this.y.add(other.y));
+  }
+
+  public sub(other: VarVec2 | ReadonlyVec2): VarVec2 {
+    return new VarVec2(this.tape, this.x.sub(other.x), this.y.sub(other.y));
+  }
+
+  public scale(s: Var | number): VarVec2 {
+    return new VarVec2(this.tape, this.x.mul(s), this.y.mul(s));
+  }
+
+  public dot(other: VarVec2 | ReadonlyVec2): Var {
+    return this.x.mul(other.x).add(this.y.mul(other.y));
+  }
+
+  public normSq(): Var {
+    return this.x.sq().add(this.y.sq());
+  }
+
+  public norm(): Var {
+    return this.tape.hypot(this.x, this.y);
+  }
+
+  public distSqTo(other: VarVec2 | ReadonlyVec2): Var {
+    return this.x.sub(other.x).sq().add(this.y.sub(other.y).sq());
+  }
+
+  public distTo(other: VarVec2 | ReadonlyVec2): Var {
+    return this.tape.hypot(this.x.sub(other.x), this.y.sub(other.y));
+  }
+
+  /** Precision-weighted quadratic prediction error: `0.5 * precision * ||this - other||^2`. */
+  public quadErrorTo(other: VarVec2 | ReadonlyVec2, precision: Var | number): Var {
+    return this.distSqTo(other).mul(precision).mul(0.5);
+  }
 }

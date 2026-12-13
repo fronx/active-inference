@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Vec2, quadraticForm, vec2 } from "./vec2.js";
+import { Tape } from "./diff.js";
+import { VarVec2, Vec2, quadraticForm, vec2 } from "./vec2.js";
 
 describe("Vec2 (Float64 2D Vector algebra)", () => {
   it("supports non-mutating arithmetic, norms, distances, and quadraticForm", () => {
@@ -42,5 +43,46 @@ describe("Vec2 (Float64 2D Vector algebra)", () => {
     out.zero();
     expect(out.x).toBe(0);
     expect(out.y).toBe(0);
+  });
+
+  it("supports differentiable VarVec2 algebra with exact reverse-mode adjoints", () => {
+    const tape = new Tape();
+    const a = VarVec2.variable(tape, { x: 3, y: -4 });
+    const b = VarVec2.variable(tape, { x: -1, y: 2 });
+    const c = VarVec2.constant(tape, { x: 0.5, y: 1.5 });
+
+    const combined = a.add(c).sub(b).scale(2.0);
+    // combined = (2*(a.x + 0.5 - b.x), 2*(a.y + 1.5 - b.y)) = (9, -9)
+    expect(combined.x.value).toBeCloseTo(9, 12);
+    expect(combined.y.value).toBeCloseTo(-9, 12);
+
+    const energy = a.quadErrorTo(b, 3.0).add(a.dot(c)).add(a.distTo(b).mul(2.0)).add(b.normSq());
+    tape.backward(energy);
+
+    // Analytical checks:
+    // d/da [1.5*||a-b||^2 + a.c + 2*||a-b||] = 3*(a-b) + c + 2*(a-b)/||a-b||
+    const dx = 3 - -1; // 4
+    const dy = -4 - 2; // -6
+    const dist = Math.hypot(dx, dy);
+    const expDax = 3 * dx + 0.5 + (2 * dx) / dist;
+    const expDay = 3 * dy + 1.5 + (2 * dy) / dist;
+    const expDbx = -3 * dx - (2 * dx) / dist + 2 * -1;
+    const expDby = -3 * dy - (2 * dy) / dist + 2 * 2;
+
+    expect(tape.grad(a.x)).toBeCloseTo(expDax, 12);
+    expect(tape.grad(a.y)).toBeCloseTo(expDay, 12);
+    expect(tape.grad(b.x)).toBeCloseTo(expDbx, 12);
+    expect(tape.grad(b.y)).toBeCloseTo(expDby, 12);
+    expect(a.norm().value).toBeCloseTo(5, 12);
+    expect(a.distSqTo({ x: 3, y: -4 }).value).toBe(0);
+
+    // Safe norm & dist at zero without NaN
+    const tZero = new Tape();
+    const z = VarVec2.variable(tZero, { x: 0, y: 0 });
+    const nrm = z.norm().add(z.distTo({ x: 0, y: 0 }));
+    tZero.backward(nrm);
+    expect(nrm.value).toBe(0);
+    expect(tZero.grad(z.x)).toBe(0);
+    expect(tZero.grad(z.y)).toBe(0);
   });
 });

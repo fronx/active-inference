@@ -551,3 +551,58 @@ export function createAutodiffEnergyTerm<C = undefined>(
   };
 }
 
+export interface BoundAutodiffTermSpec<Env> {
+  readonly id: string;
+  readonly label: string;
+  readonly provenance: ProvenanceTier;
+  readonly dof: number;
+  readonly equation: string;
+  readonly codeRef?: string;
+  readonly notes?: string;
+  readonly phenomena?: readonly string[];
+  /**
+   * Forward Variational Free Energy formula evaluated on a domain-specific AD environment `Env`.
+   * Both `eval()` and `grad()` execute this single expression via `Tape.backward()`.
+   */
+  readonly formula: (env: Env) => Var;
+}
+
+export interface AutodiffEnvAdapter<S, C, G, Env> {
+  readonly createEnv: (tape: Tape, state: S, ctx: C) => Env;
+  readonly scatterGrad: (tape: Tape, env: Env, out: G) => void;
+}
+
+/**
+ * Create a model-specific {@link EnergyTerm} binder powered by reverse-mode autodiff (`Tape` / `Var`).
+ * Unlike {@link createAutodiffEnergyTerm} (which assumes flat `Float64Array` state & gradients),
+ * this adapter lifts structured model state `(S, C)` into a rich differentiable `Env` and scatters
+ * exact `Tape` adjoints back into structured gradient accumulators `G`.
+ */
+export function createAutodiffTermFactory<S, C, G, Env>(
+  adapter: AutodiffEnvAdapter<S, C, G, Env>,
+): (spec: BoundAutodiffTermSpec<Env>) => EnergyTerm<S, C, G> {
+  return (spec: BoundAutodiffTermSpec<Env>): EnergyTerm<S, C, G> => ({
+    id: spec.id,
+    label: spec.label,
+    provenance: spec.provenance,
+    dof: spec.dof,
+    equation: spec.equation,
+    exactGrad: true,
+    ...(spec.codeRef !== undefined ? { codeRef: spec.codeRef } : {}),
+    ...(spec.notes !== undefined ? { notes: spec.notes } : {}),
+    ...(spec.phenomena !== undefined ? { phenomena: spec.phenomena } : {}),
+    eval(state: S, ctx: C): number {
+      const tape = new Tape();
+      const env = adapter.createEnv(tape, state, ctx);
+      return spec.formula(env).value;
+    },
+    grad(state: S, ctx: C, out: G): void {
+      const tape = new Tape();
+      const env = adapter.createEnv(tape, state, ctx);
+      const root = spec.formula(env);
+      tape.backward(root);
+      adapter.scatterGrad(tape, env, out);
+    },
+  });
+}
+

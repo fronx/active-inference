@@ -32,8 +32,8 @@ import {
   emitWgslSiteBlocks,
   partitionLevel1cWgslTerms,
 } from "./wgslTermCompiler.js";
-import { SIM_UNIFORM_WGSL, WGSL_LEVEL1C_CONSTANTS } from "./simUniforms.js";
-import { MAX_LOCAL_RESOURCE_PIXELS } from "../models/level1cNeeds.js";
+import { SIM_UNIFORM_WGSL, WGSL_LEVEL1C_CONSTANTS, wgslF32 } from "./simUniforms.js";
+import { MAX_LOCAL_RESOURCE_PIXELS, NEEDS_DEAD_VITALITY_EPS } from "../models/level1cNeeds.js";
 import {
   AGENT_STRIDE_BYTES,
   FIELD_CELLS,
@@ -379,6 +379,7 @@ fn evalPrepassPeer(
   y: f32,
   rowOff: u32,
   commCut: bool,
+  needsEnabled: bool,
   occCut2: f32,
   invRw2: f32,
   inv2rw2: f32,
@@ -387,6 +388,9 @@ fn evalPrepassPeer(
   acc: ptr<function, PreAccum>,
 ) {
   let b = agentsIn[j];
+  if (needsEnabled && unpackVitality(b.stateTag.w) <= NEEDS_DEAD_VITALITY_EPS) {
+    return;
+  }
   let dx = x - b.posVel.x;
   let dy = y - b.posVel.y;
   let d2 = dx * dx + dy * dy;
@@ -423,8 +427,19 @@ fn dense_prepass(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let ellStride = max(1u, (sim.u0.w >> 16u) & 0xffffu);
   let commCut = (sim.u0.z & ${SIM_FLAG_COMM_CUT}u) != 0u;
+  let needsEnabled = (sim.u0.z & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u;
 
   let a = agentsIn[i];
+  if (needsEnabled && unpackVitality(a.stateTag.w) <= NEEDS_DEAD_VITALITY_EPS) {
+    writePre(
+      i,
+      AgentPre(
+        vec4<f32>(1.0, 0.0, 0.0, 1.0),
+        vec4<f32>(0.0, 0.0, 0.0, 0.0),
+      ),
+    );
+    return;
+  }
   let ov = overrides[i];
   let ap = resolveExactParams(ov, sim);
 
@@ -462,7 +477,7 @@ fn dense_prepass(@builtin(global_invocation_id) gid: vec3<u32>) {
         continue;
       }
       evalPrepassPeer(
-        j, x, y, rowOff, commCut, occCut2, invRw2, inv2rw2, senseCut2, inv2Rs2, &acc,
+        j, x, y, rowOff, commCut, needsEnabled, occCut2, invRw2, inv2rw2, senseCut2, inv2Rs2, &acc,
       );
     }
   } else {
@@ -483,7 +498,7 @@ fn dense_prepass(@builtin(global_invocation_id) gid: vec3<u32>) {
           let j = hashBuf[${EXACT_HASH_META_U32S}u + slot];
           if (j == i) { continue; }
           evalPrepassPeer(
-            j, x, y, rowOff, commCut, occCut2, invRw2, inv2rw2, senseCut2, inv2Rs2, &acc,
+            j, x, y, rowOff, commCut, needsEnabled, occCut2, invRw2, inv2rw2, senseCut2, inv2Rs2, &acc,
           );
         }
       }
@@ -1083,6 +1098,7 @@ fn evalDriftBodyExclusion(
   x: f32,
   y: f32,
   dt: f32,
+  needsEnabled: bool,
   bodyR: f32,
   effBodyK: f32,
   mob: f32,
@@ -1090,6 +1106,9 @@ fn evalDriftBodyExclusion(
   nvy: ptr<function, f32>,
 ) {
   let b = agentsIn[j];
+  if (needsEnabled && unpackVitality(b.stateTag.w) <= NEEDS_DEAD_VITALITY_EPS) {
+    return;
+  }
   let dx = x - b.posVel.x;
   let dy = y - b.posVel.y;
   let d2 = dx * dx + dy * dy;
@@ -1110,6 +1129,7 @@ fn evalStepPeer(
   deltaBase: u32,
   dt: f32,
   commCut: bool,
+  needsEnabled: bool,
   x: f32,
   y: f32,
   vx: f32,
@@ -1132,6 +1152,12 @@ fn evalStepPeer(
   acc: ptr<function, StepPeerAcc>,
 ) {
   let b = agentsIn[j];
+  if (needsEnabled && unpackVitality(b.stateTag.w) <= NEEDS_DEAD_VITALITY_EPS) {
+    if (!sparseMode) {
+      ellOut[rowOff + j] = -12.0;
+    }
+    return;
+  }
   let dx = x - b.posVel.x;
   let dy = y - b.posVel.y;
   let d2 = dx * dx + dy * dy;
@@ -1261,7 +1287,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   var b0y = a.anchorMeta.y;
   var sigma2 = clamp(a.anchorMeta.z, MIN_SIG2, MAX_SIG2);
   var gateLogit = clamp(a.anchorMeta.w, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
-  var groupTag = a.stateTag.w;
+  var groupTag = unpackGroupTag(a.stateTag.w);
 
   if (beliefPinned) {
     bx = clamp(ov.ov3.x, -1.2, 1.2);
@@ -1273,6 +1299,40 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if ((flags & ${SIM_FLAG_CLEAR_GROUPS}u) != 0u && (groupTag > 0.5 && groupTag < 2.5)) {
     groupTag = 0.0;
+  }
+
+  let needsEnabled = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
+  let prevVitality = select(select(0.78, 0.62, count == 1u), unpackVitality(a.stateTag.w), needsEnabled);
+  let rowOff = i * ellStride;
+  let deltaBase = i * EXACT_ELL_DELTA_STRIDE_FLOATS;
+
+  if (needsEnabled && prevVitality <= NEEDS_DEAD_VITALITY_EPS) {
+    if (!sparseMode) {
+      for (var j: u32 = 0u; j < count; j = j + 1u) {
+        ellOut[rowOff + j] = select(-12.0, 0.0, j == i);
+      }
+    } else {
+      ellOut[deltaBase] = 0.0;
+    }
+    agentsOut[i] = Agent(
+      vec4<f32>(x, y, 0.0, 0.0),
+      vec4<f32>(bx, by, sx, sy),
+      vec4<f32>(b0x, b0y, sigma2, gateLogit),
+      vec4<f32>(0.0, a.stateTag.y, pre.p0.x, packTagVitality(groupTag, 0.0)),
+    );
+    writeTelem(
+      i,
+      ellStride,
+      AgentTelem(
+        vec4<f32>(0.0, 0.0, 0.0, pre.p0.w),
+        vec4<f32>(0.0, 0.0, 0.0, -1.0),
+        vec4<f32>(bx, by, 0.0, 0.0),
+        vec4<f32>(0.0, 0.0, 0.0, 0.0),
+        vec4<f32>(-1.0, 0.0, -1.0, 0.0),
+        vec4<f32>(-1.0, 0.0, -1.0, 0.0),
+      ),
+    );
+    return;
   }
 
   if ((flags & ${SIM_FLAG_EVENT_WEDGE}u) != 0u) {
@@ -1310,8 +1370,6 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let effSpaceK = SPACE_K * repScale;
   let effBodyK = BODY_K * repScale;
 
-  let rowOff = i * ellStride;
-  let deltaBase = i * EXACT_ELL_DELTA_STRIDE_FLOATS;
   let noiseSeed = i * 747796405u + sim.u0.y * 2891336453u;
 
   // Drift mode when Active Inference loop is OFF
@@ -1328,7 +1386,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
           continue;
         }
         ellOut[rowOff + j] = ellIn[rowOff + j];
-        evalDriftBodyExclusion(j, x, y, dt, bodyR, effBodyK, sim.f9.x, &nvx, &nvy);
+        evalDriftBodyExclusion(j, x, y, dt, needsEnabled, bodyR, effBodyK, sim.f9.x, &nvx, &nvy);
       }
     } else {
       let myCell = exactHashCoords(x, y, halfExt);
@@ -1347,7 +1405,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
           for (var slot: u32 = cStart; slot < cEnd; slot = slot + 1u) {
             let j = hashBuf[${EXACT_HASH_META_U32S}u + slot];
             if (j == i) { continue; }
-            evalDriftBodyExclusion(j, x, y, dt, bodyR, effBodyK, sim.f9.x, &nvx, &nvy);
+            evalDriftBodyExclusion(j, x, y, dt, needsEnabled, bodyR, effBodyK, sim.f9.x, &nvx, &nvy);
           }
         }
       }
@@ -1382,15 +1440,12 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let maskGapDrift = clamp(0.5 * length(vec2<f32>(sx - bx, sy - by)), 0.0, 1.0);
-    let driftNeeds = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
-    let rawDriftVit = readPrevVitality(i, ellStride);
-    let driftVitSeed = select(0.78, 0.62, count == 1u);
-    let driftVitOut = select(0.0, select(driftVitSeed, clamp(rawDriftVit, 0.04, 1.0), rawDriftVit > 0.01), driftNeeds);
+    let driftVitOut = select(0.0, prevVitality, needsEnabled);
     agentsOut[i] = Agent(
       vec4<f32>(xDrift, yDrift, nvx, nvy),
       vec4<f32>(bx, by, sx, sy),
       vec4<f32>(b0x, b0y, sigma2, gateLogit),
-      vec4<f32>(a.stateTag.x, maskGapDrift, pre.p0.x, groupTag),
+      vec4<f32>(a.stateTag.x, maskGapDrift, pre.p0.x, packTagVitality(groupTag, prevVitality)),
     );
     writeTelem(
       i,
@@ -1408,10 +1463,6 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // ---- Active Inference VFE Gradient Accumulators ----
-  let needsEnabled = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
-  let rawPrevVit = readPrevVitality(i, ellStride);
-  let vitSeed = select(0.78, 0.62, count == 1u);
-  let prevVitality = select(vitSeed, clamp(rawPrevVit, 0.04, 1.0), rawPrevVit > 0.01);
   let urgency = select(0.0, clamp(1.0 - prevVitality, 0.0, 1.0), needsEnabled);
 
   let geomExp = pre.p0.x;
@@ -1419,7 +1470,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dGeomExpDy = pre.p0.z;
   let totalBeliefPrec = pre.p0.w;
   let actionAim = pre.p1.y;
-  let vPref = select(pre.p1.x, pre.p1.x * clamp(1.0 - urgency, 0.0, 1.0), needsEnabled);
+  let vPref = pre.p1.x;
   let baseCi = pre.p1.z;
   let effExposure = geomExp * gate;
 
@@ -1556,7 +1607,7 @@ ${EXACT_DENSE_WORLD_OUTER_WGSL}
         continue;
       }
       evalStepPeer(
-        i, j, false, ellStride, rowOff, deltaBase, dt, commCut,
+        i, j, false, ellStride, rowOff, deltaBase, dt, commCut, needsEnabled,
         x, y, vx, vy, bx, by, sx, sy, sigma2, velScale, senseCut2,
         invRs2, inv2Rs2, spaceR, bodyR, effSpaceK, effBodyK, velAlign, ap, &acc,
       );
@@ -1579,7 +1630,7 @@ ${EXACT_DENSE_WORLD_OUTER_WGSL}
           let j = hashBuf[${EXACT_HASH_META_U32S}u + slot];
           if (j == i) { continue; }
           evalStepPeer(
-            i, j, true, ellStride, rowOff, deltaBase, dt, commCut,
+            i, j, true, ellStride, rowOff, deltaBase, dt, commCut, needsEnabled,
             x, y, vx, vy, bx, by, sx, sy, sigma2, velScale, senseCut2,
             invRs2, inv2Rs2, spaceR, bodyR, effSpaceK, effBodyK, velAlign, ap, &acc,
           );
@@ -1606,7 +1657,8 @@ ${EXACT_DENSE_AGENCY_OUTER_WGSL}
 ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
 
   // 10b. Opt-in Needs layer (auto-derived from LEVEL1C_TERMS.needs_foraging)
-  var vitalityOut: f32 = 0.0;
+  var vitalityOut: f32 = select(prevVitality, 0.0, !needsEnabled);
+  var vitStateOut: f32 = prevVitality;
   var needsIntake: f32 = 0.0;
   if (needsEnabled) {
     var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
@@ -1617,6 +1669,9 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
       urgency,
       x,
       y,
+      vxN,
+      vyN,
+      sim.f8.z,
       gate,
       actionAim,
       socialResp,
@@ -1625,6 +1680,7 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
       &siteReward,
     );
     let cDist = prep.cDist;
+    let cV = prep.cV;
     let kappaNeed = prep.kappaNeed;
     let kappaGNeed = prep.kappaGNeed;
     let siteCount = prep.siteCount;
@@ -1632,10 +1688,11 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
 
 ${EXACT_DENSE_SITE_TERMS_WGSL}
 
-    let cruiseDen = max(0.08, sim.f8.z * velScale);
-    let speedFrac = length(vec2<f32>(vx, vy)) / cruiseDen;
+    let cruiseDen = max(0.08, sim.f8.z);
+    let speedFrac = length(vec2<f32>(vxN, vyN)) / cruiseDen;
     let drain = 0.02 + 0.014 * min(2.0, speedFrac);
-    vitalityOut = clamp(prevVitality + dt * (needsIntake - drain), 0.04, 1.0);
+    vitalityOut = clamp(prevVitality + dt * (needsIntake - drain), 0.0, 1.0);
+    vitStateOut = vitalityOut;
   }
 
   // ---- Telemetry Output (includes top-4 peers in t4/t5; t3.w stores Vitality when Needs ON) ----
@@ -1728,7 +1785,7 @@ ${EXACT_DENSE_SITE_TERMS_WGSL}
     vec4<f32>(xNext, yNext, vxNext, vyNext),
     vec4<f32>(bxNext, byNext, sxNext, syNext),
     vec4<f32>(b0xNext, b0yNext, sig2Next, gateLogitNext),
-    vec4<f32>(empowerment, maskGapNext, geomExp, groupTag),
+    vec4<f32>(empowerment, maskGapNext, geomExp, packTagVitality(groupTag, vitStateOut)),
   );
 }
 `;
@@ -1889,8 +1946,13 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
   let strain = clamp(tm.t1.x * 0.65 + clamp(a.stateTag.y, 0.0, 1.5) * 0.45, 0.0, 1.0);
   let ovFlags = u32(round(max(0.0, overrides[i].ov2.w)));
   let needsOn = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u;
+  let selfVit = unpackVitality(a.stateTag.w);
+  if (needsOn && selfVit <= ${wgslF32(NEEDS_DEAD_VITALITY_EPS)}) {
+    ringMeta[i] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    return;
+  }
   let metaBits = select(0u, 1u, selI) | select(0u, 4u, (ovFlags & 2u) != 0u) | select(0u, 8u, (ovFlags & 1u) != 0u);
-  let vitalityOut = select(-1.0, clamp(tm.t3.w, 0.0, 1.0), needsOn);
+  let vitalityOut = select(-1.0, clamp(selfVit, 0.0, 1.0), needsOn);
   ringMeta[i] = vec4<f32>(strain, f32(metaBits), vitalityOut, 0.0);
 
   if (recordTrail) {
@@ -1904,10 +1966,11 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (parentId >= 0 && u32(parentId) < count && u32(parentId) != i) {
       let pIdx = u32(parentId);
       let b = agents[pIdx];
+      let peerAlive = !needsOn || unpackVitality(b.stateTag.w) > ${wgslF32(NEEDS_DEAD_VITALITY_EPS)};
       let effW = tm.t2.w;
       let isSel = selI || (selMask[pIdx] > 0u);
 
-      if (errorsOn) {
+      if (peerAlive && errorsOn) {
         let dbx = a.beliefSpeech.x - b.beliefSpeech.z;
         let dby = a.beliefSpeech.y - b.beliefSpeech.w;
         let err = clamp((0.5 * (dbx * dbx + dby * dby)) / 1.1, 0.0, 1.0);
@@ -1916,7 +1979,7 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
           writeSeg(baseV, segIdx, posA, b.posVel.xy, col);
           segIdx = segIdx + 1u;
         }
-      } else {
+      } else if (peerAlive) {
         let alpha = select(
           clamp(0.16 + 0.45 * effW, 0.14, 0.56),
           clamp(0.18 + 0.55 * effW, 0.18, 0.72),
@@ -1947,6 +2010,9 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
       let j = u32(peerId);
       let w = tp.y;
       let b = agents[j];
+      if (needsOn && unpackVitality(b.stateTag.w) <= ${wgslF32(NEEDS_DEAD_VITALITY_EPS)}) {
+        continue;
+      }
       let dx = posA.x - b.posVel.x;
       let dy = posA.y - b.posVel.y;
       let K = exp(-clamp((dx * dx + dy * dy) * inv2Rs2, 0.0, 30.0));

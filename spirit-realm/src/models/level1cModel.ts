@@ -40,6 +40,10 @@ import {
 } from "../../../packages/aif-ts/src/workbench/verifyGradients.js";
 import { exprTerm } from "./level1c/adEnv.js";
 import {
+  NEEDS_DEAD_VITALITY_EPS,
+  NEEDS_PERCH_BRAKE_FRAC,
+} from "./level1cNeeds.js";
+import {
   ARENA_K,
   BELIEF_BOUND_K,
   BELIEF_BOUND_R,
@@ -228,10 +232,11 @@ export const LEVEL1C_TERMS = {
   }),
   needs_foraging: exprTerm({
     id: "needs_foraging",
-    label: "Myopic Expected Free Energy SEEK (Pragmatic Foraging & Epistemic Novelty)",
+    label: "Myopic Expected Free Energy SEEK & Variational Perching",
     scope: "sites",
+    constants: { beta_perch: NEEDS_PERCH_BRAKE_FRAC },
     formula: `
-      -kappa_need * sum(s in sites,
+      -kappa_need * ((1 - beta_perch) + beta_perch * exp(-0.5 * c_v * c_v * ||v_i||^2)) * sum(s in sites,
         R_s * exp(-0.5 * c_dist * c_dist * ||x_i - x_s||^2)
       ) - kappa_g_need * g_i
     `,
@@ -362,6 +367,9 @@ export class Level1cModel {
     const a = this.state.agents[id];
     if (!a) return;
     Object.assign(a, patch);
+    if (patch.vitality !== undefined && patch.alive === undefined && patch.vitality > NEEDS_DEAD_VITALITY_EPS) {
+      a.alive = true;
+    }
     if (patch.gateLogit !== undefined && patch.gate === undefined) {
       a.gateLogit = clamp(patch.gateLogit, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
       a.gate = sigmoid(a.gateLogit);

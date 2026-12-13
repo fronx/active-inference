@@ -1298,20 +1298,22 @@ export class Level1cDidacticController {
       }
       const realityStrain = clamp(a.worldErr * 0.65 + xiMask * 0.45, 0, 1);
 
-      if (tierDepth[i]! > maxTierDepth) maxTierDepth = tierDepth[i]!;
-      if (a.maskGap > 0.16) maskingCount++;
-      if (inTrust[i]! < 0.08 && outTrust[i]! < 0.08) isolatedCount++;
-      sumEmp += a.empowerment;
-      sumCoh += Math.hypot(a.bx, a.by);
-      covX += a.bx;
-      covY += a.by;
-      sxx += a.bx * a.bx;
-      sxy += a.bx * a.by;
-      syy += a.by * a.by;
+      if (a.alive) {
+        if (tierDepth[i]! > maxTierDepth) maxTierDepth = tierDepth[i]!;
+        if (a.maskGap > 0.16) maskingCount++;
+        if (inTrust[i]! < 0.08 && outTrust[i]! < 0.08) isolatedCount++;
+        sumEmp += a.empowerment;
+        sumCoh += Math.hypot(a.bx, a.by);
+        covX += a.bx;
+        covY += a.by;
+        sxx += a.bx * a.bx;
+        sxy += a.bx * a.by;
+        syy += a.by * a.by;
+      }
 
       agents[i] = {
         id: a.id,
-        alive: true,
+        alive: a.alive,
         x: a.x,
         y: a.y,
         vx: a.vx,
@@ -1355,13 +1357,18 @@ export class Level1cDidacticController {
     }
 
     // 2D belief covariance dimensionality (1 = 1D polarized, 2 = rich 2D hue wheel)
+    let aliveCount = 0;
+    for (let i = 0; i < N; i++) {
+      if (st.agents[i]!.alive) aliveCount += 1;
+    }
+
     let dimensionality = 1.0;
-    if (N >= 2) {
-      const mx = covX / N;
-      const my = covY / N;
-      const cxx = Math.max(0, sxx / N - mx * mx);
-      const cyy = Math.max(0, syy / N - my * my);
-      const cxy = sxy / N - mx * my;
+    if (aliveCount >= 2) {
+      const mx = covX / aliveCount;
+      const my = covY / aliveCount;
+      const cxx = Math.max(0, sxx / aliveCount - mx * mx);
+      const cyy = Math.max(0, syy / aliveCount - my * my);
+      const cxy = sxy / aliveCount - mx * my;
       const tr = cxx + cyy;
       const det = Math.max(0, cxx * cyy - cxy * cxy);
       const disc = Math.sqrt(Math.max(0, tr * tr - 4 * det));
@@ -1440,8 +1447,8 @@ export class Level1cDidacticController {
     const enclosedClusters = clusters.filter((c) => c.enclosure >= 0.18).length;
     const openClusters = clusters.filter((c) => c.enclosure < 0.08).length;
     const maxEnclosure = clusters.reduce((m, c) => Math.max(m, c.enclosure), 0);
-    const localCoherence = N > 0 ? clamp(sumCoh / N, 0, 1) : 0;
-    const meanEmpowerment = N > 0 ? clamp(sumEmp / N, 0, 1) : 0;
+    const localCoherence = aliveCount > 0 ? clamp(sumCoh / aliveCount, 0, 1) : 0;
+    const meanEmpowerment = aliveCount > 0 ? clamp(sumEmp / aliveCount, 0, 1) : 0;
     const regimeLabel =
       !this.model.isLoopEnabled()
         ? "Free drift"
@@ -1460,7 +1467,7 @@ export class Level1cDidacticController {
                     : "Open flock";
 
     const metrics: RealmMetrics = {
-      aliveCount: N,
+      aliveCount,
       apexId,
       hierarchyAsymmetry,
       maxTierDepth,
@@ -1654,14 +1661,16 @@ export class Level1cDidacticController {
         bestCert = auth;
         apexId = a.id;
       }
-      if (a.maskGap > 0.16) maskingCount++;
-      sumEmp += a.empowerment;
-      sumCoh += Math.hypot(a.bx, a.by);
-      covX += a.bx;
-      covY += a.by;
-      sxx += a.bx * a.bx;
-      sxy += a.bx * a.by;
-      syy += a.by * a.by;
+      if (a.alive) {
+        if (a.maskGap > 0.16) maskingCount++;
+        sumEmp += a.empowerment;
+        sumCoh += Math.hypot(a.bx, a.by);
+        covX += a.bx;
+        covY += a.by;
+        sxx += a.bx * a.bx;
+        sxy += a.bx * a.by;
+        syy += a.by * a.by;
+      }
 
       const localZ = this.model.sampleLocalWorldFast(a.x, a.y);
       const xiWorld = clamp(Math.hypot(a.bx - localZ.zx, a.by - localZ.zy) * a.effExposure, 0, 1.5);
@@ -1669,7 +1678,7 @@ export class Level1cDidacticController {
 
       agents[i] = {
         id: a.id,
-        alive: true,
+        alive: a.alive,
         x: a.x,
         y: a.y,
         vx: a.vx,
@@ -1714,13 +1723,18 @@ export class Level1cDidacticController {
     avgIn /= Math.max(1, N);
     const hierarchyAsymmetry = clamp((maxIn - avgIn) * 3.0, 0, 1);
 
+    let aliveCountFast = 0;
+    for (let i = 0; i < N; i++) {
+      if (st.agents[i]!.alive) aliveCountFast += 1;
+    }
+
     let dimensionality = 1.0;
-    if (N >= 2) {
-      const mx = covX / N;
-      const my = covY / N;
-      const cxx = Math.max(0, sxx / N - mx * mx);
-      const cyy = Math.max(0, syy / N - my * my);
-      const cxy = sxy / N - mx * my;
+    if (aliveCountFast >= 2) {
+      const mx = covX / aliveCountFast;
+      const my = covY / aliveCountFast;
+      const cxx = Math.max(0, sxx / aliveCountFast - mx * mx);
+      const cyy = Math.max(0, syy / aliveCountFast - my * my);
+      const cxy = sxy / aliveCountFast - mx * my;
       const tr = cxx + cyy;
       const det = Math.max(0, cxx * cyy - cxy * cxy);
       const disc = Math.sqrt(Math.max(0, tr * tr - 4 * det));
@@ -1826,7 +1840,7 @@ export class Level1cDidacticController {
         by: P.patchBy,
       },
       metrics: {
-        aliveCount: N,
+        aliveCount: aliveCountFast,
         apexId,
         hierarchyAsymmetry,
         maxTierDepth: 0,
@@ -1834,8 +1848,8 @@ export class Level1cDidacticController {
         isolatedCount,
         clusterCount: 0,
         dimensionality,
-        localCoherence: N > 0 ? clamp(sumCoh / N, 0, 1) : 0,
-        meanEmpowerment: N > 0 ? clamp(sumEmp / N, 0, 1) : 0,
+        localCoherence: aliveCountFast > 0 ? clamp(sumCoh / aliveCountFast, 0, 1) : 0,
+        meanEmpowerment: aliveCountFast > 0 ? clamp(sumEmp / aliveCountFast, 0, 1) : 0,
         worldCoverage,
         regimeLabel,
       },

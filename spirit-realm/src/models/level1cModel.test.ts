@@ -45,8 +45,10 @@ import {
 } from "./level1cModel.js";
 import {
   computeNeedsKappa,
+  computeNeedsPerchFactor,
   createInitialResourceGrid,
   evalSiteYield,
+  NEEDS_DEAD_VITALITY_EPS,
   NEEDS_FORAGE_HORIZON_FRAC,
   RESOURCE_GRID_DIM,
   SOFT_SITE_THRESHOLD,
@@ -1412,5 +1414,69 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(sBin.ambNear).toBeLessThan(sNoBin.ambNear * 0.65);
     expect(sBin.inTrust - sBin.outTrust).toBeGreaterThan(0.55);
     expect(sBin.spatialSep).toBeGreaterThan(0.44);
+  });
+
+  it("Perching & variational braking: computeNeedsPerchFactor tapers with speed and needs_foraging emits exact < 1e-6 velocity gradients", () => {
+    expect(computeNeedsPerchFactor(0, 0.48)).toBe(1);
+    expect(computeNeedsPerchFactor(0.48, 0.48)).toBeLessThan(0.2);
+    expect(computeNeedsPerchFactor(0.2, 0.48)).toBeGreaterThan(computeNeedsPerchFactor(0.48, 0.48));
+
+    const m = new Level1cModel({ nAgents: 1, needsEnabled: true, cruiseSpeed: 0.48 }, 31);
+    const grid = m.state.resourceGrid;
+    grid.capacity.fill(0);
+    grid.density.fill(0);
+    grid.yieldGrid.fill(0);
+    grid.uncertainty.fill(0);
+    stampOrganicPatch(grid, 0, 0, 0.25, 0, 1);
+
+    m.configureAgent(0, { x: 0.025, y: 0.025, vx: 0.4, vy: -0.2, vitality: 0.45 });
+    m.updateGeometryAndFieldState();
+
+    const grad = m.evalTermBreakdown(0).terms.find((t) => t.id === "needs_foraging")!.grad!;
+    expect(grad.dFdvx).toBeGreaterThan(0);
+    expect(grad.dFdvy).toBeLessThan(0);
+
+    const rep = m.verifyAgentGradients(0, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
+    expect(rep.ok, `Perching FD failed: worst=${rep.worstCoord} err=${rep.maxAbsErr}`).toBe(true);
+    expect(rep.maxAbsErr).toBeLessThan(1e-6);
+  });
+
+  it("Pure metabolic starvation: barren agents deplete to vitality = 0, stay dead without respawn, and revive when Needs turns OFF", () => {
+    const m = new Level1cModel(
+      { nAgents: 4, needsEnabled: true, arenaRadius: 0.92, noiseX: 0, noiseB: 0 },
+      13,
+    );
+    const grid = m.state.resourceGrid;
+    grid.capacity.fill(0);
+    grid.density.fill(0);
+    grid.yieldGrid.fill(0);
+    grid.uncertainty.fill(0);
+    for (let i = 0; i < 4; i++) {
+      m.configureAgent(i, { vitality: 0.04, vx: 0.35, vy: 0 });
+    }
+
+    for (let s = 0; s < 160; s++) {
+      m.step(0.025);
+    }
+
+    for (const a of m.state.agents) {
+      expect(a.vitality).toBe(0);
+      expect(a.alive).toBe(false);
+      expect(a.vx).toBe(0);
+      expect(a.vy).toBe(0);
+    }
+
+    // No procreation / respawn after death
+    for (let s = 0; s < 120; s++) {
+      m.step(0.025);
+    }
+    expect(m.state.agents.every((a) => !a.alive && a.vitality === 0)).toBe(true);
+
+    // Toggling Needs OFF revives all starved agents cleanly
+    m.setParamsInPlace({ needsEnabled: false });
+    for (const a of m.state.agents) {
+      expect(a.alive).toBe(true);
+      expect(a.vitality).toBeGreaterThan(NEEDS_DEAD_VITALITY_EPS);
+    }
   });
 });

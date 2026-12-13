@@ -8,6 +8,7 @@ import {
 } from "../gpu/WebGpuLevel1cEngine.js";
 import { AGENT_STRIDE_FLOATS } from "../gpu/level1cShaders.js";
 import { computeArenaBounds } from "../models/level1cModel.js";
+import { packTagVitality } from "../models/level1cNeeds.js";
 import { beliefVecColor, beliefVecRGB, clamp } from "./colorMap.js";
 import type { ContextMenuPos } from "./ContextMenu.js";
 import { HoverTooltip, positionTooltipElement } from "./HoverTooltip.js";
@@ -1470,7 +1471,7 @@ export function RealmCanvas({
         extAgents[off + 12] = a.empowerment;
         extAgents[off + 13] = a.maskGap;
         extAgents[off + 14] = sizeCode + morph;
-        extAgents[off + 15] = tagCode;
+        extAgents[off + 15] = packTagVitality(tagCode, a.vitality ?? 0.78);
         gpuCountExt += 1;
       }
 

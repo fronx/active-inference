@@ -311,6 +311,7 @@ export interface Level1cAgentState {
   piSelf: number;
   c0: number;
   vitality: number;
+  alive: boolean;
   groupTag: string | null;
   overrides: Partial<Level1cAgentOverrides>;
 }
@@ -352,6 +353,7 @@ export class Level1cAgent implements Level1cAgentState {
   public piSelf: number;
   public c0: number;
   public vitality: number;
+  public alive: boolean;
   public groupTag: string | null;
   public overrides: Partial<Level1cAgentOverrides>;
 
@@ -396,6 +398,7 @@ export class Level1cAgent implements Level1cAgentState {
     piSelf: number;
     c0: number;
     vitality: number;
+    alive?: boolean;
     groupTag: string | null;
     overrides: Partial<Level1cAgentOverrides>;
   }) {
@@ -434,6 +437,7 @@ export class Level1cAgent implements Level1cAgentState {
     this.piSelf = init.piSelf;
     this.c0 = init.c0;
     this.vitality = init.vitality;
+    this.alive = init.alive ?? true;
     this.groupTag = init.groupTag;
     this.overrides = init.overrides;
   }

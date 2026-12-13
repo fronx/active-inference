@@ -29,6 +29,7 @@ import { collectFreeSymbols } from "../../../packages/aif-ts/src/math/expr.js";
 import { LEVEL1C_TERMS } from "../models/level1cModel.js";
 import {
   MAX_LOCAL_RESOURCE_PIXELS,
+  NEEDS_DEAD_VITALITY_EPS,
   RESOURCE_GRID_DIM,
   RESOURCE_GRID_EXACT_VEC4S,
   RESOURCE_GRID_MAX_CELLS,
@@ -125,6 +126,7 @@ fn readNeedsYield(idx: u32) -> f32 {
 export const WGSL_NEEDS_STEP_HELPERS = /* wgsl */ `
 struct NeedsStepMeta {
   cDist: f32,
+  cV: f32,
   kappaNeed: f32,
   kappaGNeed: f32,
   siteCount: u32,
@@ -155,6 +157,9 @@ fn prepareNeedsStep(
   urgency: f32,
   x: f32,
   y: f32,
+  vxN: f32,
+  vyN: f32,
+  cruiseSpeed: f32,
   gate: f32,
   actionAim: f32,
   socialResp: f32,
@@ -164,11 +169,13 @@ fn prepareNeedsStep(
 ) -> NeedsStepMeta {
   var out: NeedsStepMeta;
   let u = clamp(urgency, 0.0, 1.0);
+  let uEff = u + 2.5 * u * u * u;
   let dim = max(1u, u32(round(needs.header.y)));
   let dimI = i32(dim);
   let dimScale = max(1.0, f32(dim) / f32(RESOURCE_GRID_DIM));
   out.cDist = (NEEDS_DIST_WEIGHT / max(0.6, arenaR)) * dimScale;
-  out.kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * u) / out.cDist;
+  out.cV = 1.0 / (NEEDS_PERCH_SPEED_FRAC * max(0.08, cruiseSpeed));
+  out.kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * uEff) / out.cDist;
   out.kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u * u;
   out.siteCount = 0u;
   out.intake = 0.0;
@@ -184,7 +191,8 @@ fn prepareNeedsStep(
   let minX = max(0, gxC - sten);
   let maxX = min(dimI - 1, gxC + sten);
   let contactR = 1.35 * cellSize;
-  let siteWork = (0.35 + 0.65 * clamp(gate, 0.0, 1.0)) * (0.4 + 0.6 * clamp(actionAim, 0.0, 1.0));
+  let perch = exp(-clamp(0.5 * out.cV * out.cV * (vxN * vxN + vyN * vyN), 0.0, 20.0));
+  let siteWork = (0.35 + 0.65 * clamp(gate, 0.0, 1.0)) * (0.4 + 0.6 * clamp(actionAim, 0.0, 1.0)) * perch;
 
   var intake: f32 = 0.0;
 
@@ -249,8 +257,22 @@ struct Agent {
   posVel: vec4<f32>,       // x, y, vx, vy
   beliefSpeech: vec4<f32>, // bx, by, sx, sy
   anchorMeta: vec4<f32>,   // b0x, b0y, sigma2, gateLogit
-  stateTag: vec4<f32>,     // empowerment, maskGap, geomExposure, groupTag (0=def,1=cult,2=main,3=out)
+  stateTag: vec4<f32>,     // empowerment, maskGap, geomExposure, packTagVitality(groupTag, vitality)
 };
+
+fn packTagVitality(tag: f32, vit: f32) -> f32 {
+  let t = clamp(floor(max(0.0, tag) + 0.5), 0.0, 3.0);
+  return t * 4.0 + clamp(vit, 0.0, 1.0);
+}
+
+fn unpackGroupTag(v: f32) -> f32 {
+  return clamp(floor(max(0.0, v + 1e-4) * 0.25), 0.0, 3.0);
+}
+
+fn unpackVitality(v: f32) -> f32 {
+  let tagBase = unpackGroupTag(v) * 4.0;
+  return clamp(v - tagBase, 0.0, 1.0);
+}
 
 fn sigmoid(x: f32) -> f32 {
   let xc = clamp(x, -16.0, 16.0);
@@ -329,6 +351,8 @@ fn clear_and_count(@builtin(global_invocation_id) gid: vec3<u32>) {
   atomicAdd(&cellCounts[c], 1u);
 
   // Bilinear fixed-point splat of enacted work (C, Sx, Sy) onto 64x64 mutable world field
+  let needsEnabled = (sim.u0.z & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u;
+  let isDead = needsEnabled && (unpackVitality(a.stateTag.w) <= ${wgslF32(NEEDS_DEAD_VITALITY_EPS)});
   let etaW = sim.f5.x;
   let sigma2 = clamp(a.anchorMeta.z, 0.015, 0.9);
   let gate = sigmoid(a.anchorMeta.w);
@@ -336,7 +360,7 @@ fn clear_and_count(@builtin(global_invocation_id) gid: vec3<u32>) {
   let actionAim = 1.0 / (1.0 + sigma2 / 0.3);
   let baseC = etaW * geomExp * gate * actionAim / max(sim.f11.z, 1e-4);
 
-  if (baseC > 1e-5) {
+  if (!isDead && baseC > 1e-5) {
     let invSpan = 1.0 / max(2.0 * halfExt, 1e-4);
     let gxF = clamp((a.posVel.x + halfExt) * invSpan * f32(FIELD_DIM) - 0.5, 0.0, f32(FIELD_DIM - 1u));
     let gyF = clamp((a.posVel.y + halfExt) * invSpan * f32(FIELD_DIM) - 0.5, 0.0, f32(FIELD_DIM - 1u));
@@ -375,6 +399,204 @@ fn clear_and_count(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicAdd(&fieldAccum[idx11], i32(round(clamp(w11, 0.0, 2000.0) * FIELD_ATOMIC_SCALE)));
     atomicAdd(&fieldAccum[idx11 + 1u], i32(round(clamp(w11 * sx, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
     atomicAdd(&fieldAccum[idx11 + 2u], i32(round(clamp(w11 * sy, -2000.0, 2000.0) * FIELD_ATOMIC_SCALE)));
+  }
+}
+`;
+
+// ---------------------------------------------------------------------------
+// 2b. Swarm GPU Resource Grid Grazing & Observation Splat + Cell Advance
+// ---------------------------------------------------------------------------
+export const SPLAT_NEEDS_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+${WGSL_NEEDS_UNIFORMS}
+${WGSL_LEVEL1C_CONSTANTS}
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read> agentsIn: array<Agent>;
+@group(0) @binding(2) var<storage, read> needs: NeedsUniforms;
+@group(0) @binding(3) var<storage, read_write> needsAccum: array<atomic<u32>>;
+
+@compute @workgroup_size(${WG_SIZE})
+fn splat_needs(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  let count = sim.u0.x;
+  if (i >= count) {
+    return;
+  }
+  if (needs.header.x <= 0.5) {
+    return;
+  }
+
+  let a = agentsIn[i];
+  let vit = unpackVitality(a.stateTag.w);
+  if (vit <= NEEDS_DEAD_VITALITY_EPS) {
+    return;
+  }
+
+  let dt = sim.f0.x;
+  if (dt <= 0.0) {
+    return;
+  }
+
+  let dim = max(1u, u32(round(needs.header.y)));
+  let dimI = i32(dim);
+  let halfExt = max(0.25, needs.header.z);
+  let cellSize = (2.0 * halfExt) / f32(dim);
+  let dimScale = max(1.0, f32(dim) / f32(RESOURCE_GRID_DIM));
+  let arenaR = max(0.5, sim.f0.z);
+
+  let beakR = 1.25 * cellSize;
+  let obsR = 2.0 * cellSize;
+  let coopR = max(3.0 * cellSize, (0.16 * (arenaR / 0.92)) / dimScale);
+  let coopSpan = min(6, i32(ceil(max(coopR, obsR) / cellSize)));
+
+  let ax = a.posVel.x;
+  let ay = a.posVel.y;
+  let velScale = max(0.5, sim.f9.w);
+  let vxN = a.posVel.z / velScale;
+  let vyN = a.posVel.w / velScale;
+  let cV = 1.0 / (NEEDS_PERCH_SPEED_FRAC * max(0.08, sim.f8.z));
+  let perch = exp(-clamp(0.5 * cV * cV * (vxN * vxN + vyN * vyN), 0.0, 20.0));
+
+  let sigma2 = clamp(a.anchorMeta.z, MIN_SIG2, MAX_SIG2);
+  let gate = clamp(sigmoid(a.anchorMeta.w), 1e-5, 1.0 - 1e-5);
+  let actionAim = 1.0 / (1.0 + sigma2 / SIGMA_REF2);
+  let work = (0.35 + 0.65 * gate) * (0.4 + 0.6 * actionAim) * perch;
+  if (work <= 1e-5) {
+    return;
+  }
+
+  let gxC = clamp(i32(floor((ax + halfExt) / cellSize)), 0, dimI - 1);
+  let gyC = clamp(i32(floor((ay + halfExt) / cellSize)), 0, dimI - 1);
+  let minY = max(0, gyC - coopSpan);
+  let maxY = min(dimI - 1, gyC + coopSpan);
+  let minX = max(0, gxC - coopSpan);
+  let maxX = min(dimI - 1, gxC + coopSpan);
+
+  for (var gy: i32 = minY; gy <= maxY; gy = gy + 1) {
+    let cy = -halfExt + (f32(gy) + 0.5) * cellSize;
+    let dy = ay - cy;
+    let rowOff = u32(gy) * dim;
+    for (var gx: i32 = minX; gx <= maxX; gx = gx + 1) {
+      let cx = -halfExt + (f32(gx) + 0.5) * cellSize;
+      let dx = ax - cx;
+      let dist = length(vec2<f32>(dx, dy));
+      let idx = rowOff + u32(gx);
+      if (dist < obsR) {
+        let obsF = 0.35 + 0.65 * (1.0 - dist / obsR);
+        atomicMax(&needsAccum[idx * 2u + 1u], u32(round(clamp(obsF, 0.0, 1.0) * 1024.0)));
+      }
+      let dVal = needs.density[idx];
+      if (abs(dVal) <= 0.01) {
+        continue;
+      }
+      if (dVal > 0.0) {
+        if (dist < beakR) {
+          let w = work * (0.25 + 0.75 * (1.0 - dist / beakR));
+          atomicAdd(&needsAccum[idx * 2u], u32(round(clamp(w, 0.0, 16.0) * 1024.0)));
+        }
+      } else if (dist < coopR) {
+        let w = work * (0.30 + 0.70 * (1.0 - dist / coopR));
+        atomicAdd(&needsAccum[idx * 2u], u32(round(clamp(w, 0.0, 16.0) * 1024.0)));
+      }
+    }
+  }
+}
+`;
+
+export const STEP_RESOURCE_GRID_WGSL = /* wgsl */ `
+${WGSL_COMMON_STRUCTS}
+${WGSL_NEEDS_UNIFORMS}
+${WGSL_LEVEL1C_CONSTANTS}
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read_write> needs: NeedsUniforms;
+@group(0) @binding(2) var<storage, read> needsMeta: array<f32>;
+@group(0) @binding(3) var<storage, read_write> needsAccum: array<u32>;
+
+@compute @workgroup_size(${WG_SIZE})
+fn step_resource_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let dim = max(1u, u32(round(needs.header.y)));
+  if (idx >= dim * dim || needs.header.x <= 0.5) {
+    return;
+  }
+
+  let rawWInt = needsAccum[idx * 2u];
+  let obsInt = needsAccum[idx * 2u + 1u];
+  needsAccum[idx * 2u] = 0u;
+  needsAccum[idx * 2u + 1u] = 0u;
+
+  let dt = sim.f0.x;
+  if (dt <= 0.0) {
+    return;
+  }
+
+  let inArena = needsMeta[RESOURCE_GRID_MAX_CELLS + idx] > 0.5;
+  if (!inArena) {
+    needs.yieldGrid[idx] = 0.0;
+    return;
+  }
+
+  let capVal = needsMeta[idx];
+  let obsFrac = f32(obsInt) * (1.0 / 1024.0);
+  if (abs(capVal) <= 0.01) {
+    var uVal = clamp(needs.yieldGrid[idx], 0.0, 1.0);
+    if (obsInt > 0u) {
+      uVal = max(0.0, uVal - NEEDS_OBS_CLEAR_RATE * obsFrac * dt);
+    }
+    if (uVal < 1.0) {
+      uVal = min(1.0, uVal + NEEDS_UNCERTAINTY_RECOVER_RATE * dt);
+    }
+    needs.yieldGrid[idx] = uVal;
+    return;
+  }
+
+  let isStubborn = capVal < 0.0;
+  let capMag = abs(capVal);
+  let curD = needs.density[idx];
+  let mag = abs(curD);
+  let rawW = f32(rawWInt) * (1.0 / 1024.0);
+  let count = max(1u, sim.u0.x);
+  let popNorm = select(1.0, min(1.0, 24.0 / f32(count)), count > 24u);
+
+  if (mag > 0.01 && rawW > 1e-4) {
+    let effW = rawW * popNorm;
+    let thresh = select(SOFT_SITE_THRESHOLD, STUBBORN_SITE_THRESHOLD, isStubborn);
+    let malleability = 0.2 + 1.4 * clamp(sim.f5.x, 0.0, 1.5);
+    let effWork = effW * malleability;
+    var yFrac: f32 = 0.0;
+    if (effWork > 1e-6) {
+      let wn = exp(HILL_EXPONENT * log(max(effWork, 1e-6)));
+      let kn = exp(HILL_EXPONENT * log(max(thresh, 0.05)));
+      yFrac = wn / max(wn + kn, 1e-8);
+    }
+    let drainCell = select(0.45, 0.30, isStubborn) * yFrac * min(2.2, effW) * dt;
+    let nextMag = mag - drainCell;
+    if (nextMag <= 0.02) {
+      needs.density[idx] = 0.0;
+      needs.yieldGrid[idx] = 0.0;
+    } else {
+      needs.density[idx] = select(nextMag, -nextMag, isStubborn);
+      needs.yieldGrid[idx] = yFrac;
+    }
+  } else {
+    if (mag < capMag) {
+      let nextMag = min(capMag, mag + NEEDS_REGROW_RATE * dt);
+      needs.density[idx] = select(nextMag, -nextMag, isStubborn);
+    }
+    if (abs(needs.density[idx]) > 0.01) {
+      needs.yieldGrid[idx] = 0.0;
+    } else {
+      var uVal = clamp(needs.yieldGrid[idx], 0.0, 1.0);
+      if (obsInt > 0u) {
+        uVal = max(0.0, uVal - NEEDS_OBS_CLEAR_RATE * obsFrac * dt);
+      }
+      if (uVal < 1.0) {
+        uVal = min(1.0, uVal + NEEDS_UNCERTAINTY_RECOVER_RATE * dt);
+      }
+      needs.yieldGrid[idx] = uVal;
+    }
   }
 }
 `;
@@ -1115,6 +1337,7 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let loopEnabled = (flags & ${SIM_FLAG_LOOP_ENABLED}u) != 0u;
   let commCut = (flags & ${SIM_FLAG_COMM_CUT}u) != 0u;
   let patchActive = (flags & ${SIM_FLAG_PATCH_ACTIVE}u) != 0u;
+  let needsEnabled = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
 
   var x = a.posVel.x;
   var y = a.posVel.y;
@@ -1128,11 +1351,23 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   var b0y = a.anchorMeta.y;
   var sigma2 = clamp(a.anchorMeta.z, MIN_SIG2, MAX_SIG2);
   var gateLogit = clamp(a.anchorMeta.w, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
-  var groupTag = a.stateTag.w;
+  var groupTag = unpackGroupTag(a.stateTag.w);
+  let prevVitality = select(select(0.78, 0.62, count == 1u), unpackVitality(a.stateTag.w), needsEnabled);
 
   // Clear cult/mainstream group tags on glide into a uniform regime (preserve user outsiders = 3.0)
   if ((flags & ${SIM_FLAG_CLEAR_GROUPS}u) != 0u && (groupTag > 0.5 && groupTag < 2.5)) {
     groupTag = 0.0;
+  }
+
+  // Metabolic death when Needs ON: dead agents stay inert with zero velocity and vitality = 0.0.
+  if (needsEnabled && prevVitality <= NEEDS_DEAD_VITALITY_EPS) {
+    agentsOut[i] = Agent(
+      vec4<f32>(x, y, 0.0, 0.0),
+      vec4<f32>(bx, by, sx, sy),
+      vec4<f32>(b0x, b0y, sigma2, gateLogit),
+      vec4<f32>(0.0, a.stateTag.y, a.stateTag.z, packTagVitality(groupTag, 0.0)),
+    );
+    return;
   }
 
   // One-shot didactic events (Shock / Expose leader)
@@ -1203,8 +1438,11 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var k: u32 = phase; k < cLen && visited < MAX_NEIGHBORS; k = k + step) {
           let j = cStart + k;
           if (j == i) { continue; }
-          visited = visited + 1u;
           let b = agentsSorted[j];
+          if (needsEnabled && unpackVitality(b.stateTag.w) <= NEEDS_DEAD_VITALITY_EPS) {
+            continue;
+          }
+          visited = visited + 1u;
           let dx = x - b.posVel.x;
           let dy = y - b.posVel.y;
           let d2 = dx * dx + dy * dy;
@@ -1251,7 +1489,7 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
       vec4<f32>(x, y, nvx, nvy),
       vec4<f32>(bx, by, sx, sy),
       vec4<f32>(b0x, b0y, sigma2, gateLogit),
-      vec4<f32>(a.stateTag.x, a.stateTag.y, a.stateTag.z, groupTag),
+      vec4<f32>(a.stateTag.x, a.stateTag.y, a.stateTag.z, packTagVitality(groupTag, select(0.78, prevVitality, needsEnabled))),
     );
     return;
   }
@@ -1315,9 +1553,12 @@ ${SPARSE_GPU_LOCAL_BELIEF_WGSL}
       for (var k: u32 = phase; k < cLen && visited < MAX_NEIGHBORS; k = k + step) {
         let j = cStart + k;
         if (j == i) { continue; }
+        let b = agentsSorted[j];
+        if (needsEnabled && unpackVitality(b.stateTag.w) <= NEEDS_DEAD_VITALITY_EPS) {
+          continue;
+        }
         visited = visited + 1u;
 
-        let b = agentsSorted[j];
         let dx = x - b.posVel.x;
         let dy = y - b.posVel.y;
         let d2 = dx * dx + dy * dy;
@@ -1392,7 +1633,7 @@ ${SPARSE_GPU_PEER_SOCIAL_WGSL}
         socialDfy = socialDfy + dKSoc * dy;
 
         // Social responsiveness R_soc (how strongly peer j listens to i)
-        let bp = resolveAgentParams(b.stateTag.w);
+        let bp = resolveAgentParams(unpackGroupTag(b.stateTag.w));
         let dbJIx = b.beliefSpeech.x - sx;
         let dbJIy = b.beliefSpeech.y - sy;
         let errBJI = 0.5 * bp.piBms * (dbJIx * dbJIx + dbJIy * dbJIy);
@@ -1436,9 +1677,9 @@ ${SPARSE_GPU_RSOC_WGSL}
   let speechPrec = ap.piAuth + (ap.piConformity * INV_Z0) * effSumKW;
   let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
   let needsEnabled = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
-  let urgency = select(0.0, clamp(0.65 - 0.35 * clamp(a.stateTag.x, 0.0, 1.0), 0.25, 0.70), needsEnabled);
+  let urgency = select(0.0, clamp(1.0 - prevVitality, 0.0, 1.0), needsEnabled);
   let baseVPref = sim.f8.z * velScale * actionAim * authJacobian;
-  let vPref = select(baseVPref, baseVPref * clamp(1.0 - urgency, 0.0, 1.0), needsEnabled);
+  let vPref = baseVPref;
 
   // 7. Kinetic self-propulsion speed well (auto-derived from LEVEL1C_TERMS)
 ${SPARSE_GPU_LOCAL_SPEED_WGSL}
@@ -1509,6 +1750,7 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
 
   // 10b. Opt-in Needs foraging layer (auto-derived from LEVEL1C_TERMS, scope: "sites")
   var needsIntake: f32 = 0.0;
+  var vitalityOut: f32 = select(0.78, prevVitality, needsEnabled);
   if (needsEnabled) {
     var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     var siteY: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
@@ -1518,6 +1760,9 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
       urgency,
       x,
       y,
+      vxN,
+      vyN,
+      sim.f8.z,
       gate,
       actionAim,
       rSocSum,
@@ -1526,11 +1771,16 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
       &siteReward,
     );
     let cDist = prep.cDist;
+    let cV = prep.cV;
     let kappaNeed = prep.kappaNeed;
     let kappaGNeed = prep.kappaGNeed;
     let siteCount = prep.siteCount;
     needsIntake = prep.intake;
 ${SPARSE_GPU_SITE_TERMS_WGSL}
+    let cruiseDen = max(0.08, sim.f8.z);
+    let speedFrac = length(vec2<f32>(vxN, vyN)) / cruiseDen;
+    let drain = 0.02 + 0.014 * min(2.0, speedFrac);
+    vitalityOut = clamp(prevVitality + dt * (needsIntake - drain), 0.0, 1.0);
   }
 
   // ---- Synchronous Gradient-Descent State Integration ----
@@ -1609,7 +1859,7 @@ ${SPARSE_GPU_SITE_TERMS_WGSL}
     vec4<f32>(xNext, yNext, vxNext, vyNext),
     vec4<f32>(bxNext, byNext, sxNext, syNext),
     vec4<f32>(b0xNext, b0yNext, sig2Next, gateLogitNext),
-    vec4<f32>(empowerment, maskGapNext, geomExp, groupTag),
+    vec4<f32>(empowerment, maskGapNext, geomExp, packTagVitality(groupTag, vitalityOut)),
   );
 }
 `;
@@ -2036,6 +2286,9 @@ fn vs_agents(
   let worldScale = max(ren.r1.x, 1e-4);
 
   let emp = clamp(a.stateTag.x, 0.0, 1.0);
+  let agentTag = unpackGroupTag(a.stateTag.w);
+  let agentVit = unpackVitality(a.stateTag.w);
+  let isDead = agentVit <= ${wgslF32(NEEDS_DEAD_VITALITY_EPS)};
   let baseR = ren.r2.x;
   let vx = a.posVel.z;
   let vy = a.posVel.w;
@@ -2048,7 +2301,7 @@ fn vs_agents(
   let tagZ = a.stateTag.z;
   var wingMorph = smoothstep(0.05, 0.24, speed);
   var corePx = baseR * (0.88 + 0.30 * emp);
-  var ringOut = vec4<f32>(0.0, 0.0, -1.0, 0.0);
+  var ringOut = vec4<f32>(0.0, 0.0, -1.0, agentVit);
   if (tagZ > 1.5) {
     let rem = tagZ - 2.0;
     if (rem >= 3.5) {
@@ -2073,7 +2326,7 @@ fn vs_agents(
     } else {
       corePx = baseR * (0.94 + 0.16 * emp);
     }
-    ringOut = vec4<f32>(rm.x, f32(metaBits | select(0u, 2u, isApex)), rm.z, rm.w);
+    ringOut = vec4<f32>(rm.x, f32(metaBits | select(0u, 2u, isApex)), rm.z, agentVit);
   }
 
   let haloMult = select(2.08, 1.65, corePx < 2.6);
@@ -2083,8 +2336,9 @@ fn vs_agents(
   let cx = vpCx + a.posVel.x * worldScale;
   let cy = vpCy + a.posVel.y * worldScale;
 
-  // Frustum cull offscreen instances by collapsing degenerate quad
-  let offscreen = (cx + quadHalfPx < 0.0) || (cx - quadHalfPx > vw) ||
+  // Frustum cull offscreen or dead instances by collapsing degenerate quad
+  let offscreen = isDead ||
+                  (cx + quadHalfPx < 0.0) || (cx - quadHalfPx > vw) ||
                   (cy + quadHalfPx < 0.0) || (cy - quadHalfPx > vh);
 
   var vOut: VsOut;
@@ -2108,7 +2362,7 @@ fn vs_agents(
     sigmoid(a.anchorMeta.w)
   );
   vOut.radiusPx = corePx;
-  vOut.headingMorph = vec4<f32>(cosH, sinH, wingMorph, a.stateTag.w);
+  vOut.headingMorph = vec4<f32>(cosH, sinH, wingMorph, agentTag);
   vOut.ringInfo = ringOut;
   return vOut;
 }
@@ -2173,14 +2427,15 @@ fn fs_agents(vIn: VsOut) -> @location(0) vec4<f32> {
   let gate = vIn.agentMeta.w;
 
   // Micro-dot LOD when zoomed far out on 100k-1M crowds (maintains 80+ FPS)
+  let vitFade = clamp(0.32 + 0.68 * clamp(vIn.ringInfo.w / 0.35, 0.0, 1.0), 0.32, 1.0);
   let detailT = clamp((rPx - 2.2) / 3.2, 0.0, 1.0);
   if (detailT < 0.02) {
     let softGlow = exp(-d * d * 1.9);
     let coreDot = 1.0 - smoothstep(0.65, 1.15, d);
     let densityFade = clamp(0.88 - 0.14 * log(max(ren.r2.y / 10000.0, 1.0)), 0.42, 0.92);
     let maskTint = mix(beliefCol, vec3<f32>(0.753, 0.518, 0.988), smoothstep(0.16, 0.48, maskGap) * 0.45);
-    let col = mix(maskTint * (0.92 + 0.25 * emp), vec3<f32>(1.0), coreDot * 0.14);
-    let alpha = clamp((coreDot * 0.88 + softGlow * 0.28 * (0.7 + 0.6 * emp)) * densityFade, 0.0, 0.96);
+    let col = mix(maskTint * (0.92 + 0.25 * emp), vec3<f32>(1.0), coreDot * 0.14) * vitFade;
+    let alpha = clamp((coreDot * 0.88 + softGlow * 0.28 * (0.7 + 0.6 * emp)) * densityFade * vitFade, 0.0, 0.96);
     if (alpha < 0.015) { discard; }
     return vec4<f32>(col, alpha);
   }
@@ -2543,6 +2798,8 @@ fn fs_labels(in: LabelVsOut) -> @location(0) vec4<f32> {
 export const LEVEL1C_WGSL_SHADERS = {
   clearHash: CLEAR_HASH_WGSL,
   countSplat: COUNT_SPLAT_WGSL,
+  splatNeeds: SPLAT_NEEDS_WGSL,
+  stepResourceGrid: STEP_RESOURCE_GRID_WGSL,
   prefixSumLocal: PREFIX_SUM_LOCAL_WGSL,
   prefixSumBlocks: PREFIX_SUM_BLOCKS_WGSL,
   prefixSumAdd: PREFIX_SUM_ADD_WGSL,

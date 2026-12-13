@@ -41,6 +41,7 @@ import {
   NEEDS_UNIFORM_FLOATS,
   packDenseNeedsUniforms,
   packNeedsUniforms,
+  packTagVitality,
   recommendedResourceGridDim,
   RESOURCE_GRID_DIM,
   RESOURCE_GRID_EXACT_MAX_CELLS,
@@ -48,6 +49,8 @@ import {
   RESOURCE_GRID_MAX_CELLS,
   RESOURCE_GRID_MAX_DIM,
   stepResourceGrid,
+  unpackGroupTagCode,
+  unpackTagVitality,
 } from "../models/level1cNeeds.js";
 import {
   DENSE_WG_SIZE,
@@ -149,6 +152,8 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(LEVEL1C_WGSL_SHADERS.prefixSumAdd).toContain("fn prefix_sum_add(");
     expect(LEVEL1C_WGSL_SHADERS.scatterSort).toContain("fn scatter_sort(");
     expect(LEVEL1C_WGSL_SHADERS.stepWorldField).toContain("fn step_world_field(");
+    expect(LEVEL1C_WGSL_SHADERS.splatNeeds).toContain("fn splat_needs(");
+    expect(LEVEL1C_WGSL_SHADERS.stepResourceGrid).toContain("fn step_resource_grid(");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("fn step_agents(");
     expect(LEVEL1C_WGSL_SHADERS.extractSubsample).toContain("fn extract_subsample(");
     expect(LEVEL1C_WGSL_SHADERS.renderField).toContain("fn vs_field(");
@@ -189,6 +194,8 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(LEVEL1C_WGSL_SHADERS.renderField).toContain("fn sdRoundedRect(");
     expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).not.toMatch(/\bpow\(/);
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).not.toMatch(/\bpow\(/);
+    expect(LEVEL1C_WGSL_SHADERS.splatNeeds).not.toMatch(/\bpow\(/);
+    expect(LEVEL1C_WGSL_SHADERS.stepResourceGrid).not.toMatch(/\bpow\(/);
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).not.toMatch(/\bpow\(/);
     expect(LEVEL1C_WGSL_SHADERS.renderField).not.toMatch(/\bpow\(/);
 
@@ -200,26 +207,40 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
       indexVar: "sIdx",
       maxItems: MAX_LOCAL_RESOURCE_PIXELS,
       constants: LEVEL1C_TERMS.needs_foraging.constants,
-      vectors: { x_i: { x: "x", y: "y" }, x_s: { x: "xs", y: "ys" } },
-      wrt: ["x", "y", "g_i"],
+      vectors: {
+        x_i: { x: "x", y: "y" },
+        x_s: { x: "xs", y: "ys" },
+        v_i: { x: "vxN", y: "vyN" },
+      },
+      wrt: ["x", "y", "vxN", "vyN", "g_i"],
       symbolMap: {
         x: "x",
         y: "y",
+        vxN: "vxN",
+        vyN: "vyN",
         xs: "siteX[sIdx]",
         ys: "siteY[sIdx]",
         R_s: "siteReward[sIdx]",
         c_dist: "cDist",
+        c_v: "cV",
         g_i: "gate",
         kappa_need: "kappaNeed",
         kappa_g_need: "kappaGNeed",
       },
       energyTarget: "acc.totalF",
-      gradTargets: { x: "acc.dFdx", y: "acc.dFdy", g_i: "dFdg" },
+      gradTargets: {
+        x: "acc.dFdx",
+        y: "acc.dFdy",
+        vxN: "acc.dFdvx",
+        vyN: "acc.dFdvy",
+        g_i: "dFdg",
+      },
       tempPrefix: "_tsite_",
       context: "webgpuEngine.test.ts :: sites/needs_foraging",
     });
     expect(dynamicSiteWgsl).not.toMatch(/\bpow\(/);
     expect(dynamicSiteWgsl).toContain("for (var sIdx");
+    expect(dynamicSiteWgsl).toContain("acc.dFdvx = acc.dFdvx +");
     expect(dynamicSiteWgsl).toContain("dFdg = dFdg +");
 
     // Declarative SimUniforms & single-source constants from constants.ts
@@ -748,5 +769,15 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     );
     expect(ren[26]).toBeCloseTo(bExact.halfX, 4);
     expect(ren[27]).toBeCloseTo(bExact.halfY, 4);
+  });
+
+  it("round-trips packTagVitality / unpackGroupTagCode / unpackTagVitality cleanly across tags 0..3", () => {
+    for (const tag of [0, 1, 2, 3]) {
+      for (const vit of [0, 0.001, 0.25, 0.5, 0.78, 1.0]) {
+        const packed = packTagVitality(tag, vit);
+        expect(unpackGroupTagCode(packed)).toBe(tag);
+        expect(unpackTagVitality(packed)).toBeCloseTo(vit, 5);
+      }
+    }
   });
 });

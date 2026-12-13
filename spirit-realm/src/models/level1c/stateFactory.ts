@@ -265,6 +265,12 @@ export function applyParamsInPlace(
     patch.needsEnabled !== undefined &&
     Boolean(patch.needsEnabled) !== Boolean(prev.needsEnabled)
   ) {
+    const initVit =
+      state.agents.length === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
+    for (const a of state.agents) {
+      a.alive = true;
+      a.vitality = initVit;
+    }
     if (next.needsEnabled) {
       state.resourceGrid = createInitialResourceGrid(
         next.arenaRadius,
@@ -272,11 +278,6 @@ export function applyParamsInPlace(
         next.arenaAspect,
         recommendedResourceGridDim(state.agents.length, next.arenaRadius, next.arenaAspect),
       );
-      const initVit =
-        state.agents.length === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
-      for (const a of state.agents) {
-        a.vitality = initVit;
-      }
     }
   } else if (next.needsEnabled) {
     const nextBounds = computeArenaBounds(next.arenaRadius, next.arenaAspect);

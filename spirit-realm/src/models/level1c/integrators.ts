@@ -31,11 +31,13 @@ import {
 import { exactBernoulliKLLogitGradW } from "../../../../packages/aif-ts/src/spatial/sparseChannel.js";
 import {
   MAX_LOCAL_RESOURCE_PIXELS,
+  NEEDS_DEAD_VITALITY_EPS,
   RESOURCE_STENCIL_HALF,
   computeNeedsAgentWork,
   computeNeedsCellWeight,
   computeNeedsKappa,
   computeNeedsLaplaceTerms,
+  computeNeedsPerchPrecision,
   computeNeedsPixelReward,
   createInitialResourceGrid,
   recommendedResourceGridDim,
@@ -119,14 +121,12 @@ function compileDualDomainJS<TFn extends (...args: never[]) => void>(
   };
 }
 
-/** Shared helper computing target speed (scaled by vitality when Needs are enabled). */
+/** Shared helper computing preferred cruising speed from cognitive/authorship precision. */
 export function computeAgentTargetSpeed(
   a: Level1cAgentState,
   P: Level1cParams,
 ): number {
-  const baseVPref = P.cruiseSpeed * a.actionAim * a.authJacobian;
-  if (!P.needsEnabled) return baseVPref;
-  return baseVPref * clamp(a.vitality, 0, 1);
+  return P.cruiseSpeed * a.actionAim * a.authJacobian;
 }
 
 /**
@@ -339,6 +339,7 @@ export class Level1cRuntime {
       P: Level1cParams,
       gVal: number,
       cDist: number,
+      cV: number,
       kappaNeed: number,
       kappaGNeed: number,
       siteCount: number,
@@ -352,6 +353,7 @@ export class Level1cRuntime {
       P: Level1cParams,
       gVal: number,
       cDist: number,
+      cV: number,
       kappaNeed: number,
       kappaGNeed: number,
       siteCount: number,
@@ -730,6 +732,7 @@ export class Level1cRuntime {
       P: Level1cParams,
       gVal: number,
       cDist: number,
+      cV: number,
       kappaNeed: number,
       kappaGNeed: number,
       siteCount: number,
@@ -751,6 +754,7 @@ export class Level1cRuntime {
       ys: "siteY[sIdx]",
       R_s: "siteR[sIdx]",
       c_dist: "cDist",
+      c_v: "cV",
       kappa_need: "kappaNeed",
       kappa_g_need: "kappaGNeed",
     };
@@ -772,6 +776,7 @@ export class Level1cRuntime {
               "P",
               "gVal",
               "cDist",
+              "cV",
               "kappaNeed",
               "kappaGNeed",
               "siteCount",
@@ -1042,7 +1047,7 @@ export class Level1cRuntime {
         pk[rowI + i] = 0;
         for (let j = i + 1; j < n; j++) {
           const aj = agents[j]!;
-          const k = Math.exp(-ai.pos.distSqTo(aj.pos) * inv2rs2);
+          const k = ai.alive && aj.alive ? Math.exp(-ai.pos.distSqTo(aj.pos) * inv2rs2) : 0;
           pk[rowI + j] = k;
           pk[j * n + i] = k;
         }
@@ -1051,6 +1056,17 @@ export class Level1cRuntime {
 
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
+      if (!a.alive) {
+        this.dGeomDx[i] = 0;
+        this.dGeomDy[i] = 0;
+        a.geomExposure = 1;
+        a.effExposure = 0;
+        a.actionAim = 0;
+        a.totalBeliefPrec = Math.max(1e-4, a.piSelf);
+        a.authJacobian = 1;
+        a.vPref = 0;
+        continue;
+      }
       const { geomExp, dGeomExpDx, dGeomExpDy } = evalHorizonTransmittance(
         this.state,
         i,
@@ -1066,7 +1082,7 @@ export class Level1cRuntime {
           const pk = this.pairK!;
           const rowOff = i * n;
           for (let j = 0; j < n; j++) {
-            if (j === i) continue;
+            if (j === i || !agents[j]!.alive) continue;
             sumKW += pk[rowOff + j]! * ch.weights[rowOff + j]!;
           }
         } else {
@@ -1077,7 +1093,7 @@ export class Level1cRuntime {
           for (let s = 0; s < cap; s++) {
             const slotIdx = base + s;
             const j = sp.slotPeer[slotIdx]!;
-            if (j === -1) continue;
+            if (j === -1 || !agents[j]!.alive) continue;
             const d2 = a.pos.distSqTo(agents[j]!.pos);
             if (d2 < kernel.cutoffRadius2) {
               sumKW += kernel.eval(d2) * sp.slotW[slotIdx]!;
@@ -1111,6 +1127,12 @@ export class Level1cRuntime {
 
     for (let k = 0; k < n; k++) {
       const ak = agents[k]!;
+      if (!ak.alive) {
+        this.state.agentRefX[k] = ak.x;
+        this.state.agentRefY[k] = ak.y;
+        this.state.agentRefBaseC[k] = 0;
+        continue;
+      }
       const baseC = P.etaW * ak.effExposure * ak.actionAim;
       this.state.agentRefX[k] = ak.x;
       this.state.agentRefY[k] = ak.y;
@@ -1161,6 +1183,15 @@ export class Level1cRuntime {
 
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
+      if (!a.alive) {
+        a.worldResp = 0;
+        a.socialResp = 0;
+        a.responsiveness = 0;
+        a.empowerment = 0;
+        a.agencyDeficit = 0;
+        a.vPref = 0;
+        continue;
+      }
       const baseCi = this.state.agentRefBaseC[i]!;
       let rwSum = 0;
 
@@ -1218,6 +1249,7 @@ export class Level1cRuntime {
           for (let j = 0; j < n; j++) {
             if (j === i) continue;
             const b = agents[j]!;
+            if (!b.alive) continue;
             const K = pk[i * n + j]!;
             const wji = ch.weights[j * n + i]!;
             const respJI = level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2);
@@ -1230,11 +1262,12 @@ export class Level1cRuntime {
           const kernel = this.state.socialKernel!;
           const sp = this.state.sparseChannel!;
           idx.forEachNeighbor(i, this.state.posX, this.state.posY, kernel.cutoffRadius, (j, _dx, _dy, d2) => {
+            const b = agents[j]!;
+            if (!b.alive) return;
             const K = kernel.eval(d2);
             if (K <= 0) return;
             const wji = sp.lookupWeight(j, i, 0);
             if (wji <= 0) return;
-            const b = agents[j]!;
             const respJI = level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2);
             rsAcc.h = 0;
             this.kRSocEnergy(K, b, wji, respJI, rsAcc);
@@ -1327,14 +1360,17 @@ export class Level1cRuntime {
     while (this.siteSamples.length < n) {
       this.siteSamples.push({ x: 0, y: 0, work: 0 });
     }
-    this.siteSamples.length = n;
+    let aliveSamples = 0;
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
-      const sample = this.siteSamples[i]!;
+      if (!a.alive) continue;
+      const sample = this.siteSamples[aliveSamples]!;
       sample.x = a.x;
       sample.y = a.y;
-      sample.work = computeNeedsAgentWork(a.actionAim, a.gate);
+      sample.work = computeNeedsAgentWork(a.actionAim, a.gate, a.vel.norm(), P.cruiseSpeed);
+      aliveSamples += 1;
     }
+    this.siteSamples.length = aliveSamples;
     if (this.state.resourceGrid.dim === 0) {
       this.state.resourceGrid = createInitialResourceGrid(
         P.arenaRadius,
@@ -1362,6 +1398,7 @@ export class Level1cRuntime {
       this.state.params.arenaRadius,
       dim,
     );
+    const cV = computeNeedsPerchPrecision(cruiseSpeed);
     const cellW = computeNeedsCellWeight(cellSize, cDist);
     const scratch = this.needsStepScratch;
     zeroCoordAcc(scratch);
@@ -1384,7 +1421,8 @@ export class Level1cRuntime {
     const minX = Math.max(0, gxC - RESOURCE_STENCIL_HALF);
     const maxX = Math.min(dim - 1, gxC + RESOURCE_STENCIL_HALF);
     const contactR = 1.35 * cellSize;
-    const work = computeNeedsAgentWork(a.actionAim, a.gate);
+    const speed = a.vel.norm();
+    const work = computeNeedsAgentWork(a.actionAim, a.gate, speed, cruiseSpeed);
 
     let siteCount = 0;
     let intake = 0;
@@ -1436,6 +1474,7 @@ export class Level1cRuntime {
             P,
             gVal,
             cDist,
+            cV,
             kappaNeed,
             kappaGNeed,
             siteCount,
@@ -1450,6 +1489,7 @@ export class Level1cRuntime {
             P,
             gVal,
             cDist,
+            cV,
             kappaNeed,
             kappaGNeed,
             siteCount,
@@ -1463,9 +1503,9 @@ export class Level1cRuntime {
     }
 
     scratch.intake = intake;
-    const speedFrac = a.vel.norm() / Math.max(0.08, cruiseSpeed);
+    const speedFrac = speed / Math.max(0.08, cruiseSpeed);
     const drain = 0.02 + 0.014 * Math.min(2.0, speedFrac);
-    scratch.vitality = clamp(a.vitality + dt * (intake - drain), 0.04, 1.0);
+    scratch.vitality = clamp(a.vitality + dt * (intake - drain), 0, 1);
   }
 
   private integrateDenseSubstep(dt: number): void {
@@ -1537,6 +1577,27 @@ export class Level1cRuntime {
 
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
+      const rowOff = i * n;
+      if (!a.alive) {
+        a.freeEnergy = 0;
+        this.nX[i] = a.x;
+        this.nY[i] = a.y;
+        this.nVx[i] = 0;
+        this.nVy[i] = 0;
+        this.nBx[i] = a.bx;
+        this.nBy[i] = a.by;
+        this.nB0x[i] = a.b0x;
+        this.nB0y[i] = a.b0y;
+        this.nSx[i] = a.sx;
+        this.nSy[i] = a.sy;
+        this.nGateLogit[i] = a.gateLogit;
+        this.nSig2[i] = a.sigma2;
+        this.nVitality[i] = 0;
+        for (let j = 0; j < n; j++) {
+          if (j !== i) nEll[rowOff + j] = -12;
+        }
+        continue;
+      }
       const gVal = clamp(a.gate, 1e-7, 1 - 1e-7);
       const geomExp = a.geomExposure;
       const dGeomExpDx = this.dGeomDx[i]!;
@@ -1650,7 +1711,6 @@ export class Level1cRuntime {
         dFdg += woAcc.dFdg;
       }
 
-      const rowOff = i * n;
       let rSocSum = 0;
       let dRSocDx = 0;
       let dRSocDy = 0;
@@ -1659,6 +1719,10 @@ export class Level1cRuntime {
       for (let j = 0; j < n; j++) {
         if (j === i) continue;
         const b = agents[j]!;
+        if (!b.alive) {
+          dFdW[j] = 0;
+          continue;
+        }
         const dx = a.x - b.x;
         const dy = a.y - b.y;
         const K = pk[rowOff + j]!;
@@ -1907,6 +1971,12 @@ export class Level1cRuntime {
       a.maskGap = clamp(0.5 * a.speech.distTo(a.belief), 0, 1);
       if (P.needsEnabled) {
         a.vitality = this.nVitality[i]!;
+        if (a.vitality <= NEEDS_DEAD_VITALITY_EPS) {
+          a.alive = false;
+          a.vitality = 0;
+          a.vx = 0;
+          a.vy = 0;
+        }
       }
 
       const rowOff = i * n;
@@ -2001,6 +2071,23 @@ export class Level1cRuntime {
 
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
+      if (!a.alive) {
+        a.freeEnergy = 0;
+        this.nX[i] = a.x;
+        this.nY[i] = a.y;
+        this.nVx[i] = 0;
+        this.nVy[i] = 0;
+        this.nBx[i] = a.bx;
+        this.nBy[i] = a.by;
+        this.nB0x[i] = a.b0x;
+        this.nB0y[i] = a.b0y;
+        this.nSx[i] = a.sx;
+        this.nSy[i] = a.sy;
+        this.nGateLogit[i] = a.gateLogit;
+        this.nSig2[i] = a.sigma2;
+        this.nVitality[i] = 0;
+        continue;
+      }
       const gVal = clamp(a.gate, 1e-7, 1 - 1e-7);
       const geomExp = a.geomExposure;
       const dGeomExpDx = this.dGeomDx[i]!;
@@ -2140,12 +2227,13 @@ export class Level1cRuntime {
         const spaceR2 = bodyCutR * bodyCutR;
         const socialCut2 = socialK.cutoffRadius2;
         idx.forEachNeighbor(i, posX, posY, fusedQueryR, (j, dx, dy, d2) => {
+          const b = agents[j]!;
+          if (!b.alive) return;
           if (needSocialAgency && d2 < socialCut2) {
             socialK.evalAndGradFactor(d2, kOut);
             if (kOut.k > 0) {
               const wji = sp.lookupWeight(j, i, 0);
               if (wji > 0) {
-                const b = agents[j]!;
                 rsAcc.h = 0;
                 rsAcc.dhDk = 0;
                 this.kRSocPeer(
@@ -2201,6 +2289,10 @@ export class Level1cRuntime {
           const j = peers[slotIdx]!;
           if (j === -1) continue;
           const b = agents[j]!;
+          if (!b.alive) {
+            slotGradW[s] = 0;
+            continue;
+          }
           const w = weights[slotIdx]!;
           const dx = a.x - b.x;
           const dy = a.y - b.y;
@@ -2392,6 +2484,12 @@ export class Level1cRuntime {
       a.maskGap = clamp(0.5 * a.speech.distTo(a.belief), 0, 1);
       if (P.needsEnabled) {
         a.vitality = this.nVitality[i]!;
+        if (a.vitality <= NEEDS_DEAD_VITALITY_EPS) {
+          a.alive = false;
+          a.vitality = 0;
+          a.vx = 0;
+          a.vy = 0;
+        }
       }
     }
   }

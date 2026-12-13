@@ -109,6 +109,7 @@ export const WGSL_SITE_SYMBOL_MAP: Readonly<Record<string, string>> = {
   ys: "siteY[sIdx]",
   R_s: "siteReward[sIdx]",
   c_dist: "cDist",
+  c_v: "cV",
   kappa_need: "kappaNeed",
   kappa_g_need: "kappaGNeed",
 };

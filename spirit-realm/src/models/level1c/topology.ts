@@ -249,6 +249,7 @@ export function forEachOcclusionNeighbor(
     for (let j = 0; j < n; j++) {
       if (j === i) continue;
       const b = agents[j]!;
+      if (!b.alive) continue;
       _scratchDisp.subInto(a.pos, b.pos);
       const d2 = _scratchDisp.normSq();
       const kOcc = Math.exp(-d2 * inv2rw2);
@@ -260,7 +261,8 @@ export function forEachOcclusionNeighbor(
   const idx = state.spatialIndex!;
   const occK = state.occKernel!;
   const kOut = state.kernelOut;
-  idx.forEachNeighborAt(a.x, a.y, i, state.posX, state.posY, occK.cutoffRadius, (_j, dx, dy, d2) => {
+  idx.forEachNeighborAt(a.x, a.y, i, state.posX, state.posY, occK.cutoffRadius, (j, dx, dy, d2) => {
+    if (!agents[j]!.alive) return;
     occK.evalAndGradFactor(d2, kOut);
     if (kOut.k <= 0) return;
     _scratchDisp.set(dx, dy);

@@ -149,6 +149,7 @@ export function createInitialAgents(P: Level1cParams, rand: () => number): Level
         piSelf: P.piSelf,
         c0: P.c0,
         vitality: N === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY,
+        alive: true,
         groupTag: null,
         overrides: {},
       }),
@@ -258,6 +259,7 @@ export function addAgentsToState(
       piSelf,
       c0: ov.c0 ?? P.c0,
       vitality: DEFAULT_INITIAL_VITALITY,
+      alive: true,
       groupTag: sp.groupTag ?? null,
       overrides: ov,
     });

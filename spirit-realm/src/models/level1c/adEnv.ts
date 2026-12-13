@@ -31,6 +31,7 @@ import {
   RESOURCE_STENCIL_HALF,
   computeNeedsCellWeight,
   computeNeedsKappa,
+  computeNeedsPerchPrecision,
   computeNeedsPixelReward,
 } from "../level1cNeeds.js";
 import { infoGainPriorLogit } from "./topology.js";
@@ -89,6 +90,7 @@ export const LEVEL1C_ENV_SCHEMA = {
     "k_ring",
     "g_bin",
     "c_dist",
+    "c_v",
     "kappa_need",
     "kappa_g_need",
     "e_geom",
@@ -145,6 +147,7 @@ export function createLevel1cExprEnv(
         for (let j = 0; j < n; j++) {
           if (j === i) continue;
           const b = agents[j]!;
+          if (!b.alive) continue;
           const kOcc = pos.distSqTo(b.pos).mul(-inv2Rw2).exp();
           out.push({ scalars: { K_occ: kOcc }, vectors: { x_j: b.pos } });
         }
@@ -153,6 +156,7 @@ export function createLevel1cExprEnv(
         const occK = state.occKernel!;
         idx.forEachNeighborAt(a.x, a.y, i, state.posX, state.posY, occK.cutoffRadius, (j) => {
           const b = agents[j]!;
+          if (!b.alive) return;
           const d2 = pos.distSqTo(b.pos);
           if (d2.value >= occK.cutoffRadius2) return;
           const kOcc = wendlandC2Var(tape, d2, occK.cutoffRadius);
@@ -210,6 +214,7 @@ export function createLevel1cExprEnv(
         for (let j = 0; j < n; j++) {
           if (j === i) continue;
           const b = agents[j]!;
+          if (!b.alive) continue;
           const wVal = clamp(ch.weights[rowOff + j]!, 1e-7, 1 - 1e-7);
           const w = tape.variable(wVal);
           trustVars.push({ gradSlot: j, w });
@@ -231,6 +236,7 @@ export function createLevel1cExprEnv(
           const j = slotPeer[idx]!;
           if (j === -1) continue;
           const b = agents[j]!;
+          if (!b.alive) continue;
           const w = tape.variable(slotW[idx]!);
           trustVars.push({ gradSlot: s, w });
           const d2 = pos.distSqTo(b.pos);
@@ -304,6 +310,7 @@ export function createLevel1cExprEnv(
       k_ring: P.kRing,
       g_bin: P.gBinary,
       c_dist: cDist,
+      c_v: computeNeedsPerchPrecision(P.cruiseSpeed),
       kappa_need: needsActive ? kappaNeed : 0,
       kappa_g_need: needsActive ? kappaGNeed : 0,
       e_geom: getHorizon,
@@ -322,6 +329,7 @@ export function createLevel1cExprEnv(
             for (let j = 0; j < n; j++) {
               if (j === i) continue;
               const b = agents[j]!;
+              if (!b.alive) continue;
               const k = pos.distSqTo(b.pos).mul(-inv2Rs2).exp();
               out.push({
                 scalars: {
@@ -341,6 +349,7 @@ export function createLevel1cExprEnv(
           const sp = state.sparseChannel!;
           idx.forEachNeighborAt(a.x, a.y, i, state.posX, state.posY, kernel.cutoffRadius, (j) => {
             const b = agents[j]!;
+            if (!b.alive) return;
             const d2 = pos.distSqTo(b.pos);
             if (d2.value >= kernel.cutoffRadius2) return;
             const wji = sp.lookupWeight(j, i, 0);
@@ -369,6 +378,7 @@ export function createLevel1cExprEnv(
             for (let j = 0; j < n; j++) {
               if (j === i) continue;
               const b = agents[j]!;
+              if (!b.alive) continue;
               if (pos.distTo(b.pos).value < queryR) {
                 out.push({ vectors: { x_j: b.pos } });
               }
@@ -379,6 +389,7 @@ export function createLevel1cExprEnv(
           const idx = state.spatialIndex!;
           idx.forEachNeighborAt(a.x, a.y, i, state.posX, state.posY, queryR, (j) => {
             const b = agents[j]!;
+            if (!b.alive) return;
             if (pos.distTo(b.pos).value < queryR) {
               out.push({ vectors: { x_j: b.pos } });
             }

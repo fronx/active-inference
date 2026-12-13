@@ -24,6 +24,10 @@ export const MAX_LOCAL_RESOURCE_PIXELS = (RESOURCE_STENCIL_HALF * 2 + 1) ** 2; /
 
 export const NEEDS_UNIFORM_FLOATS = 4 + RESOURCE_GRID_MAX_CELLS * 2; // 131076
 export const NEEDS_UNIFORM_BYTES = NEEDS_UNIFORM_FLOATS * 4; // 524304 (16-byte aligned)
+export const NEEDS_META_FLOATS = RESOURCE_GRID_MAX_CELLS * 2; // capacity + inArena
+export const NEEDS_META_BYTES = NEEDS_META_FLOATS * 4; // 524288
+export const NEEDS_ACCUM_U32S = RESOURCE_GRID_MAX_CELLS * 2; // fixed-point work + obsPresence
+export const NEEDS_ACCUM_BYTES = NEEDS_ACCUM_U32S * 4; // 524288
 
 export const RESOURCE_GRID_EXACT_MAX_DIM = 80;
 export const RESOURCE_GRID_EXACT_MAX_CELLS =
@@ -48,10 +52,13 @@ export const NEEDS_GATE_URGENCY = 1.6;
 export const NEEDS_STUBBORN_SOCIAL_COEF = 0.75;
 export const NEEDS_INTEROCEPTIVE_ERR = 1.8;
 export const NEEDS_HARVEST_PREC = 6.0;
-export const NEEDS_EPISTEMIC_WEIGHT = 0.42;
+export const NEEDS_EPISTEMIC_WEIGHT = 0.58;
 export const NEEDS_OBS_CLEAR_RATE = 4.5;
-export const NEEDS_UNCERTAINTY_RECOVER_RATE = 0.04;
+export const NEEDS_UNCERTAINTY_RECOVER_RATE = 0.015;
 export const NEEDS_REGROW_RATE = 0.008;
+export const NEEDS_PERCH_SPEED_FRAC = 0.50;
+export const NEEDS_PERCH_BRAKE_FRAC = 0.65;
+export const NEEDS_DEAD_VITALITY_EPS = 0.001;
 
 export type ResourceSiteKind = 0 | 1; // 0 = soft (solo), 1 = stubborn (team)
 
@@ -142,11 +149,54 @@ export function computeNeedsCellWeight(cellSize: number, cDist: number): number 
 }
 
 /**
- * Agent effective work contribution at a resource pixel, coupling world-openness
- * (sensory gate `g_i`) with epistemic/empowerment aim (`actionAim`).
+ * Precision scale `c_v` for Gaussian perching (`v_perch = NEEDS_PERCH_SPEED_FRAC * max(0.08, cruiseSpeed)`).
  */
-export function computeNeedsAgentWork(actionAim: number, gate: number): number {
-  return (0.35 + 0.65 * clamp(gate, 0, 1)) * (0.4 + 0.6 * clamp(actionAim, 0, 1));
+export function computeNeedsPerchPrecision(cruiseSpeed: number): number {
+  return 1 / (NEEDS_PERCH_SPEED_FRAC * Math.max(0.08, cruiseSpeed));
+}
+
+/**
+ * Smooth Gaussian perching multiplier in `(0, 1]`: 1.0 when stationary/hovering on a
+ * pixel, tapering smoothly at cruise speed so agents must slow to feed effectively.
+ */
+export function computeNeedsPerchFactor(speed: number, cruiseSpeed: number): number {
+  const cv = computeNeedsPerchPrecision(cruiseSpeed);
+  const s = Math.max(0, speed);
+  return Math.exp(-0.5 * cv * cv * s * s);
+}
+
+/**
+ * Packs `(groupTagCode 0..3, vitality 0..1)` into a single float (`Agent.stateTag.w`)
+ * matching the WGSL `packTagVitality` / `unpackGroupTag` / `unpackVitality` helpers.
+ */
+export function packTagVitality(tagCode: number, vitality: number): number {
+  const t = Math.max(0, Math.min(3, Math.round(tagCode)));
+  const v = clamp(vitality, 0, 1);
+  return t * 4 + v;
+}
+
+export function unpackGroupTagCode(packed: number): number {
+  const t = Math.floor(Math.max(0, packed + 1e-4) * 0.25);
+  return Math.max(0, Math.min(3, t));
+}
+
+export function unpackTagVitality(packed: number): number {
+  const tagBase = unpackGroupTagCode(packed) * 4;
+  return clamp(packed - tagBase, 0, 1);
+}
+
+/**
+ * Agent effective work contribution at a resource pixel, coupling world-openness
+ * (sensory gate `g_i`), epistemic/empowerment aim (`actionAim`), and perching factor.
+ */
+export function computeNeedsAgentWork(
+  actionAim: number,
+  gate: number,
+  speed = 0,
+  cruiseSpeed = 0.48,
+): number {
+  const baseWork = (0.35 + 0.65 * clamp(gate, 0, 1)) * (0.4 + 0.6 * clamp(actionAim, 0, 1));
+  return baseWork * computeNeedsPerchFactor(speed, cruiseSpeed);
 }
 
 /**
@@ -183,11 +233,12 @@ export function computeNeedsKappa(
   gridDim = RESOURCE_GRID_DIM,
 ): { readonly cDist: number; readonly kappaNeed: number; readonly kappaGNeed: number } {
   const u = clamp(urgency, 0, 1);
+  const uEff = u + 2.5 * u * u * u;
   const dimScale = Math.max(1, gridDim / RESOURCE_GRID_DIM);
   const cDist = (NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius)) * dimScale;
   return {
     cDist,
-    kappaNeed: (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * u) / cDist,
+    kappaNeed: (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * uEff) / cDist,
     kappaGNeed: NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u * u,
   };
 }
@@ -526,6 +577,31 @@ export function packDenseNeedsUniforms(
     }
   } else {
     out.fill(0, 4);
+  }
+  return out;
+}
+
+/**
+ * Packs static cell metadata (`capacity[MAX_CELLS]` + `inArena[MAX_CELLS]`) for the
+ * Swarm GPU resource grid compute shader `STEP_RESOURCE_GRID_WGSL`.
+ */
+export function packNeedsMetaBuffer(
+  out: Float32Array,
+  grid: ResourceGrid | null,
+): Float32Array {
+  if (out.length < NEEDS_META_FLOATS) {
+    throw new RangeError(
+      `packNeedsMetaBuffer requires at least ${NEEDS_META_FLOATS} floats (got ${out.length})`,
+    );
+  }
+  out.fill(0);
+  if (grid) {
+    out.set(grid.capacity, 0);
+    const cells = grid.dim * grid.dim;
+    const baseInArena = RESOURCE_GRID_MAX_CELLS;
+    for (let idx = 0; idx < cells; idx++) {
+      out[baseInArena + idx] = grid.inArena[idx]!;
+    }
   }
   return out;
 }

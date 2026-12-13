@@ -156,6 +156,7 @@ export const LEVEL1C_TERMS = {
     id: "social_conformity",
     label: "Trusted-Peer Public Speech Conformity",
     scope: "peer",
+    zeroGuard: "pi_c",
     formula: `(pi_c / (2 * Z_0)) * sum(j in peers, K_ij * W_ij * ||s_i - s_j||^2)`,
   }),
   sensory_gate_kl: exprTerm({
@@ -229,7 +230,7 @@ export const LEVEL1C_TERMS = {
   needs_foraging: exprTerm({
     id: "needs_foraging",
     label: "Log-Sum-Exp Expected Free Energy Foraging & Epistemic Gate Drive",
-    scope: "field",
+    scope: "sites",
     constants: { beta_need: NEEDS_BETA, eps_s: NEEDS_EPS_D2 },
     formula: `
       -(kappa_need / beta_need) * logSumExp(s in sites,

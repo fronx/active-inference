@@ -14,13 +14,15 @@ import {
 } from "../../../../packages/aif-ts/src/dsl/energy.js";
 import {
   compileClosedFormJS,
+  compileDomainTermJS,
+  decomposeDomainTerm,
   extractAggSummand,
   extractLetBinding,
   extractLetBody,
-  extractNonAggResidual,
   findAggBody,
   unwrapLet,
 } from "../../../../packages/aif-ts/src/math/compileExpr.js";
+import { bin } from "../../../../packages/aif-ts/src/math/expr.js";
 import {
   bayesianInfoGain,
   clamp,
@@ -29,7 +31,6 @@ import {
 import { exactBernoulliKLLogitGradW } from "../../../../packages/aif-ts/src/spatial/sparseChannel.js";
 import {
   MAX_RESOURCE_SITES,
-  NEEDS_BETA,
   computeNeedsAgentWork,
   computeNeedsKappa,
   computeNeedsSiteReward,
@@ -109,12 +110,22 @@ export class Level1cRuntime {
   private readonly energy: CompositeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad>;
   private readonly rng: () => number;
   private siteSamples: SiteGatherSample[] = [];
-  private readonly needsLogits = new Float64Array(MAX_RESOURCE_SITES);
-  private readonly needsDLogitX = new Float64Array(MAX_RESOURCE_SITES);
-  private readonly needsDLogitY = new Float64Array(MAX_RESOURCE_SITES);
-  private readonly needsSiteAcc = { logit: 0, dLogitDx: 0, dLogitDy: 0 };
-  private readonly needsGateAcc = { totalF: 0, dFdg: 0 };
-  private readonly needsStepScratch = { totalF: 0, dg: 0, dx: 0, dy: 0, vitality: 0.78 };
+  private readonly siteX = new Float64Array(MAX_RESOURCE_SITES);
+  private readonly siteY = new Float64Array(MAX_RESOURCE_SITES);
+  private readonly siteReward = new Float64Array(MAX_RESOURCE_SITES);
+  private readonly needsStepScratch = {
+    totalF: 0,
+    dFdbx: 0,
+    dFdby: 0,
+    dFdsx: 0,
+    dFdsy: 0,
+    dFdvx: 0,
+    dFdvy: 0,
+    dFdx: 0,
+    dFdy: 0,
+    dFdg: 0,
+    vitality: 0.78,
+  };
   private readonly localAcc = {
     totalF: 0,
     dFdbx: 0,
@@ -135,11 +146,25 @@ export class Level1cRuntime {
     dFdsy: 0,
     dFdvx: 0,
     dFdvy: 0,
+    dFdx: 0,
+    dFdy: 0,
+    dFdg: 0,
     dFdK: 0,
     dFdW: 0,
   };
   private readonly bodyPairAcc = { totalF: 0, dFdx: 0, dFdy: 0 };
-  private readonly boundsAcc = { totalF: 0, dFdx: 0, dFdy: 0, dFdbx: 0, dFdby: 0 };
+  private readonly boundsAcc = {
+    totalF: 0,
+    dFdbx: 0,
+    dFdby: 0,
+    dFdsx: 0,
+    dFdsy: 0,
+    dFdvx: 0,
+    dFdvy: 0,
+    dFdx: 0,
+    dFdy: 0,
+    dFdg: 0,
+  };
   private readonly patchAcc = { energy: 0, dFdx: 0, dFdy: 0, dFdbx: 0, dFdby: 0 };
   private readonly worldOuterAcc = { totalF: 0, dFdGeom: 0, dFdg: 0, dFdEw: 0 };
   private readonly workCellAcc = { rWorldAdd: 0, dfDcW: 0 };
@@ -164,62 +189,121 @@ export class Level1cRuntime {
     ) => void;
   }>;
 
-  private readonly kBmsFull: (
-    a: Level1cAgentState,
-    b: Level1cAgentState,
-    P: Level1cParams,
-    K: number,
-    w: number,
-    ellPrior: number,
-    acc: Level1cRuntime["pairAcc"],
-  ) => void;
-  private readonly kBmsGrad: (
-    a: Level1cAgentState,
-    b: Level1cAgentState,
-    P: Level1cParams,
-    K: number,
-    w: number,
-    ellPrior: number,
-    acc: Level1cRuntime["pairAcc"],
-  ) => void;
-  private readonly kConfFull: (
-    a: Level1cAgentState,
-    b: Level1cAgentState,
-    K: number,
-    w: number,
-    acc: Level1cRuntime["pairAcc"],
-  ) => void;
-  private readonly kConfGrad: (
-    a: Level1cAgentState,
-    b: Level1cAgentState,
-    K: number,
-    w: number,
-    acc: Level1cRuntime["pairAcc"],
-  ) => void;
-  private readonly kBodyPairFull: (
-    dx: number,
-    dy: number,
-    spaceR: number,
-    bodyR: number,
-    acc: Level1cRuntime["bodyPairAcc"],
-  ) => void;
-  private readonly kBodyPairGrad: (
-    dx: number,
-    dy: number,
-    spaceR: number,
-    bodyR: number,
-    acc: Level1cRuntime["bodyPairAcc"],
-  ) => void;
-  private readonly kBoundsFull: (
-    a: Level1cAgentState,
-    P: Level1cParams,
-    acc: Level1cRuntime["boundsAcc"],
-  ) => void;
-  private readonly kBoundsGrad: (
-    a: Level1cAgentState,
-    P: Level1cParams,
-    acc: Level1cRuntime["boundsAcc"],
-  ) => void;
+  private readonly peerKernels: ReadonlyArray<{
+    readonly id: string;
+    readonly full: (
+      a: Level1cAgentState,
+      b: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      ellG0: number,
+      K: number,
+      w: number,
+      ellPrior: number,
+      acc: Level1cRuntime["pairAcc"],
+    ) => void;
+    readonly grad: (
+      a: Level1cAgentState,
+      b: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      ellG0: number,
+      K: number,
+      w: number,
+      ellPrior: number,
+      acc: Level1cRuntime["pairAcc"],
+    ) => void;
+    readonly residualFull:
+      | ((
+          a: Level1cAgentState,
+          P: Level1cParams,
+          gVal: number,
+          ellG0: number,
+          acc: Level1cRuntime["localAcc"],
+        ) => void)
+      | null;
+    readonly residualGrad:
+      | ((
+          a: Level1cAgentState,
+          P: Level1cParams,
+          gVal: number,
+          ellG0: number,
+          acc: Level1cRuntime["localAcc"],
+        ) => void)
+      | null;
+  }>;
+
+  private readonly bodyKernels: ReadonlyArray<{
+    readonly id: string;
+    readonly pairFull: (
+      dx: number,
+      dy: number,
+      spaceR: number,
+      bodyR: number,
+      a: Level1cAgentState,
+      b: Level1cAgentState,
+      P: Level1cParams,
+      acc: Level1cRuntime["bodyPairAcc"],
+    ) => void;
+    readonly pairGrad: (
+      dx: number,
+      dy: number,
+      spaceR: number,
+      bodyR: number,
+      a: Level1cAgentState,
+      b: Level1cAgentState,
+      P: Level1cParams,
+      acc: Level1cRuntime["bodyPairAcc"],
+    ) => void;
+    readonly residualFull:
+      | ((
+          a: Level1cAgentState,
+          P: Level1cParams,
+          gVal: number,
+          ellG0: number,
+          acc: Level1cRuntime["boundsAcc"],
+        ) => void)
+      | null;
+    readonly residualGrad:
+      | ((
+          a: Level1cAgentState,
+          P: Level1cParams,
+          gVal: number,
+          ellG0: number,
+          acc: Level1cRuntime["boundsAcc"],
+        ) => void)
+      | null;
+  }>;
+
+  private readonly siteKernels: ReadonlyArray<{
+    readonly id: string;
+    readonly full: (
+      a: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      cDist: number,
+      kappaNeed: number,
+      kappaGNeed: number,
+      siteCount: number,
+      siteX: Float64Array,
+      siteY: Float64Array,
+      siteR: Float64Array,
+      acc: Level1cRuntime["needsStepScratch"],
+    ) => void;
+    readonly grad: (
+      a: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      cDist: number,
+      kappaNeed: number,
+      kappaGNeed: number,
+      siteCount: number,
+      siteX: Float64Array,
+      siteY: Float64Array,
+      siteR: Float64Array,
+      acc: Level1cRuntime["needsStepScratch"],
+    ) => void;
+  }>;
   private readonly kPatchFull: (
     a: Level1cAgentState,
     P: Level1cParams,
@@ -286,25 +370,6 @@ export class Level1cRuntime {
     rw: number,
     rsoc: number,
     acc: Level1cRuntime["agencyAcc"],
-  ) => void;
-  private readonly kNeedsSiteFull: (
-    x: number,
-    y: number,
-    xs: number,
-    ys: number,
-    Rs: number,
-    cDist: number,
-    acc: Level1cRuntime["needsSiteAcc"],
-  ) => void;
-  private readonly kNeedsGateFull: (
-    gVal: number,
-    kappaGNeed: number,
-    acc: Level1cRuntime["needsGateAcc"],
-  ) => void;
-  private readonly kNeedsGateGrad: (
-    gVal: number,
-    kappaGNeed: number,
-    acc: Level1cRuntime["needsGateAcc"],
   ) => void;
 
   constructor(
@@ -414,6 +479,363 @@ export class Level1cRuntime {
         };
       });
 
+    type PeerFn = (
+      a: Level1cAgentState,
+      b: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      ellG0: number,
+      K: number,
+      w: number,
+      ellPrior: number,
+      acc: Level1cRuntime["pairAcc"],
+    ) => void;
+
+    const peerVectors = {
+      ...localVectors,
+      s_j: { x: "sjx", y: "sjy" },
+      v_j: { x: "vjx", y: "vjy" },
+      x_j: { x: "xjx", y: "xjy" },
+      b_j: { x: "bjx", y: "bjy" },
+    };
+    const peerWrt = ["bx", "by", "sx", "sy", "vx", "vy", "x", "y", "g_i", "K_ij", "W_ij"];
+    const peerSymbolMap: Readonly<Record<string, string>> = {
+      ...localSymbolMap,
+      vel_align: "P.velAlign",
+      sjx: "b.sx",
+      sjy: "b.sy",
+      vjx: "b.vx",
+      vjy: "b.vy",
+      xjx: "b.x",
+      xjy: "b.y",
+      bjx: "b.bx",
+      bjy: "b.by",
+      K_ij: "K",
+      W_ij: "w",
+      ell_ij: "ellPrior",
+    };
+    const peerGradTargets = {
+      bx: "acc.dFdbx",
+      by: "acc.dFdby",
+      sx: "acc.dFdsx",
+      sy: "acc.dFdsy",
+      vx: "acc.dFdvx",
+      vy: "acc.dFdvy",
+      x: "acc.dFdx",
+      y: "acc.dFdy",
+      g_i: "acc.dFdg",
+      K_ij: "acc.dFdK",
+      W_ij: "acc.dFdW",
+    };
+
+    this.peerKernels = energy.terms
+      .filter((t) => t.scope === "peer")
+      .map((term) => {
+        if (!term.expr) {
+          throw new Error(`Missing Expr AST for compiled peer term "${term.id}".`);
+        }
+        const decomp = decomposeDomainTerm(term.expr, "peers", `integrators.ts :: ${term.id}`);
+        if (decomp.aggOp !== "sum") {
+          throw new Error(
+            `[integrators.ts :: ${term.id}] Peer terms must use "sum" aggregation (got "${decomp.aggOp}").`,
+          );
+        }
+        const aggExpr = bin("*", decomp.outerFactor, decomp.aggBody);
+        const peerConstants = { Z_0: Z0, ...term.constants };
+        const peerGuard = term.zeroGuard
+          ? `${peerSymbolMap[term.zeroGuard] ?? term.zeroGuard} > 0`
+          : undefined;
+        const localGuard = term.zeroGuard
+          ? `${localSymbolMap[term.zeroGuard] ?? term.zeroGuard} > 0`
+          : undefined;
+        return {
+          id: term.id,
+          full: compileClosedFormJS<PeerFn>({
+            argNames: ["a", "b", "P", "gVal", "ellG0", "K", "w", "ellPrior", "acc"],
+            expr: aggExpr,
+            constants: peerConstants,
+            vectors: peerVectors,
+            wrt: peerWrt,
+            symbolMap: peerSymbolMap,
+            energyTarget: "acc.totalF",
+            gradTargets: peerGradTargets,
+            guard: peerGuard,
+            context: `integrators.ts :: peer/${term.id}`,
+          }),
+          grad: compileClosedFormJS<PeerFn>({
+            argNames: ["a", "b", "P", "gVal", "ellG0", "K", "w", "ellPrior", "acc"],
+            expr: aggExpr,
+            constants: peerConstants,
+            vectors: peerVectors,
+            wrt: peerWrt,
+            symbolMap: peerSymbolMap,
+            includeEnergy: false,
+            gradTargets: peerGradTargets,
+            guard: peerGuard,
+            context: `integrators.ts :: peer/${term.id}`,
+          }),
+          residualFull:
+            decomp.residual !== null
+              ? compileClosedFormJS<LocalFn>({
+                  argNames: ["a", "P", "gVal", "ellG0", "acc"],
+                  expr: decomp.residual,
+                  constants: peerConstants,
+                  vectors: localVectors,
+                  wrt: localWrt,
+                  symbolMap: localSymbolMap,
+                  energyTarget: "acc.totalF",
+                  gradTargets: localGradTargets,
+                  guard: localGuard,
+                  context: `integrators.ts :: peer/${term.id} (residual)`,
+                })
+              : null,
+          residualGrad:
+            decomp.residual !== null
+              ? compileClosedFormJS<LocalFn>({
+                  argNames: ["a", "P", "gVal", "ellG0", "acc"],
+                  expr: decomp.residual,
+                  constants: peerConstants,
+                  vectors: localVectors,
+                  wrt: localWrt,
+                  symbolMap: localSymbolMap,
+                  includeEnergy: false,
+                  gradTargets: localGradTargets,
+                  guard: localGuard,
+                  context: `integrators.ts :: peer/${term.id} (residual)`,
+                })
+              : null,
+        };
+      });
+
+    type BodyPairFn = (
+      dx: number,
+      dy: number,
+      spaceR: number,
+      bodyR: number,
+      a: Level1cAgentState,
+      b: Level1cAgentState,
+      P: Level1cParams,
+      acc: Level1cRuntime["bodyPairAcc"],
+    ) => void;
+    type BoundsFn = (
+      a: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      ellG0: number,
+      acc: Level1cRuntime["boundsAcc"],
+    ) => void;
+
+    const bodyPairVectors = {
+      x_i: { x: "dx", y: "dy" },
+      x_j: { x: "xj", y: "yj" },
+      b_i: { x: "bx", y: "by" },
+      b_j: { x: "bjx", y: "bjy" },
+    };
+    const bodyPairSymbolMap: Readonly<Record<string, string>> = {
+      dx: "dx",
+      dy: "dy",
+      r_space: "spaceR",
+      r_body: "bodyR",
+      bx: "a.bx",
+      by: "a.by",
+      bjx: "b.bx",
+      bjy: "b.by",
+      sx: "a.sx",
+      sy: "a.sy",
+      vx: "a.vx",
+      vy: "a.vy",
+      pi_self: "a.piSelf",
+      pi_auth: "a.piAuth",
+      pi_bms: "a.piBms",
+      pi_c: "a.piConformity",
+      pi_w: "P.piWorld",
+      k_ring: "P.kRing",
+      g_bin: "P.gBinary",
+      R_arena: "P.arenaRadius",
+    };
+
+    this.bodyKernels = energy.terms
+      .filter((t) => t.scope === "body")
+      .map((term) => {
+        if (!term.expr) {
+          throw new Error(`Missing Expr AST for compiled body term "${term.id}".`);
+        }
+        const decomp = decomposeDomainTerm(
+          term.expr,
+          "nearbyBodies",
+          `integrators.ts :: ${term.id}`,
+        );
+        if (decomp.aggOp !== "sum") {
+          throw new Error(
+            `[integrators.ts :: ${term.id}] Body terms must use "sum" aggregation (got "${decomp.aggOp}").`,
+          );
+        }
+        const pairExpr = bin("*", decomp.outerFactor, decomp.aggBody);
+        const pairConstants = { ...term.constants, xj: 0, yj: 0 };
+        const pairGuard = term.zeroGuard
+          ? `${bodyPairSymbolMap[term.zeroGuard] ?? term.zeroGuard} > 0`
+          : undefined;
+        const localGuard = term.zeroGuard
+          ? `${localSymbolMap[term.zeroGuard] ?? term.zeroGuard} > 0`
+          : undefined;
+        return {
+          id: term.id,
+          pairFull: compileClosedFormJS<BodyPairFn>({
+            argNames: ["dx", "dy", "spaceR", "bodyR", "a", "b", "P", "acc"],
+            expr: pairExpr,
+            constants: pairConstants,
+            vectors: bodyPairVectors,
+            wrt: ["dx", "dy"],
+            symbolMap: bodyPairSymbolMap,
+            energyTarget: "acc.totalF",
+            gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
+            guard: pairGuard,
+            context: `integrators.ts :: body/${term.id} (nearbyBodies)`,
+          }),
+          pairGrad: compileClosedFormJS<BodyPairFn>({
+            argNames: ["dx", "dy", "spaceR", "bodyR", "a", "b", "P", "acc"],
+            expr: pairExpr,
+            constants: pairConstants,
+            vectors: bodyPairVectors,
+            wrt: ["dx", "dy"],
+            symbolMap: bodyPairSymbolMap,
+            includeEnergy: false,
+            gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
+            guard: pairGuard,
+            context: `integrators.ts :: body/${term.id} (nearbyBodies)`,
+          }),
+          residualFull:
+            decomp.residual !== null
+              ? compileClosedFormJS<BoundsFn>({
+                  argNames: ["a", "P", "gVal", "ellG0", "acc"],
+                  expr: decomp.residual,
+                  constants: term.constants,
+                  vectors: localVectors,
+                  wrt: localWrt,
+                  symbolMap: localSymbolMap,
+                  energyTarget: "acc.totalF",
+                  gradTargets: localGradTargets,
+                  guard: localGuard,
+                  context: `integrators.ts :: body/${term.id} (residual)`,
+                })
+              : null,
+          residualGrad:
+            decomp.residual !== null
+              ? compileClosedFormJS<BoundsFn>({
+                  argNames: ["a", "P", "gVal", "ellG0", "acc"],
+                  expr: decomp.residual,
+                  constants: term.constants,
+                  vectors: localVectors,
+                  wrt: localWrt,
+                  symbolMap: localSymbolMap,
+                  includeEnergy: false,
+                  gradTargets: localGradTargets,
+                  guard: localGuard,
+                  context: `integrators.ts :: body/${term.id} (residual)`,
+                })
+              : null,
+        };
+      });
+
+    type SiteFn = (
+      a: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      cDist: number,
+      kappaNeed: number,
+      kappaGNeed: number,
+      siteCount: number,
+      siteX: Float64Array,
+      siteY: Float64Array,
+      siteR: Float64Array,
+      acc: Level1cRuntime["needsStepScratch"],
+    ) => void;
+
+    const siteVectors = {
+      ...localVectors,
+      x_s: { x: "xs", y: "ys" },
+    };
+    const siteSymbolMap: Readonly<Record<string, string>> = {
+      ...localSymbolMap,
+      ell_g0:
+        "Math.log(Math.min(0.96, Math.max(0.04, a.g0)) / (1 - Math.min(0.96, Math.max(0.04, a.g0))))",
+      xs: "siteX[sIdx]",
+      ys: "siteY[sIdx]",
+      R_s: "siteR[sIdx]",
+      c_dist: "cDist",
+      kappa_need: "kappaNeed",
+      kappa_g_need: "kappaGNeed",
+    };
+
+    this.siteKernels = energy.terms
+      .filter((t) => t.scope === "sites")
+      .map((term) => {
+        if (!term.expr) {
+          throw new Error(`Missing Expr AST for compiled sites term "${term.id}".`);
+        }
+        const guard = term.zeroGuard
+          ? `${siteSymbolMap[term.zeroGuard] ?? term.zeroGuard} > 0`
+          : undefined;
+        return {
+          id: term.id,
+          full: compileDomainTermJS<SiteFn>({
+            argNames: [
+              "a",
+              "P",
+              "gVal",
+              "cDist",
+              "kappaNeed",
+              "kappaGNeed",
+              "siteCount",
+              "siteX",
+              "siteY",
+              "siteR",
+              "acc",
+            ],
+            expr: term.expr,
+            domain: "sites",
+            itemCountExpr: "siteCount",
+            indexVar: "sIdx",
+            constants: term.constants,
+            vectors: siteVectors,
+            wrt: localWrt,
+            symbolMap: siteSymbolMap,
+            energyTarget: "acc.totalF",
+            includeEnergy: true,
+            gradTargets: localGradTargets,
+            guard,
+            context: `integrators.ts :: sites/${term.id}`,
+          }),
+          grad: compileDomainTermJS<SiteFn>({
+            argNames: [
+              "a",
+              "P",
+              "gVal",
+              "cDist",
+              "kappaNeed",
+              "kappaGNeed",
+              "siteCount",
+              "siteX",
+              "siteY",
+              "siteR",
+              "acc",
+            ],
+            expr: term.expr,
+            domain: "sites",
+            itemCountExpr: "siteCount",
+            indexVar: "sIdx",
+            constants: term.constants,
+            vectors: siteVectors,
+            wrt: localWrt,
+            symbolMap: siteSymbolMap,
+            includeEnergy: false,
+            gradTargets: localGradTargets,
+            guard,
+            context: `integrators.ts :: sites/${term.id}`,
+          }),
+        };
+      });
+
     const reqExpr = (id: string) => {
       const term = energy.getTerm(id);
       if (!term?.expr) {
@@ -421,160 +843,6 @@ export class Level1cRuntime {
       }
       return { expr: term.expr, constants: term.constants };
     };
-
-    // Pairwise & field terms compiled from the same declarative `Expr` specs
-    const bmsSpec = reqExpr("social_belief_bms");
-    const bmsExpr = extractAggSummand(bmsSpec.expr, "peers");
-    const bmsSymMap = {
-      bx: "a.bx",
-      by: "a.by",
-      sjx: "b.sx",
-      sjy: "b.sy",
-      vx: "a.vx",
-      vy: "a.vy",
-      vjx: "b.vx",
-      vjy: "b.vy",
-      K_ij: "K",
-      W_ij: "w",
-      ell_ij: "ellPrior",
-      pi_bms: "a.piBms",
-      vel_align: "P.velAlign",
-      c_0: "a.c0",
-      E_out: "a.eOut",
-    };
-    const bmsVectors = {
-      b_i: { x: "bx", y: "by" },
-      s_j: { x: "sjx", y: "sjy" },
-      v_i: { x: "vx", y: "vy" },
-      v_j: { x: "vjx", y: "vjy" },
-    };
-    const bmsGradTargets = {
-      bx: "acc.dFdbx",
-      by: "acc.dFdby",
-      vx: "acc.dFdvx",
-      vy: "acc.dFdvy",
-      K_ij: "acc.dFdK",
-      W_ij: "acc.dFdW",
-    };
-    this.kBmsFull = compileClosedFormJS({
-      argNames: ["a", "b", "P", "K", "w", "ellPrior", "acc"],
-      expr: bmsExpr,
-      constants: bmsSpec.constants,
-      vectors: bmsVectors,
-      wrt: ["bx", "by", "vx", "vy", "K_ij", "W_ij"],
-      symbolMap: bmsSymMap,
-      energyTarget: "acc.totalF",
-      gradTargets: bmsGradTargets,
-      context: "integrators.ts :: social_belief_bms",
-    });
-    this.kBmsGrad = compileClosedFormJS({
-      argNames: ["a", "b", "P", "K", "w", "ellPrior", "acc"],
-      expr: bmsExpr,
-      constants: bmsSpec.constants,
-      vectors: bmsVectors,
-      wrt: ["bx", "by", "vx", "vy", "K_ij", "W_ij"],
-      symbolMap: bmsSymMap,
-      includeEnergy: false,
-      gradTargets: bmsGradTargets,
-      context: "integrators.ts :: social_belief_bms",
-    });
-
-    const confSpec = reqExpr("social_conformity");
-    const confExpr = extractAggSummand(confSpec.expr, "peers");
-    const confConstants = { Z_0: Z0, ...confSpec.constants };
-    const confVectors = { s_i: { x: "sx", y: "sy" }, s_j: { x: "sjx", y: "sjy" } };
-    const confSymMap = {
-      pi_c: "a.piConformity",
-      sx: "a.sx",
-      sy: "a.sy",
-      sjx: "b.sx",
-      sjy: "b.sy",
-      K_ij: "K",
-      W_ij: "w",
-    };
-    const confGradTargets = {
-      sx: "acc.dFdsx",
-      sy: "acc.dFdsy",
-      K_ij: "acc.dFdK",
-      W_ij: "acc.dFdW",
-    };
-    this.kConfFull = compileClosedFormJS({
-      argNames: ["a", "b", "K", "w", "acc"],
-      expr: confExpr,
-      constants: confConstants,
-      vectors: confVectors,
-      wrt: ["sx", "sy", "K_ij", "W_ij"],
-      symbolMap: confSymMap,
-      energyTarget: "acc.totalF",
-      gradTargets: confGradTargets,
-      context: "integrators.ts :: social_conformity",
-    });
-    this.kConfGrad = compileClosedFormJS({
-      argNames: ["a", "b", "K", "w", "acc"],
-      expr: confExpr,
-      constants: confConstants,
-      vectors: confVectors,
-      wrt: ["sx", "sy", "K_ij", "W_ij"],
-      symbolMap: confSymMap,
-      includeEnergy: false,
-      gradTargets: confGradTargets,
-      context: "integrators.ts :: social_conformity",
-    });
-
-    const boundsSpec = reqExpr("body_space_arena");
-    const bodyPairExpr = extractAggSummand(boundsSpec.expr, "nearbyBodies");
-    const bodyPairConstants = { ...boundsSpec.constants, xj: 0, yj: 0 };
-    const bodyPairVectors = { x_i: { x: "dx", y: "dy" }, x_j: { x: "xj", y: "yj" } };
-    const bodyPairSymMap = { dx: "dx", dy: "dy", r_space: "spaceR", r_body: "bodyR" };
-    this.kBodyPairFull = compileClosedFormJS({
-      argNames: ["dx", "dy", "spaceR", "bodyR", "acc"],
-      expr: bodyPairExpr,
-      constants: bodyPairConstants,
-      vectors: bodyPairVectors,
-      wrt: ["dx", "dy"],
-      symbolMap: bodyPairSymMap,
-      energyTarget: "acc.totalF",
-      gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
-      context: "integrators.ts :: body_space_arena (nearbyBodies)",
-    });
-    this.kBodyPairGrad = compileClosedFormJS({
-      argNames: ["dx", "dy", "spaceR", "bodyR", "acc"],
-      expr: bodyPairExpr,
-      constants: bodyPairConstants,
-      vectors: bodyPairVectors,
-      wrt: ["dx", "dy"],
-      symbolMap: bodyPairSymMap,
-      includeEnergy: false,
-      gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
-      context: "integrators.ts :: body_space_arena (nearbyBodies)",
-    });
-
-    const boundsLocalExpr = extractNonAggResidual(boundsSpec.expr);
-    const boundsVectors = { x_i: { x: "x", y: "y" }, b_i: { x: "bx", y: "by" } };
-    const boundsSymMap = { x: "a.x", y: "a.y", bx: "a.bx", by: "a.by", R_arena: "P.arenaRadius" };
-    const boundsGradTargets = { x: "acc.dFdx", y: "acc.dFdy", bx: "acc.dFdbx", by: "acc.dFdby" };
-    this.kBoundsFull = compileClosedFormJS({
-      argNames: ["a", "P", "acc"],
-      expr: boundsLocalExpr,
-      constants: boundsSpec.constants,
-      vectors: boundsVectors,
-      wrt: ["x", "y", "bx", "by"],
-      symbolMap: boundsSymMap,
-      energyTarget: "acc.totalF",
-      gradTargets: boundsGradTargets,
-      context: "integrators.ts :: body_space_arena (bounds)",
-    });
-    this.kBoundsGrad = compileClosedFormJS({
-      argNames: ["a", "P", "acc"],
-      expr: boundsLocalExpr,
-      constants: boundsSpec.constants,
-      vectors: boundsVectors,
-      wrt: ["x", "y", "bx", "by"],
-      symbolMap: boundsSymMap,
-      includeEnergy: false,
-      gradTargets: boundsGradTargets,
-      context: "integrators.ts :: body_space_arena (bounds)",
-    });
 
     const worldSpec = reqExpr("world_likelihood");
     const ePatchExpr = extractLetBinding(worldSpec.expr, "E_patch");
@@ -740,61 +1008,15 @@ export class Level1cRuntime {
       context: "integrators.ts :: agency_empowerment (outer)",
     });
 
-    const needsSpec = reqExpr("needs_foraging");
-    const needsSiteExpr = findAggBody(needsSpec.expr, "sites");
-    this.kNeedsSiteFull = compileClosedFormJS({
-      argNames: ["x", "y", "xs", "ys", "Rs", "cDist", "acc"],
-      expr: needsSiteExpr,
-      constants: needsSpec.constants,
-      vectors: {
-        x_i: { x: "x", y: "y" },
-        x_s: { x: "xs", y: "ys" },
-      },
-      wrt: ["x", "y"],
-      symbolMap: {
-        x: "x",
-        y: "y",
-        xs: "xs",
-        ys: "ys",
-        R_s: "Rs",
-        c_dist: "cDist",
-      },
-      energyTarget: "acc.logit",
-      gradTargets: { x: "acc.dLogitDx", y: "acc.dLogitDy" },
-      context: "integrators.ts :: needs_foraging (sites)",
-    });
-    const needsGateExpr = extractNonAggResidual(needsSpec.expr);
-    this.kNeedsGateFull = compileClosedFormJS({
-      argNames: ["gVal", "kappaGNeed", "acc"],
-      expr: needsGateExpr,
-      constants: needsSpec.constants,
-      wrt: ["g_i"],
-      symbolMap: { g_i: "gVal", kappa_g_need: "kappaGNeed" },
-      energyTarget: "acc.totalF",
-      gradTargets: { g_i: "acc.dFdg" },
-      context: "integrators.ts :: needs_foraging (gate)",
-    });
-    this.kNeedsGateGrad = compileClosedFormJS({
-      argNames: ["gVal", "kappaGNeed", "acc"],
-      expr: needsGateExpr,
-      constants: needsSpec.constants,
-      wrt: ["g_i"],
-      symbolMap: { g_i: "gVal", kappa_g_need: "kappaGNeed" },
-      includeEnergy: false,
-      gradTargets: { g_i: "acc.dFdg" },
-      context: "integrators.ts :: needs_foraging (gate)",
-    });
-
     assertAllTermsHandled(
       energy.termIds(),
       [
         ...this.localKernels.map((k) => k.id),
-        "social_belief_bms",
-        "social_conformity",
+        ...this.peerKernels.map((k) => k.id),
+        ...this.bodyKernels.map((k) => k.id),
+        ...this.siteKernels.map((k) => k.id),
         "world_likelihood",
-        "body_space_arena",
         "agency_empowerment",
-        "needs_foraging",
       ],
       "integrators.ts (CPU runtime)",
     );
@@ -1171,52 +1393,45 @@ export class Level1cRuntime {
     a: Level1cAgentState,
     dt: number,
     cruiseSpeed: number,
-    includeForaging: boolean,
     includeEnergy: boolean,
   ): void {
     const sites = this.state.resourceSites;
     const siteCount = Math.min(MAX_RESOURCE_SITES, sites.length);
     const urgency = clamp(1 - a.vitality, 0, 1);
     const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, this.state.params.arenaRadius);
-    const siteAcc = this.needsSiteAcc;
-    const gateAcc = this.needsGateAcc;
+    const scratch = this.needsStepScratch;
+    scratch.totalF = 0;
+    scratch.dFdbx = 0;
+    scratch.dFdby = 0;
+    scratch.dFdsx = 0;
+    scratch.dFdsy = 0;
+    scratch.dFdvx = 0;
+    scratch.dFdvy = 0;
+    scratch.dFdx = 0;
+    scratch.dFdy = 0;
+    scratch.dFdg = 0;
 
-    let intake = 0;
-    let maxLogit = -Infinity;
-    let totalF = 0;
-    let dgAdd = 0;
-    let dxAdd = 0;
-    let dyAdd = 0;
-
-    if (includeForaging) {
-      gateAcc.totalF = 0;
-      gateAcc.dFdg = 0;
-      if (includeEnergy) {
-        this.kNeedsGateFull(a.gate, kappaGNeed, gateAcc);
-        totalF += gateAcc.totalF;
-      } else {
-        this.kNeedsGateGrad(a.gate, kappaGNeed, gateAcc);
+    const siteKernels = this.siteKernels;
+    let anySiteEnabled = false;
+    for (let kIdx = 0; kIdx < siteKernels.length; kIdx++) {
+      if (!this.energy.isDisabled(siteKernels[kIdx]!.id)) {
+        anySiteEnabled = true;
+        break;
       }
-      dgAdd = gateAcc.dFdg;
     }
 
+    let intake = 0;
     for (let sIdx = 0; sIdx < siteCount; sIdx++) {
       const s = sites[sIdx]!;
       const dx = a.x - s.x;
       const dy = a.y - s.y;
       const d = Math.hypot(dx, dy);
 
-      if (includeForaging) {
+      if (anySiteEnabled) {
+        this.siteX[sIdx] = s.x;
+        this.siteY[sIdx] = s.y;
         const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
-        const reward = computeNeedsSiteReward(s.kind, eFrac, s.lastYield, a.socialResp);
-        siteAcc.logit = 0;
-        siteAcc.dLogitDx = 0;
-        siteAcc.dLogitDy = 0;
-        this.kNeedsSiteFull(a.x, a.y, s.x, s.y, reward, cDist, siteAcc);
-        this.needsLogits[sIdx] = siteAcc.logit;
-        this.needsDLogitX[sIdx] = siteAcc.dLogitDx;
-        this.needsDLogitY[sIdx] = siteAcc.dLogitDy;
-        if (siteAcc.logit > maxLogit) maxLogit = siteAcc.logit;
+        this.siteReward[sIdx] = computeNeedsSiteReward(s.kind, eFrac, s.lastYield, a.socialResp);
       }
 
       if (d < s.radius && s.energy > 0.02) {
@@ -1227,33 +1442,47 @@ export class Level1cRuntime {
       }
     }
 
-    if (includeForaging && siteCount > 0) {
-      let sumW = 0;
-      let sumGradX = 0;
-      let sumGradY = 0;
-      for (let sIdx = 0; sIdx < siteCount; sIdx++) {
-        const w = Math.exp(this.needsLogits[sIdx]! - maxLogit);
-        sumW += w;
-        sumGradX += w * this.needsDLogitX[sIdx]!;
-        sumGradY += w * this.needsDLogitY[sIdx]!;
-      }
-      if (sumW > 1e-12) {
-        const coef = -(kappaNeed / NEEDS_BETA);
+    if (anySiteEnabled) {
+      const P = this.state.params;
+      const gVal = clamp(a.gate, 1e-7, 1 - 1e-7);
+      for (let kIdx = 0; kIdx < siteKernels.length; kIdx++) {
+        const sk = siteKernels[kIdx]!;
+        if (this.energy.isDisabled(sk.id)) continue;
         if (includeEnergy) {
-          totalF += coef * (maxLogit + Math.log(sumW));
+          sk.full(
+            a,
+            P,
+            gVal,
+            cDist,
+            kappaNeed,
+            kappaGNeed,
+            siteCount,
+            this.siteX,
+            this.siteY,
+            this.siteReward,
+            scratch,
+          );
+        } else {
+          sk.grad(
+            a,
+            P,
+            gVal,
+            cDist,
+            kappaNeed,
+            kappaGNeed,
+            siteCount,
+            this.siteX,
+            this.siteY,
+            this.siteReward,
+            scratch,
+          );
         }
-        dxAdd = (coef * sumGradX) / sumW;
-        dyAdd = (coef * sumGradY) / sumW;
       }
     }
 
     const speedFrac = a.vel.norm() / Math.max(0.08, cruiseSpeed);
     const drain = 0.02 + 0.014 * Math.min(2.0, speedFrac);
-    this.needsStepScratch.totalF = totalF;
-    this.needsStepScratch.dg = dgAdd;
-    this.needsStepScratch.dx = dxAdd;
-    this.needsStepScratch.dy = dyAdd;
-    this.needsStepScratch.vitality = clamp(a.vitality + dt * (intake - drain), 0.04, 1.0);
+    scratch.vitality = clamp(a.vitality + dt * (intake - drain), 0.04, 1.0);
   }
 
   private integrateDenseSubstep(dt: number): void {
@@ -1276,12 +1505,28 @@ export class Level1cRuntime {
       this.syncAndStepNeedsSites(dt);
     }
 
-    const useBms = !P.commCut && !this.energy.isDisabled("social_belief_bms");
-    const useConf = !P.commCut && !this.energy.isDisabled("social_conformity");
     const useAgency = !this.energy.isDisabled("agency_empowerment") && P.kappaE > 0;
     const useWorld = !this.energy.isDisabled("world_likelihood");
-    const useBounds = !this.energy.isDisabled("body_space_arena");
-    const useNeedsForaging = Boolean(P.needsEnabled) && !this.energy.isDisabled("needs_foraging");
+    const peerKernels = this.peerKernels;
+    let anyPeerEnabled = false;
+    if (!P.commCut) {
+      for (let pi = 0; pi < peerKernels.length; pi++) {
+        if (!this.energy.isDisabled(peerKernels[pi]!.id)) {
+          anyPeerEnabled = true;
+          break;
+        }
+      }
+    }
+    const bodyKernels = this.bodyKernels;
+    let anyBodyEnabled = false;
+    let anyBodyResidualEnabled = false;
+    for (let bi = 0; bi < bodyKernels.length; bi++) {
+      const bk = bodyKernels[bi]!;
+      if (!this.energy.isDisabled(bk.id)) {
+        anyBodyEnabled = true;
+        if (bk.residualFull) anyBodyResidualEnabled = true;
+      }
+    }
 
     const wA = level1cCellAreaWeight(fld);
     const invRw2 = 1 / (P.worldRadius * P.worldRadius);
@@ -1331,6 +1576,12 @@ export class Level1cRuntime {
         const lk = localKernels[li]!;
         if (this.energy.isDisabled(lk.id)) continue;
         lk.full(a, P, gVal, ellG0, lAcc);
+      }
+      for (let pi = 0; pi < peerKernels.length; pi++) {
+        const pKernel = peerKernels[pi]!;
+        if (pKernel.residualFull && !this.energy.isDisabled(pKernel.id)) {
+          pKernel.residualFull(a, P, gVal, ellG0, lAcc);
+        }
       }
 
       let totalF = lAcc.totalF;
@@ -1426,7 +1677,6 @@ export class Level1cRuntime {
       }
 
       const rowOff = i * n;
-      const agentUseConf = useConf && a.piConformity > 0;
       let rSocSum = 0;
       let dRSocDx = 0;
       let dRSocDy = 0;
@@ -1447,27 +1697,30 @@ export class Level1cRuntime {
           const db2 = dbx * dbx + dby * dby;
           sumKWSurprise += K * w * db2;
 
-          pAcc.totalF = 0;
-          pAcc.dFdbx = 0;
-          pAcc.dFdby = 0;
-          pAcc.dFdsx = 0;
-          pAcc.dFdsy = 0;
-          pAcc.dFdvx = 0;
-          pAcc.dFdvy = 0;
-          pAcc.dFdK = 0;
-          pAcc.dFdW = 0;
+          if (anyPeerEnabled) {
+            pAcc.totalF = 0;
+            pAcc.dFdbx = 0;
+            pAcc.dFdby = 0;
+            pAcc.dFdsx = 0;
+            pAcc.dFdsy = 0;
+            pAcc.dFdvx = 0;
+            pAcc.dFdvy = 0;
+            pAcc.dFdx = 0;
+            pAcc.dFdy = 0;
+            pAcc.dFdg = 0;
+            pAcc.dFdK = 0;
+            pAcc.dFdW = 0;
 
-          if (useBms) {
             const igIJ = bayesianInfoGain(a.sigma2, b.sigma2, a.sigmaSoc2, 2);
             const igJI = bayesianInfoGain(b.sigma2, a.sigma2, a.sigmaSoc2, 2);
             const ellPrior = clamp(PRIOR_LOGIT_BIAS + a.igWeight * (igIJ - igJI), -5.5, 5.5);
-            this.kBmsFull(a, b, P, K, w, ellPrior, pAcc);
-          }
-          if (agentUseConf) {
-            this.kConfFull(a, b, K, w, pAcc);
-          }
 
-          if (useBms || agentUseConf) {
+            for (let pi = 0; pi < peerKernels.length; pi++) {
+              const pKernel = peerKernels[pi]!;
+              if (this.energy.isDisabled(pKernel.id)) continue;
+              pKernel.full(a, b, P, gVal, ellG0, K, w, ellPrior, pAcc);
+            }
+
             totalF += pAcc.totalF;
             dFdbx += pAcc.dFdbx;
             dFdby += pAcc.dFdby;
@@ -1475,9 +1728,10 @@ export class Level1cRuntime {
             dFdsy += pAcc.dFdsy;
             dFdvx += pAcc.dFdvx;
             dFdvy += pAcc.dFdvy;
+            dFdg += pAcc.dFdg;
             const dK = -K * invRs2 * pAcc.dFdK;
-            dFdx += dK * dx;
-            dFdy += dK * dy;
+            dFdx += dK * dx + pAcc.dFdx;
+            dFdy += dK * dy + pAcc.dFdy;
             dW += pAcc.dFdW;
           }
 
@@ -1495,14 +1749,19 @@ export class Level1cRuntime {
         }
         dFdW[j] = dW;
 
-        if (useBounds) {
+        if (anyBodyEnabled) {
           const d2 = dx * dx + dy * dy;
           const bodyCutR = Math.max(spaceR, P.bodyRadius);
           if (d2 < bodyCutR * bodyCutR) {
             bAcc.totalF = 0;
             bAcc.dFdx = 0;
             bAcc.dFdy = 0;
-            this.kBodyPairFull(dx, dy, spaceR, P.bodyRadius, bAcc);
+            for (let bi = 0; bi < bodyKernels.length; bi++) {
+              const bk = bodyKernels[bi]!;
+              if (!this.energy.isDisabled(bk.id)) {
+                bk.pairFull(dx, dy, spaceR, P.bodyRadius, a, b, P, bAcc);
+              }
+            }
             totalF += bAcc.totalF;
             dFdx += bAcc.dFdx;
             dFdy += bAcc.dFdy;
@@ -1527,28 +1786,47 @@ export class Level1cRuntime {
         dFdy += agAcc.dFdRw * dRWorldSumDy + agAcc.dFdRsoc * dRSocDy;
       }
 
-      if (useBounds) {
+      if (anyBodyResidualEnabled) {
         bdAcc.totalF = 0;
-        bdAcc.dFdx = 0;
-        bdAcc.dFdy = 0;
         bdAcc.dFdbx = 0;
         bdAcc.dFdby = 0;
-        this.kBoundsFull(a, P, bdAcc);
+        bdAcc.dFdsx = 0;
+        bdAcc.dFdsy = 0;
+        bdAcc.dFdvx = 0;
+        bdAcc.dFdvy = 0;
+        bdAcc.dFdx = 0;
+        bdAcc.dFdy = 0;
+        bdAcc.dFdg = 0;
+        for (let bi = 0; bi < bodyKernels.length; bi++) {
+          const bk = bodyKernels[bi]!;
+          if (bk.residualFull && !this.energy.isDisabled(bk.id)) {
+            bk.residualFull(a, P, gVal, ellG0, bdAcc);
+          }
+        }
         totalF += bdAcc.totalF;
-        dFdx += bdAcc.dFdx;
-        dFdy += bdAcc.dFdy;
         dFdbx += bdAcc.dFdbx;
         dFdby += bdAcc.dFdby;
+        dFdsx += bdAcc.dFdsx;
+        dFdsy += bdAcc.dFdsy;
+        dFdvx += bdAcc.dFdvx;
+        dFdvy += bdAcc.dFdvy;
+        dFdx += bdAcc.dFdx;
+        dFdy += bdAcc.dFdy;
+        dFdg += bdAcc.dFdg;
       }
 
       if (P.needsEnabled) {
-        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed, useNeedsForaging, true);
-        if (useNeedsForaging) {
-          totalF += this.needsStepScratch.totalF;
-          dFdg += this.needsStepScratch.dg;
-          dFdx += this.needsStepScratch.dx;
-          dFdy += this.needsStepScratch.dy;
-        }
+        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed, true);
+        totalF += this.needsStepScratch.totalF;
+        dFdbx += this.needsStepScratch.dFdbx;
+        dFdby += this.needsStepScratch.dFdby;
+        dFdsx += this.needsStepScratch.dFdsx;
+        dFdsy += this.needsStepScratch.dFdsy;
+        dFdvx += this.needsStepScratch.dFdvx;
+        dFdvy += this.needsStepScratch.dFdvy;
+        dFdx += this.needsStepScratch.dFdx;
+        dFdy += this.needsStepScratch.dFdy;
+        dFdg += this.needsStepScratch.dFdg;
         this.nVitality[i] = this.needsStepScratch.vitality;
       }
 
@@ -1692,12 +1970,32 @@ export class Level1cRuntime {
       this.syncAndStepNeedsSites(dt);
     }
 
-    const useBms = !P.commCut && !this.energy.isDisabled("social_belief_bms");
-    const useConf = !P.commCut && !this.energy.isDisabled("social_conformity");
+    const useBms =
+      !P.commCut &&
+      this.energy.hasTerm("social_belief_bms") &&
+      !this.energy.isDisabled("social_belief_bms");
     const useAgency = !this.energy.isDisabled("agency_empowerment") && P.kappaE > 0;
     const useWorld = !this.energy.isDisabled("world_likelihood");
-    const useBounds = !this.energy.isDisabled("body_space_arena");
-    const useNeedsForaging = Boolean(P.needsEnabled) && !this.energy.isDisabled("needs_foraging");
+    const peerKernels = this.peerKernels;
+    let anyPeerEnabled = false;
+    if (!P.commCut) {
+      for (let pi = 0; pi < peerKernels.length; pi++) {
+        if (!this.energy.isDisabled(peerKernels[pi]!.id)) {
+          anyPeerEnabled = true;
+          break;
+        }
+      }
+    }
+    const bodyKernels = this.bodyKernels;
+    let anyBodyEnabled = false;
+    let anyBodyResidualEnabled = false;
+    for (let bi = 0; bi < bodyKernels.length; bi++) {
+      const bk = bodyKernels[bi]!;
+      if (!this.energy.isDisabled(bk.id)) {
+        anyBodyEnabled = true;
+        if (bk.residualGrad) anyBodyResidualEnabled = true;
+      }
+    }
 
     const wA = level1cCellAreaWeight(fld);
     const invRw2 = 1 / (P.worldRadius * P.worldRadius);
@@ -1756,6 +2054,12 @@ export class Level1cRuntime {
         const lk = localKernels[li]!;
         if (this.energy.isDisabled(lk.id)) continue;
         lk.grad(a, P, gVal, ellG0, lAcc);
+      }
+      for (let pi = 0; pi < peerKernels.length; pi++) {
+        const pKernel = peerKernels[pi]!;
+        if (pKernel.residualGrad && !this.energy.isDisabled(pKernel.id)) {
+          pKernel.residualGrad(a, P, gVal, ellG0, lAcc);
+        }
       }
 
       let dFdbx = lAcc.dFdbx;
@@ -1871,7 +2175,7 @@ export class Level1cRuntime {
       let dRSocDx = 0;
       let dRSocDy = 0;
       const needSocialAgency = useAgency && !P.commCut;
-      if (needSocialAgency || useBounds) {
+      if (needSocialAgency || anyBodyEnabled) {
         const bodyCutR = Math.max(spaceR, P.bodyRadius);
         const spaceR2 = bodyCutR * bodyCutR;
         const socialCut2 = socialK.cutoffRadius2;
@@ -1897,10 +2201,15 @@ export class Level1cRuntime {
               }
             }
           }
-          if (useBounds && d2 < spaceR2) {
+          if (anyBodyEnabled && d2 < spaceR2) {
             bAcc.dFdx = 0;
             bAcc.dFdy = 0;
-            this.kBodyPairGrad(dx, dy, spaceR, P.bodyRadius, bAcc);
+            for (let bi = 0; bi < bodyKernels.length; bi++) {
+              const bk = bodyKernels[bi]!;
+              if (!this.energy.isDisabled(bk.id)) {
+                bk.pairGrad(dx, dy, spaceR, P.bodyRadius, a, agents[j]!, P, bAcc);
+              }
+            }
             dFdx += bAcc.dFdx;
             dFdy += bAcc.dFdy;
           }
@@ -1923,8 +2232,7 @@ export class Level1cRuntime {
       }
 
       let sumKWSurprise = 0;
-      const agentUseConf = useConf && a.piConformity > 0;
-      if (useBms || agentUseConf) {
+      if (anyPeerEnabled) {
         const base = i * cap;
         const peers = sp.slotPeer;
         const weights = sp.slotW;
@@ -1951,17 +2259,20 @@ export class Level1cRuntime {
             pAcc.dFdsy = 0;
             pAcc.dFdvx = 0;
             pAcc.dFdvy = 0;
+            pAcc.dFdx = 0;
+            pAcc.dFdy = 0;
+            pAcc.dFdg = 0;
             pAcc.dFdK = 0;
             pAcc.dFdW = 0;
 
-            if (useBms) {
-              const igIJ = bayesianInfoGain(a.sigma2, b.sigma2, a.sigmaSoc2, 2);
-              const igJI = bayesianInfoGain(b.sigma2, a.sigma2, a.sigmaSoc2, 2);
-              const ellPrior = clamp(PRIOR_LOGIT_BIAS + a.igWeight * (igIJ - igJI), -5.5, 5.5);
-              this.kBmsGrad(a, b, P, K, w, ellPrior, pAcc);
-            }
-            if (agentUseConf) {
-              this.kConfGrad(a, b, K, w, pAcc);
+            const igIJ = bayesianInfoGain(a.sigma2, b.sigma2, a.sigmaSoc2, 2);
+            const igJI = bayesianInfoGain(b.sigma2, a.sigma2, a.sigmaSoc2, 2);
+            const ellPrior = clamp(PRIOR_LOGIT_BIAS + a.igWeight * (igIJ - igJI), -5.5, 5.5);
+
+            for (let pi = 0; pi < peerKernels.length; pi++) {
+              const pKernel = peerKernels[pi]!;
+              if (this.energy.isDisabled(pKernel.id)) continue;
+              pKernel.grad(a, b, P, gVal, ellG0, K, w, ellPrior, pAcc);
             }
 
             dFdbx += pAcc.dFdbx;
@@ -1970,8 +2281,9 @@ export class Level1cRuntime {
             dFdsy += pAcc.dFdsy;
             dFdvx += pAcc.dFdvx;
             dFdvy += pAcc.dFdvy;
-            dFdx += kOut.dKFactor * pAcc.dFdK * dx;
-            dFdy += kOut.dKFactor * pAcc.dFdK * dy;
+            dFdg += pAcc.dFdg;
+            dFdx += kOut.dKFactor * pAcc.dFdK * dx + pAcc.dFdx;
+            dFdy += kOut.dKFactor * pAcc.dFdK * dy + pAcc.dFdy;
             slotGradW[s] = pAcc.dFdW;
           } else if (useBms) {
             const igIJ = bayesianInfoGain(a.sigma2, b.sigma2, a.sigmaSoc2, 2);
@@ -1988,27 +2300,46 @@ export class Level1cRuntime {
         }
       }
 
-      if (useBounds) {
-        bdAcc.dFdx = 0;
-        bdAcc.dFdy = 0;
+      if (anyBodyResidualEnabled) {
         bdAcc.dFdbx = 0;
         bdAcc.dFdby = 0;
-        this.kBoundsGrad(a, P, bdAcc);
-        dFdx += bdAcc.dFdx;
-        dFdy += bdAcc.dFdy;
+        bdAcc.dFdsx = 0;
+        bdAcc.dFdsy = 0;
+        bdAcc.dFdvx = 0;
+        bdAcc.dFdvy = 0;
+        bdAcc.dFdx = 0;
+        bdAcc.dFdy = 0;
+        bdAcc.dFdg = 0;
+        for (let bi = 0; bi < bodyKernels.length; bi++) {
+          const bk = bodyKernels[bi]!;
+          if (bk.residualGrad && !this.energy.isDisabled(bk.id)) {
+            bk.residualGrad(a, P, gVal, ellG0, bdAcc);
+          }
+        }
         dFdbx += bdAcc.dFdbx;
         dFdby += bdAcc.dFdby;
+        dFdsx += bdAcc.dFdsx;
+        dFdsy += bdAcc.dFdsy;
+        dFdvx += bdAcc.dFdvx;
+        dFdvy += bdAcc.dFdvy;
+        dFdx += bdAcc.dFdx;
+        dFdy += bdAcc.dFdy;
+        dFdg += bdAcc.dFdg;
       }
 
       a.worldErr = worldErr;
 
       if (P.needsEnabled) {
-        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed, useNeedsForaging, false);
-        if (useNeedsForaging) {
-          dFdg += this.needsStepScratch.dg;
-          dFdx += this.needsStepScratch.dx;
-          dFdy += this.needsStepScratch.dy;
-        }
+        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed, false);
+        dFdbx += this.needsStepScratch.dFdbx;
+        dFdby += this.needsStepScratch.dFdby;
+        dFdsx += this.needsStepScratch.dFdsx;
+        dFdsy += this.needsStepScratch.dFdsy;
+        dFdvx += this.needsStepScratch.dFdvx;
+        dFdvy += this.needsStepScratch.dFdvy;
+        dFdx += this.needsStepScratch.dFdx;
+        dFdy += this.needsStepScratch.dFdy;
+        dFdg += this.needsStepScratch.dFdg;
         this.nVitality[i] = this.needsStepScratch.vitality;
       }
 

@@ -19,15 +19,16 @@
 
 import { assertAllTermsHandled } from "../../../packages/aif-ts/src/dsl/energy.js";
 import {
+  decomposeDomainTerm,
   emitClosedFormBlock,
+  emitDomainLoopBlock,
   extractAggSummand,
   extractLetBinding,
   extractLetBody,
-  extractNonAggResidual,
   findAggBody,
   unwrapLet,
 } from "../../../packages/aif-ts/src/math/compileExpr.js";
-import { collectFreeSymbols } from "../../../packages/aif-ts/src/math/expr.js";
+import { bin, collectFreeSymbols } from "../../../packages/aif-ts/src/math/expr.js";
 import { LEVEL1C_TERMS } from "../models/level1cModel.js";
 import {
   SIM_UNIFORM_BYTES,
@@ -527,17 +528,33 @@ const SPARSE_GPU_LOCAL_GRAD_TARGETS: Readonly<Record<string, string>> = {
   g_i: "dFdg",
 };
 
+function omitMappedConstants(
+  constants: Readonly<Record<string, number>> | undefined,
+  symbolMap: Readonly<Record<string, string>>,
+): Readonly<Record<string, number>> | undefined {
+  if (!constants) return undefined;
+  const filtered: Record<string, number> = {};
+  for (const [key, val] of Object.entries(constants)) {
+    if (!(key in symbolMap)) {
+      filtered[key] = val;
+    }
+  }
+  return filtered;
+}
+
 const SPARSE_GPU_LOCAL_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "local");
+const SPARSE_GPU_PEER_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "peer");
+const SPARSE_GPU_BODY_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "body");
+const SPARSE_GPU_SITE_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "sites");
 assertAllTermsHandled(
   Object.keys(LEVEL1C_TERMS),
   [
     ...SPARSE_GPU_LOCAL_TERMS.map((t) => t.id),
-    "social_belief_bms",
-    "social_conformity",
+    ...SPARSE_GPU_PEER_TERMS.map((t) => t.id),
+    ...SPARSE_GPU_BODY_TERMS.map((t) => t.id),
+    ...SPARSE_GPU_SITE_TERMS.map((t) => t.id),
     "world_likelihood",
-    "body_space_arena",
     "agency_empowerment",
-    "needs_foraging",
   ],
   "level1cShaders.ts (Spatial-Hash WebGPU)",
 );
@@ -546,6 +563,61 @@ const SPARSE_GPU_PRE_LOCAL = SPARSE_GPU_LOCAL_TERMS.filter(
 );
 const SPARSE_GPU_POST_LOCAL = SPARSE_GPU_LOCAL_TERMS.filter((t) =>
   collectFreeSymbols(t.expr!).has("v_pref"),
+);
+
+const SPARSE_GPU_PEER_VECTORS = {
+  ...SPARSE_GPU_LOCAL_VECTORS,
+  s_j: { x: "sjx", y: "sjy" },
+  v_j: { x: "vjx", y: "vjy" },
+  x_j: { x: "xjx", y: "xjy" },
+} as const;
+
+const SPARSE_GPU_PEER_WRT = ["bx", "by", "sx", "sy", "vx", "vy", "K_ij"] as const;
+
+const SPARSE_GPU_PEER_SYMBOL_MAP: Readonly<Record<string, string>> = {
+  ...SPARSE_GPU_LOCAL_SYMBOL_MAP,
+  vx: "vx",
+  vy: "vy",
+  sjx: "b.beliefSpeech.z",
+  sjy: "b.beliefSpeech.w",
+  vjx: "b.posVel.z",
+  vjy: "b.posVel.w",
+  xjx: "b.posVel.x",
+  xjy: "b.posVel.y",
+  K_ij: "K",
+  W_ij: "w",
+  ell_ij: "ellPrior",
+  vel_align: "(velAlign * invVelScale2)",
+  Z_0: "6.0",
+};
+
+const SPARSE_GPU_PEER_GRAD_TARGETS: Readonly<Record<string, string>> = {
+  bx: "dFdbx",
+  by: "dFdby",
+  sx: "dFdsx",
+  sy: "dFdsy",
+  vx: "dFdvx",
+  vy: "dFdvy",
+  K_ij: "dFdK",
+};
+
+const SPARSE_GPU_PEER_DECOMPOSED = SPARSE_GPU_PEER_TERMS.map((t) => {
+  const ctx = `level1cShaders.ts :: peer/${t.id}`;
+  const decomp = decomposeDomainTerm(t.expr!, "peers", ctx);
+  if (decomp.aggOp !== "sum") {
+    throw new Error(`[${ctx}] Expected aggOp "sum", got "${decomp.aggOp}".`);
+  }
+  return { term: t, decomp };
+});
+
+const SPARSE_GPU_PEER_RESIDUALS = SPARSE_GPU_PEER_DECOMPOSED.filter(
+  (entry) => entry.decomp.residual !== null,
+);
+const SPARSE_GPU_PRE_PEER_RESIDUALS = SPARSE_GPU_PEER_RESIDUALS.filter(
+  ({ decomp }) => !collectFreeSymbols(decomp.residual!).has("v_pref"),
+);
+const SPARSE_GPU_POST_PEER_RESIDUALS = SPARSE_GPU_PEER_RESIDUALS.filter(({ decomp }) =>
+  collectFreeSymbols(decomp.residual!).has("v_pref"),
 );
 
 /** Auto-derived WGSL blocks for all `scope: "local"` Level 1c terms in the 1M-scale spatial-hash kernel. */
@@ -569,6 +641,22 @@ const SPARSE_GPU_LOCAL_BELIEF_WGSL = [
       tempPrefix: `_loc${idx}_`,
     }),
   ),
+  ...SPARSE_GPU_PRE_PEER_RESIDUALS.map(({ term: t, decomp }, idx) =>
+    emitClosedFormBlock({
+      expr: decomp.residual!,
+      constants: t.constants,
+      vectors: SPARSE_GPU_LOCAL_VECTORS,
+      wrt: SPARSE_GPU_LOCAL_WRT,
+      symbolMap: SPARSE_GPU_LOCAL_SYMBOL_MAP,
+      target: "wgsl",
+      includeEnergy: false,
+      gradTargets: SPARSE_GPU_LOCAL_GRAD_TARGETS,
+      guard: t.zeroGuard ? `${SPARSE_GPU_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+      context: `level1cShaders.ts :: peer/${t.id} (residual)`,
+      indent: "  ",
+      tempPrefix: `_prr${idx}_`,
+    }),
+  ),
 ].join("\n");
 
 const SPARSE_GPU_LOCAL_SPEED_WGSL = [
@@ -589,6 +677,22 @@ const SPARSE_GPU_LOCAL_SPEED_WGSL = [
       context: `level1cShaders.ts :: local/${t.id}`,
       indent: "  ",
       tempPrefix: `_spd${idx}_`,
+    }),
+  ),
+  ...SPARSE_GPU_POST_PEER_RESIDUALS.map(({ term: t, decomp }, idx) =>
+    emitClosedFormBlock({
+      expr: decomp.residual!,
+      constants: t.constants,
+      vectors: SPARSE_GPU_LOCAL_VECTORS,
+      wrt: SPARSE_GPU_LOCAL_WRT,
+      symbolMap: SPARSE_GPU_LOCAL_SYMBOL_MAP,
+      target: "wgsl",
+      includeEnergy: false,
+      gradTargets: SPARSE_GPU_LOCAL_GRAD_TARGETS,
+      guard: t.zeroGuard ? `${SPARSE_GPU_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+      context: `level1cShaders.ts :: peer/${t.id} (residual)`,
+      indent: "  ",
+      tempPrefix: `_prrs${idx}_`,
     }),
   ),
 ].join("\n");
@@ -643,98 +747,65 @@ const SPARSE_GPU_OCC_RAY_WGSL = [
   "          dTauDy[m] = dTauDy[m] + dTauDK * dKOccDy;",
 ].join("\n");
 
-const SPARSE_GPU_BODY_PAIR_WGSL = [
-  "        // Auto-derived from LEVEL1C_TERMS.body_space_arena (nearbyBodies)",
+const SPARSE_GPU_BODY_PAIR_SYMBOL_MAP: Readonly<Record<string, string>> = {
+  dx: "dx",
+  dy: "dy",
+  r_space: "spaceR",
+  r_body: "bodyR",
+  k_space: "(effSpaceK * repDensityW)",
+  k_body: "(effBodyK * repDensityW)",
+};
+
+const SPARSE_GPU_BODY_DECOMPOSED = SPARSE_GPU_BODY_TERMS.map((t) => {
+  const ctx = `level1cShaders.ts :: body/${t.id}`;
+  const decomp = decomposeDomainTerm(t.expr!, "nearbyBodies", ctx);
+  if (decomp.aggOp !== "sum") {
+    throw new Error(`[${ctx}] Expected aggOp "sum", got "${decomp.aggOp}".`);
+  }
+  return { term: t, decomp };
+});
+
+const SPARSE_GPU_BODY_PAIR_WGSL = SPARSE_GPU_BODY_DECOMPOSED.flatMap(({ term: t, decomp }, idx) => {
+  const baseGuard = "d2 < max(spaceR, bodyR) * max(spaceR, bodyR) && d2 > 1e-10";
+  const zeroGuardExpr = t.zeroGuard
+    ? `${SPARSE_GPU_BODY_PAIR_SYMBOL_MAP[t.zeroGuard] ?? SPARSE_GPU_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0`
+    : undefined;
+  return [
+    `        // Auto-derived from LEVEL1C_TERMS.${t.id} (nearbyBodies)`,
+    emitClosedFormBlock({
+      expr: bin("*", decomp.outerFactor, decomp.aggBody),
+      constants: { ...omitMappedConstants(t.constants, SPARSE_GPU_BODY_PAIR_SYMBOL_MAP), xj: 0, yj: 0 },
+      vectors: { x_i: { x: "dx", y: "dy" }, x_j: { x: "xj", y: "yj" } },
+      wrt: ["dx", "dy"],
+      symbolMap: SPARSE_GPU_BODY_PAIR_SYMBOL_MAP,
+      target: "wgsl",
+      includeEnergy: false,
+      gradTargets: { dx: "dFdx", dy: "dFdy" },
+      guard: zeroGuardExpr ? `${baseGuard} && (${zeroGuardExpr})` : baseGuard,
+      context: `level1cShaders.ts :: body/${t.id} (pair)`,
+      indent: "        ",
+      tempPrefix: `_bdp${idx}_`,
+    }),
+  ];
+}).join("\n");
+
+const SPARSE_GPU_PEER_SOCIAL_WGSL = SPARSE_GPU_PEER_DECOMPOSED.flatMap(({ term: t, decomp }, idx) => [
+  `        // Auto-derived from LEVEL1C_TERMS.${t.id} (peers)`,
   emitClosedFormBlock({
-    expr: extractAggSummand(LEVEL1C_TERMS.body_space_arena.expr!, "nearbyBodies"),
-    constants: { xj: 0, yj: 0 },
-    vectors: { x_i: { x: "dx", y: "dy" }, x_j: { x: "xj", y: "yj" } },
-    wrt: ["dx", "dy"],
-    symbolMap: {
-      dx: "dx",
-      dy: "dy",
-      r_space: "spaceR",
-      r_body: "bodyR",
-      k_space: "(effSpaceK * repDensityW)",
-      k_body: "(effBodyK * repDensityW)",
-    },
+    expr: bin("*", decomp.outerFactor, decomp.aggBody),
+    constants: omitMappedConstants(t.constants, SPARSE_GPU_PEER_SYMBOL_MAP),
+    vectors: SPARSE_GPU_PEER_VECTORS,
+    wrt: SPARSE_GPU_PEER_WRT,
+    symbolMap: SPARSE_GPU_PEER_SYMBOL_MAP,
     target: "wgsl",
     includeEnergy: false,
-    gradTargets: { dx: "dFdx", dy: "dFdy" },
-    guard: "d2 < max(spaceR, bodyR) * max(spaceR, bodyR) && d2 > 1e-10",
-    context: "level1cShaders.ts :: body_space_arena (nearbyBodies)",
+    gradTargets: SPARSE_GPU_PEER_GRAD_TARGETS,
+    guard: t.zeroGuard ? `${SPARSE_GPU_PEER_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+    context: `level1cShaders.ts :: peer/${t.id}`,
     indent: "        ",
-    tempPrefix: "_bp",
+    tempPrefix: `_pr${idx}_`,
   }),
-].join("\n");
-
-const SPARSE_GPU_BMS_WGSL = emitClosedFormBlock({
-  expr: extractAggSummand(LEVEL1C_TERMS.social_belief_bms.expr!, "peers"),
-  constants: LEVEL1C_TERMS.social_belief_bms.constants,
-  vectors: {
-    b_i: { x: "bx", y: "by" },
-    s_j: { x: "sjx", y: "sjy" },
-    v_i: { x: "vx", y: "vy" },
-    v_j: { x: "vjx", y: "vjy" },
-  },
-  wrt: ["bx", "by", "vx", "vy", "K_ij"],
-  symbolMap: {
-    bx: "bx",
-    by: "by",
-    sjx: "b.beliefSpeech.z",
-    sjy: "b.beliefSpeech.w",
-    vx: "vx",
-    vy: "vy",
-    vjx: "b.posVel.z",
-    vjy: "b.posVel.w",
-    K_ij: "K",
-    W_ij: "w",
-    ell_ij: "ellPrior",
-    pi_bms: "ap.piBms",
-    vel_align: "(velAlign * invVelScale2)",
-    c_0: "ap.c0",
-    E_out: "ap.eOut",
-  },
-  target: "wgsl",
-  includeEnergy: false,
-  gradTargets: {
-    bx: "dFdbx",
-    by: "dFdby",
-    vx: "dFdvx",
-    vy: "dFdvy",
-    K_ij: "dFdK",
-  },
-  context: "level1cShaders.ts :: social_belief_bms",
-  indent: "        ",
-  tempPrefix: "_bms",
-});
-
-const SPARSE_GPU_CONF_WGSL = emitClosedFormBlock({
-  expr: extractAggSummand(LEVEL1C_TERMS.social_conformity.expr!, "peers"),
-  constants: { Z_0: 6.0, ...LEVEL1C_TERMS.social_conformity.constants },
-  vectors: { s_i: { x: "sx", y: "sy" }, s_j: { x: "sjx", y: "sjy" } },
-  wrt: ["sx", "sy", "K_ij"],
-  symbolMap: {
-    pi_c: "ap.piConformity",
-    sx: "sx",
-    sy: "sy",
-    sjx: "b.beliefSpeech.z",
-    sjy: "b.beliefSpeech.w",
-    K_ij: "K",
-    W_ij: "w",
-  },
-  target: "wgsl",
-  includeEnergy: false,
-  gradTargets: {
-    sx: "dFdsx",
-    sy: "dFdsy",
-    K_ij: "dFdK",
-  },
-  guard: "ap.piConformity > 0.0",
-  context: "level1cShaders.ts :: social_conformity",
-  indent: "        ",
-  tempPrefix: "_cnf",
-});
+]).join("\n");
 
 const SPARSE_GPU_RSOC_WGSL = [
   "        // Auto-derived from LEVEL1C_TERMS.agency_empowerment (R_soc)",
@@ -876,62 +947,64 @@ const SPARSE_GPU_PATCH_WGSL = [
   "    patchSurprise = 2.0 * patchE;",
 ].join("\n");
 
-const SPARSE_GPU_BOUNDS_LOCAL_WGSL = [
-  "  // Auto-derived from LEVEL1C_TERMS.body_space_arena (local arena + belief bounds)",
-  emitClosedFormBlock({
-    expr: extractNonAggResidual(LEVEL1C_TERMS.body_space_arena.expr!),
-    constants: LEVEL1C_TERMS.body_space_arena.constants,
-    vectors: { x_i: { x: "x", y: "y" }, b_i: { x: "bx", y: "by" } },
-    wrt: ["x", "y", "bx", "by"],
-    symbolMap: { x: "x", y: "y", bx: "bx", by: "by", R_arena: "arenaR" },
-    target: "wgsl",
-    includeEnergy: false,
-    gradTargets: { x: "dFdx", y: "dFdy", bx: "dFdbx", by: "dFdby" },
-    context: "level1cShaders.ts :: body_space_arena (bounds)",
-    indent: "  ",
-    tempPrefix: "_bd",
-  }),
-].join("\n");
+const SPARSE_GPU_BOUNDS_LOCAL_WGSL = SPARSE_GPU_BODY_DECOMPOSED.filter(
+  ({ decomp }) => decomp.residual !== null,
+)
+  .flatMap(({ term: t, decomp }, idx) => [
+    `  // Auto-derived from LEVEL1C_TERMS.${t.id} (local arena + belief bounds)`,
+    emitClosedFormBlock({
+      expr: decomp.residual!,
+      constants: t.constants,
+      vectors: SPARSE_GPU_LOCAL_VECTORS,
+      wrt: SPARSE_GPU_LOCAL_WRT,
+      symbolMap: SPARSE_GPU_LOCAL_SYMBOL_MAP,
+      target: "wgsl",
+      includeEnergy: false,
+      gradTargets: SPARSE_GPU_LOCAL_GRAD_TARGETS,
+      guard: t.zeroGuard ? `${SPARSE_GPU_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+      context: `level1cShaders.ts :: body/${t.id} (residual)`,
+      indent: "  ",
+      tempPrefix: `_bdr${idx}_`,
+    }),
+  ])
+  .join("\n");
 
-const SPARSE_GPU_NEEDS_GATE_WGSL = [
-  "    // Auto-derived from LEVEL1C_TERMS.needs_foraging (epistemic gate drive)",
-  emitClosedFormBlock({
-    expr: extractNonAggResidual(LEVEL1C_TERMS.needs_foraging.expr!),
-    constants: LEVEL1C_TERMS.needs_foraging.constants,
-    wrt: ["g_i"],
-    symbolMap: { g_i: "gate", kappa_g_need: "kappaGNeed" },
+const SPARSE_GPU_SITE_VECTORS = {
+  ...SPARSE_GPU_LOCAL_VECTORS,
+  x_s: { x: "xs", y: "ys" },
+} as const;
+
+const SPARSE_GPU_SITE_SYMBOL_MAP: Readonly<Record<string, string>> = {
+  ...SPARSE_GPU_LOCAL_SYMBOL_MAP,
+  xs: "siteX[sIdx]",
+  ys: "siteY[sIdx]",
+  R_s: "siteReward[sIdx]",
+  c_dist: "cDist",
+  kappa_need: "kappaNeed",
+  kappa_g_need: "kappaGNeed",
+};
+
+const SPARSE_GPU_SITE_TERMS_WGSL = SPARSE_GPU_SITE_TERMS.flatMap((t, idx) => [
+  `    // Auto-derived from LEVEL1C_TERMS.${t.id} (sites loop + residual)`,
+  emitDomainLoopBlock({
+    expr: t.expr!,
+    domain: "sites",
     target: "wgsl",
+    itemCountExpr: "siteCount",
+    indexVar: "sIdx",
+    maxItems: 6,
     includeEnergy: false,
-    gradTargets: { g_i: "dFdg" },
-    context: "level1cShaders.ts :: needs_foraging (gate)",
+    constants: omitMappedConstants(t.constants, SPARSE_GPU_SITE_SYMBOL_MAP),
+    vectors: SPARSE_GPU_SITE_VECTORS,
+    wrt: SPARSE_GPU_LOCAL_WRT,
+    symbolMap: SPARSE_GPU_SITE_SYMBOL_MAP,
+    gradTargets: SPARSE_GPU_LOCAL_GRAD_TARGETS,
+    guard: t.zeroGuard ? `${SPARSE_GPU_SITE_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+    tempPrefix: `_site${idx}_`,
     indent: "    ",
-    tempPrefix: "_ng",
+    context: `level1cShaders.ts :: sites/${t.id}`,
   }),
-].join("\n");
-
-const SPARSE_GPU_NEEDS_SITE_WGSL = [
-  "      // Auto-derived from LEVEL1C_TERMS.needs_foraging (site utility logit)",
-  emitClosedFormBlock({
-    expr: findAggBody(LEVEL1C_TERMS.needs_foraging.expr!, "sites"),
-    constants: LEVEL1C_TERMS.needs_foraging.constants,
-    vectors: { x_i: { x: "x", y: "y" }, x_s: { x: "xs", y: "ys" } },
-    wrt: ["x", "y"],
-    symbolMap: {
-      x: "x",
-      y: "y",
-      xs: "prt.x",
-      ys: "prt.y",
-      R_s: "reward",
-      c_dist: "cDist",
-    },
-    target: "wgsl",
-    energyTarget: "siteLogit",
-    gradTargets: { x: "dLogitDx", y: "dLogitDy" },
-    context: "level1cShaders.ts :: needs_foraging (sites)",
-    indent: "      ",
-    tempPrefix: "_ns",
-  }),
-].join("\n");
+]).join("\n");
 
 export const STEP_AGENTS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
@@ -1327,10 +1400,9 @@ ${SPARSE_GPU_BODY_PAIR_WGSL}
         sumKW = sumKW + K * w;
         sumKWSurprise = sumKWSurprise + K * w * db2;
 
-        // social_belief_bms + social_conformity gradients (auto-derived from LEVEL1C_TERMS)
+        // Auto-derived social peer gradients (scope: "peer")
         var dFdK: f32 = 0.0;
-${SPARSE_GPU_BMS_WGSL}
-${SPARSE_GPU_CONF_WGSL}
+${SPARSE_GPU_PEER_SOCIAL_WGSL}
         let dKSoc = -K * invRs2 * dFdK;
         socialDfx = socialDfx + dKSoc * dx;
         socialDfy = socialDfy + dKSoc * dy;
@@ -1451,26 +1523,19 @@ ${SPARSE_GPU_PATCH_WGSL}
   // 10. Soft arena boundary & belief disk boundary
 ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
 
-  // 10b. Opt-in Needs foraging layer (auto-derived from LEVEL1C_TERMS.needs_foraging)
+  // 10b. Opt-in Needs foraging layer (auto-derived from LEVEL1C_TERMS, scope: "sites")
   if (needsEnabled) {
     let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
     let kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / cDist;
     let kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * urgency;
-${SPARSE_GPU_NEEDS_GATE_WGSL}
-
     let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
     let socialResp = rSocSum;
-    var maxLogit: f32 = -1e9;
-    var logits: array<f32, 6>;
-    var dLogitX: array<f32, 6>;
-    var dLogitY: array<f32, 6>;
-
+    var siteX: array<f32, 6>;
+    var siteY: array<f32, 6>;
+    var siteReward: array<f32, 6>;
     for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
       if (sIdx >= siteCount) {
-        logits[sIdx] = -1e9;
-        dLogitX[sIdx] = 0.0;
-        dLogitY[sIdx] = 0.0;
-        continue;
+        break;
       }
       let prt = needs.sites[sIdx].posRadThresh;
       let em = needs.sites[sIdx].energyMeta;
@@ -1482,38 +1547,11 @@ ${SPARSE_GPU_NEEDS_GATE_WGSL}
         0.25 + 1.25 * lastYield + NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0.0, 1.0),
         isStubborn,
       );
-      let reward = select(1.0, 1.35, isStubborn) * eFrac * feas;
-
-      var siteLogit: f32 = 0.0;
-      var dLogitDx: f32 = 0.0;
-      var dLogitDy: f32 = 0.0;
-${SPARSE_GPU_NEEDS_SITE_WGSL}
-      logits[sIdx] = siteLogit;
-      dLogitX[sIdx] = dLogitDx;
-      dLogitY[sIdx] = dLogitDy;
-      if (siteLogit > maxLogit) {
-        maxLogit = siteLogit;
-      }
+      siteX[sIdx] = prt.x;
+      siteY[sIdx] = prt.y;
+      siteReward[sIdx] = select(1.0, 1.35, isStubborn) * eFrac * feas;
     }
-
-    var sumW: f32 = 0.0;
-    var sumGradX: f32 = 0.0;
-    var sumGradY: f32 = 0.0;
-    for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
-      if (sIdx >= siteCount) {
-        break;
-      }
-      let wS = exp(max(logits[sIdx] - maxLogit, -30.0));
-      sumW = sumW + wS;
-      sumGradX = sumGradX + wS * dLogitX[sIdx];
-      sumGradY = sumGradY + wS * dLogitY[sIdx];
-    }
-    if (sumW > 1e-6) {
-      let coef = -(kappaNeed / NEEDS_BETA);
-      let invSumW = 1.0 / sumW;
-      dFdx = dFdx + coef * invSumW * sumGradX;
-      dFdy = dFdy + coef * invSumW * sumGradY;
-    }
+${SPARSE_GPU_SITE_TERMS_WGSL}
   }
 
   // ---- Synchronous Gradient-Descent State Integration ----

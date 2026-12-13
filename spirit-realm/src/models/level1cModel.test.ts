@@ -581,6 +581,91 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     }
   });
 
+  it("auto-compiles new scope:\"peer\", \"body\", and \"sites\" exprTerms into dense & sparse CPU runtimes without touching integrators.ts", () => {
+    const peerExtra = exprTerm({
+      id: "test_peer_vel_extra",
+      label: "Synthetic Peer + Residual Term",
+      provenance: "T2_REGIME_PRIOR",
+      scope: "peer",
+      constants: { k_p_extra: 0.4, k_p_res: 0.15 },
+      formula: `0.5 * k_p_extra * sum(j in peers, K_ij * W_ij * ||v_i - v_j||^2) + 0.5 * k_p_res * ||s_i||^2`,
+    });
+    const bodyExtra = exprTerm({
+      id: "test_body_extra",
+      label: "Synthetic Body + Residual Term",
+      provenance: "T2_REGIME_PRIOR",
+      scope: "body",
+      constants: { k_b_extra: 0.25, k_b_res: 0.1 },
+      formula: `k_b_extra * sum(j in nearbyBodies, 0.5 * [r_space - ||x_i - x_j||]_+^2) + 0.5 * k_b_res * ||x_i||^2`,
+    });
+    const siteExtra = exprTerm({
+      id: "test_sites_lse_extra",
+      label: "Synthetic g_i-Coupled Sites LogSumExp Term",
+      provenance: "T2_REGIME_PRIOR",
+      scope: "sites",
+      constants: { k_s_extra: 0.18, beta_x: 10, eps_x: 0.04, k_s_g: 0.05 },
+      formula: `-(k_s_extra * g_i / beta_x) * logSumExp(s in sites, beta_x * (R_s - c_dist * sqrt(||x_i - x_s||^2 + eps_x))) - k_s_g * g_i`,
+    });
+
+    for (const nAgents of [6, LEVEL1C_SPARSE_THRESHOLD + 5]) {
+      const mBase = new Level1cModel({ nAgents, needsEnabled: true }, 53);
+      const mExtra = new Level1cModel({ nAgents, needsEnabled: true }, 53);
+      // Place agent 1 inside agent 0's body exclusion radius so nearbyBodies is active too
+      for (const m of [mBase, mExtra]) {
+        m.state.agents[1]!.pos.set(m.state.agents[0]!.x + 0.04, m.state.agents[0]!.y);
+        m.state.agents[0]!.vx = 0.25;
+        m.state.agents[1]!.vx = -0.15;
+        m.updateGeometryAndFieldState();
+        m.setParamsInPlace({ noiseX: 0, noiseB: 0 });
+      }
+      mExtra.energy.addTerm(peerExtra);
+      mExtra.energy.addTerm(bodyExtra);
+      mExtra.energy.addTerm(siteExtra);
+
+      const gPeer = createLevel1cGrad(mExtra.state.sparseMode ? 24 : nAgents);
+      const gBody = createLevel1cGrad(mExtra.state.sparseMode ? 24 : nAgents);
+      const gSite = createLevel1cGrad(mExtra.state.sparseMode ? 24 : nAgents);
+      peerExtra.grad(mExtra.state, { agentIndex: 0 }, gPeer);
+      bodyExtra.grad(mExtra.state, { agentIndex: 0 }, gBody);
+      siteExtra.grad(mExtra.state, { agentIndex: 0 }, gSite);
+
+      const rtBase = new Level1cRuntime(mBase.state, mBase.energy, () => 0.5);
+      const rtExtra = new Level1cRuntime(mExtra.state, mExtra.energy, () => 0.5);
+
+      const dt = 0.01;
+      rtBase.step(dt);
+      rtExtra.step(dt);
+
+      const aBase = mBase.state.agents[0]!;
+      const aExtra = mExtra.state.agents[0]!;
+      const mobX = mExtra.state.params.mobilityX;
+      // syncAndStepNeedsSites(dt) advances resourceSites energy/yield by O(dt) before evalNeedsAgentStep
+      expect(aExtra.vx - aBase.vx).toBeCloseTo(
+        -dt *
+          (mobX * (gPeer.dFdx + gBody.dFdx + gSite.dFdx) +
+            1.15 * (gPeer.dFdvx + gBody.dFdvx + gSite.dFdvx)),
+        5,
+      );
+      expect(aExtra.vy - aBase.vy).toBeCloseTo(
+        -dt *
+          (mobX * (gPeer.dFdy + gBody.dFdy + gSite.dFdy) +
+            1.15 * (gPeer.dFdvy + gBody.dFdvy + gSite.dFdvy)),
+        5,
+      );
+      expect(aExtra.sx - aBase.sx).toBeCloseTo(
+        -dt * 1.6 * (gPeer.dFdsx + gBody.dFdsx + gSite.dFdsx),
+        9,
+      );
+      expect(Math.abs(aExtra.gate - aBase.gate)).toBeGreaterThan(1e-6);
+
+      const rep = mExtra.verifyAgentGradients(0, { checkPerTerm: true });
+      expect(rep.ok, `Collective FD failed for N=${nAgents}: worst=${rep.worstCoord} err=${rep.maxAbsErr}`).toBe(
+        true,
+      );
+      expect(rep.maxAbsErr).toBeLessThan(1e-6);
+    }
+  });
+
   it("verifies needs_foraging variational gradients (< 1e-6) in dense Solo, dense team, and sparse modes", () => {
     for (const cfg of [
       { nAgents: 1, needsEnabled: true },
@@ -704,7 +789,8 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     ];
     for (const filePath of callTargets) {
       const src = fs.readFileSync(filePath, "utf8");
-      const re = /\b(?:compileClosedFormJS|emitClosedFormBlock)(?:<[^>]*>)?\(/g;
+      const re =
+        /\b(?:compileClosedFormJS|emitClosedFormBlock|compileDomainTermJS|emitDomainLoopBlock)(?:<[^>]*>)?\(/g;
       let match: RegExpExecArray | null;
       let checked = 0;
       while ((match = re.exec(src)) !== null) {

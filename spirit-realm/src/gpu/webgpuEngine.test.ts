@@ -22,8 +22,10 @@ import {
 } from "../models/level1cDidacticAdapter.js";
 import {
   DEFAULT_LEVEL1C_PARAMS,
+  LEVEL1C_TERMS,
   type Level1cParams,
 } from "../models/level1cModel.js";
+import { emitDomainLoopBlock } from "../../../packages/aif-ts/src/math/compileExpr.js";
 import { BETA_OCC, BODY_K, SPACE_K, Z0 } from "../models/level1c/constants.js";
 import {
   SIM_UNIFORM_INDEX,
@@ -161,17 +163,47 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.social_belief_bms");
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.body_space_arena");
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.agency_empowerment");
-    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.needs_foraging");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("needs_foraging");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS via compileExpr.ts");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.world_likelihood");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.body_space_arena");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.agency_empowerment");
-    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.needs_foraging");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("needs_foraging");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("var<uniform> needs: NeedsUniforms");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("fn bernoulliKLGrad(");
     expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).not.toMatch(/\bpow\(/);
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).not.toMatch(/\bpow\(/);
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).not.toMatch(/\bpow\(/);
+
+    const dynamicSiteWgsl = emitDomainLoopBlock({
+      expr: LEVEL1C_TERMS.needs_foraging.expr!,
+      domain: "sites",
+      target: "wgsl",
+      itemCountExpr: "siteCount",
+      indexVar: "sIdx",
+      maxItems: 6,
+      constants: LEVEL1C_TERMS.needs_foraging.constants,
+      vectors: { x_i: { x: "x", y: "y" }, x_s: { x: "xs", y: "ys" } },
+      wrt: ["x", "y", "g_i"],
+      symbolMap: {
+        x: "x",
+        y: "y",
+        xs: "siteX[sIdx]",
+        ys: "siteY[sIdx]",
+        R_s: "siteReward[sIdx]",
+        c_dist: "cDist",
+        g_i: "gate",
+        kappa_need: "kappaNeed",
+        kappa_g_need: "kappaGNeed",
+      },
+      energyTarget: "acc.totalF",
+      gradTargets: { x: "acc.dFdx", y: "acc.dFdy", g_i: "dFdg" },
+      tempPrefix: "_tsite_",
+      context: "webgpuEngine.test.ts :: sites/needs_foraging",
+    });
+    expect(dynamicSiteWgsl).not.toMatch(/\bpow\(/);
+    expect(dynamicSiteWgsl).toContain("array<f32, 6>");
+    expect(dynamicSiteWgsl).toContain("dFdg = dFdg +");
 
     // Declarative SimUniforms & single-source constants from constants.ts
     expect(WGSL_LEVEL1C_CONSTANTS).toContain(`const Z0: f32 = ${Z0}.0;`);

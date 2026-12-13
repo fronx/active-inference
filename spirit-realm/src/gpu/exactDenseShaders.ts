@@ -1365,11 +1365,26 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     nvy = clamp(nvy, -maxDriftV, maxDriftV);
     var xDrift = x + dt * nvx;
     var yDrift = y + dt * nvy;
-    let rAr = length(vec2<f32>(xDrift, yDrift));
-    if (rAr > arenaR && rAr > 1e-8) {
-      let pull = (rAr - arenaR) / rAr;
-      xDrift = xDrift - 0.4 * pull * xDrift;
-      yDrift = yDrift - 0.4 * pull * yDrift;
+    if (${SIM_UNIFORM_WGSL.rectArena} > 0.5) {
+      let axHalf = ${SIM_UNIFORM_WGSL.arenaHalfX};
+      let ayHalf = ${SIM_UNIFORM_WGSL.arenaHalfY};
+      if (xDrift > axHalf) {
+        xDrift = xDrift - 0.4 * (xDrift - axHalf);
+      } else if (xDrift < -axHalf) {
+        xDrift = xDrift + 0.4 * (-axHalf - xDrift);
+      }
+      if (yDrift > ayHalf) {
+        yDrift = yDrift - 0.4 * (yDrift - ayHalf);
+      } else if (yDrift < -ayHalf) {
+        yDrift = yDrift + 0.4 * (-ayHalf - yDrift);
+      }
+    } else {
+      let rAr = length(vec2<f32>(xDrift, yDrift));
+      if (rAr > arenaR && rAr > 1e-8) {
+        let pull = (rAr - arenaR) / rAr;
+        xDrift = xDrift - 0.4 * pull * xDrift;
+        yDrift = yDrift - 0.4 * pull * yDrift;
+      }
     }
 
     let maskGapDrift = clamp(0.5 * length(vec2<f32>(sx - bx, sy - by)), 0.0, 1.0);

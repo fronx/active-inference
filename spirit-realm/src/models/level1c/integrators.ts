@@ -57,6 +57,7 @@ import {
   SIGMA_REF2,
   SPARSE_SLOT_CAPACITY,
   Z0,
+  computeArenaBounds,
   createLevel1cGrad,
   type Level1cAgentGrad,
   type Level1cAgentState,
@@ -494,6 +495,10 @@ export class Level1cRuntime {
       gamma_w: "P.gammaW",
       w_soc: "P.wSoc",
       R_arena: "P.arenaRadius",
+      circ_arena: "(P.arenaAspect > 0 ? 0 : 1)",
+      rect_arena: "(P.arenaAspect > 0 ? 1 : 0)",
+      R_ax: "(P.arenaAspect > 0 ? Math.min(2.6, Math.max(0.55, P.arenaAspect)) * ((P.arenaRadius / 2) * Math.sqrt(Math.PI / Math.min(2.6, Math.max(0.55, P.arenaAspect)))) : P.arenaRadius)",
+      R_ay: "(P.arenaAspect > 0 ? (P.arenaRadius / 2) * Math.sqrt(Math.PI / Math.min(2.6, Math.max(0.55, P.arenaAspect))) : P.arenaRadius)",
       r_body: "P.bodyRadius",
     };
 
@@ -1300,11 +1305,19 @@ export class Level1cRuntime {
       a.vy = clamp(vy, -0.35, 0.35);
       a.x += dt * a.vx;
       a.y += dt * a.vy;
-      const r = a.pos.norm();
-      if (r > P.arenaRadius && r > 1e-8) {
-        const pull = (r - P.arenaRadius) / r;
-        a.x -= 0.4 * pull * a.x;
-        a.y -= 0.4 * pull * a.y;
+      const bounds = computeArenaBounds(P.arenaRadius, P.arenaAspect);
+      if (bounds.isRect) {
+        if (a.x > bounds.halfX) a.x -= 0.4 * (a.x - bounds.halfX);
+        else if (a.x < -bounds.halfX) a.x += 0.4 * (-bounds.halfX - a.x);
+        if (a.y > bounds.halfY) a.y -= 0.4 * (a.y - bounds.halfY);
+        else if (a.y < -bounds.halfY) a.y += 0.4 * (-bounds.halfY - a.y);
+      } else {
+        const r = a.pos.norm();
+        if (r > P.arenaRadius && r > 1e-8) {
+          const pull = (r - P.arenaRadius) / r;
+          a.x -= 0.4 * pull * a.x;
+          a.y -= 0.4 * pull * a.y;
+        }
       }
       if (this.draggedConfidence && this.draggedConfidence.ids.has(i)) {
         a.sigma2 = clamp(this.draggedConfidence.sigma2, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
@@ -1331,7 +1344,7 @@ export class Level1cRuntime {
       sample.work = computeNeedsAgentWork(a.actionAim, a.gate);
     }
     if (this.state.resourceGrid.dim === 0) {
-      this.state.resourceGrid = createInitialResourceGrid(P.arenaRadius);
+      this.state.resourceGrid = createInitialResourceGrid(P.arenaRadius, 42, P.arenaAspect);
     }
     stepResourceGrid(this.state.resourceGrid, this.siteSamples, dt, P.etaW, P.arenaRadius);
   }

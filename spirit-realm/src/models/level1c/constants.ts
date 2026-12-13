@@ -89,6 +89,8 @@ export interface Level1cParams {
   readonly senseRadius: number;
   readonly bodyRadius: number;
   readonly arenaRadius: number;
+  /** Rectangular arena aspect ratio (`halfX / halfY`). `<= 0` selects the classic circular arena. */
+  readonly arenaAspect: number;
 
   readonly piBms: number;
   readonly c0: number;
@@ -148,6 +150,38 @@ export interface Level1cParams {
 /** Default Level 1c parameters — loaded from `src/data/level1cPresets.json`. */
 export const DEFAULT_LEVEL1C_PARAMS: Level1cParams =
   rawLevel1cPresetsData.defaults as unknown as Level1cParams;
+
+export interface ArenaBounds {
+  readonly isRect: boolean;
+  readonly halfX: number;
+  readonly halfY: number;
+  readonly maxHalf: number;
+}
+
+/**
+ * Compute arena half-extents from `arenaRadius` and `arenaAspect`.
+ * When `arenaAspect <= 0`, returns the classic circular radius; when `arenaAspect > 0`,
+ * clamps aspect to `[0.55, 2.6]` and preserves circle area `4 * halfX * halfY = PI * R^2`.
+ */
+export function computeArenaBounds(arenaRadius: number, arenaAspect = 0): ArenaBounds {
+  if (!(arenaAspect > 0)) {
+    return {
+      isRect: false,
+      halfX: arenaRadius,
+      halfY: arenaRadius,
+      maxHalf: arenaRadius,
+    };
+  }
+  const aspect = Math.min(2.6, Math.max(0.55, arenaAspect));
+  const halfY = (arenaRadius / 2) * Math.sqrt(Math.PI / aspect);
+  const halfX = aspect * halfY;
+  return {
+    isRect: true,
+    halfX,
+    halfY,
+    maxHalf: Math.max(halfX, halfY),
+  };
+}
 
 export const LEVEL1C_PARAMETER_SCHEMA: ParameterSchema<Level1cParams> =
   rawLevel1cSchemaData as unknown as ParameterSchema<Level1cParams>;

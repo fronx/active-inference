@@ -26,7 +26,7 @@ import {
   type Level1cParams,
 } from "../models/level1cModel.js";
 import { emitDomainLoopBlock } from "../../../packages/aif-ts/src/math/compileExpr.js";
-import { BETA_OCC, BODY_K, SPACE_K, Z0 } from "../models/level1c/constants.js";
+import { BETA_OCC, BODY_K, SPACE_K, Z0, computeArenaBounds } from "../models/level1c/constants.js";
 import {
   SIM_UNIFORM_INDEX,
   SIM_UNIFORM_WGSL,
@@ -173,9 +173,11 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("needs_foraging");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("var<uniform> needs: NeedsUniforms");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("fn bernoulliKLGrad(");
+    expect(LEVEL1C_WGSL_SHADERS.renderField).toContain("fn sdRoundedRect(");
     expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).not.toMatch(/\bpow\(/);
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).not.toMatch(/\bpow\(/);
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).not.toMatch(/\bpow\(/);
+    expect(LEVEL1C_WGSL_SHADERS.renderField).not.toMatch(/\bpow\(/);
 
     const dynamicSiteWgsl = emitDomainLoopBlock({
       expr: LEVEL1C_TERMS.needs_foraging.expr!,
@@ -640,5 +642,60 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
       }
     }
     expect(quadrants).toEqual([true, true, true, true]);
+  });
+
+  it("packs rectangular arena bounds in SimUniforms and RenderUniforms for Exact and Swarm geometries", () => {
+    const geomSwarm = computeGpuScaleGeometry(100_000, 1.6);
+    const bSwarm = computeArenaBounds(geomSwarm.arenaRadius, 1.6);
+    expect(geomSwarm.arenaHalfX).toBeCloseTo(bSwarm.halfX, 6);
+    expect(geomSwarm.arenaHalfY).toBeCloseTo(bSwarm.halfY, 6);
+    expect(geomSwarm.gridHalfExtent).toBeCloseTo(
+      Math.max(geomSwarm.arenaRadius, bSwarm.maxHalf) * 1.15,
+      5,
+    );
+
+    const raw = new ArrayBuffer(SIM_UNIFORM_BYTES);
+    const f32 = new Float32Array(raw);
+    const u32 = new Uint32Array(raw);
+    packSimUniforms(f32, u32, {
+      params: { ...DEFAULT_LEVEL1C_PARAMS, arenaAspect: 1.6 },
+      geom: geomSwarm,
+      count: 100_000,
+      stepIdx: 1,
+      dt: 0.016,
+      time: 0.5,
+      loopEnabled: true,
+      grainPhase1: 0.5,
+      grainPhase2: 1.1,
+      grainPhase3: 2.3,
+    });
+    expect(f32[SIM_UNIFORM_INDEX.circArena]).toBe(0);
+    expect(f32[SIM_UNIFORM_INDEX.rectArena]).toBe(1);
+    expect(f32[SIM_UNIFORM_INDEX.arenaHalfX]).toBeCloseTo(bSwarm.halfX, 4);
+    expect(f32[SIM_UNIFORM_INDEX.arenaHalfY]).toBeCloseTo(bSwarm.halfY, 4);
+
+    const geomExact = computeExactGpuGeometry(100, { arenaAspect: 1.6 });
+    const bExact = computeArenaBounds(geomExact.arenaRadius, 1.6);
+    const ren = new Float32Array(RENDER_UNIFORM_FLOATS);
+    packRenderUniforms(
+      ren,
+      {
+        viewportW: 1600,
+        viewportH: 1000,
+        vpCx: 800,
+        vpCy: 500,
+        worldScale: 120,
+        dpr: 2,
+        padLeft: 10,
+        padTop: 10,
+        baseCx: 800,
+        baseCy: 500,
+      },
+      geomExact,
+      "uniform",
+      0.5,
+    );
+    expect(ren[26]).toBeCloseTo(bExact.halfX, 4);
+    expect(ren[27]).toBeCloseTo(bExact.halfY, 4);
   });
 });

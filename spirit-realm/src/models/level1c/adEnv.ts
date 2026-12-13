@@ -21,6 +21,7 @@ import {
   RAY_UX,
   RAY_UY,
   Z0,
+  computeArenaBounds,
   type Level1cAgentGrad,
   type Level1cEvalCtx,
   type Level1cState,
@@ -72,6 +73,10 @@ export const LEVEL1C_ENV_SCHEMA = {
     "r_space",
     "r_body",
     "R_arena",
+    "circ_arena",
+    "rect_arena",
+    "R_ax",
+    "R_ay",
     "eta_w",
     "A_aim",
     "kappa_E",
@@ -243,6 +248,7 @@ export function createLevel1cExprEnv(
     };
 
     const g0i = clamp(a.g0, 0.04, 0.96);
+    const bounds = computeArenaBounds(P.arenaRadius, P.arenaAspect);
     const needsActive = Boolean(P.needsEnabled) && state.resourceGrid.dim > 0;
     const urgency = needsActive ? clamp(1 - a.vitality, 0, 1) : 0;
     const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, P.arenaRadius);
@@ -278,6 +284,10 @@ export function createLevel1cExprEnv(
       r_space: effectiveSpaceRadius(P.bodyRadius),
       r_body: P.bodyRadius,
       R_arena: P.arenaRadius,
+      circ_arena: bounds.isRect ? 0 : 1,
+      rect_arena: bounds.isRect ? 1 : 0,
+      R_ax: bounds.halfX,
+      R_ay: bounds.halfY,
       eta_w: P.etaW,
       A_aim: a.actionAim,
       kappa_E: P.kappaE,

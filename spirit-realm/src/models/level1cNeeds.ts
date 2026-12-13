@@ -13,6 +13,8 @@
  *   up to each fertile pixel's natural carrying `capacity`.
  */
 
+import { computeArenaBounds } from "./level1c/constants.js";
+
 export const RESOURCE_GRID_DIM = 40;
 export const RESOURCE_GRID_CELLS = RESOURCE_GRID_DIM * RESOURCE_GRID_DIM; // 1600
 export const RESOURCE_GRID_VEC4S = RESOURCE_GRID_CELLS / 4; // 400
@@ -309,9 +311,14 @@ export function stampOrganicPatch(
  * value noise across the arena (irregular soft emerald meadows + stubborn amber
  * veins separated by open barren ground for SEEKING exploration).
  */
-export function createInitialResourceGrid(arenaRadius = 0.92, seed = 42): ResourceGrid {
+export function createInitialResourceGrid(
+  arenaRadius = 0.92,
+  seed = 42,
+  arenaAspect = 0,
+): ResourceGrid {
   const rScale = Math.max(0.5, arenaRadius);
-  const halfExtent = rScale * 1.1;
+  const bounds = computeArenaBounds(rScale, arenaAspect);
+  const halfExtent = bounds.isRect ? Math.max(rScale, bounds.maxHalf) * 1.1 : rScale * 1.1;
   const grid: ResourceGrid = {
     dim: RESOURCE_GRID_DIM,
     halfExtent,
@@ -325,13 +332,19 @@ export function createInitialResourceGrid(arenaRadius = 0.92, seed = 42): Resour
   const macroBoost = rScale > 2.0 ? 1.35 : 1.0;
   const freq = 0.24 * macroBoost * (rScale / 0.92);
   const maxR = 0.88 * rScale;
+  const limX = bounds.halfX * 0.94;
+  const limY = bounds.halfY * 0.94;
 
   for (let gy = 0; gy < RESOURCE_GRID_DIM; gy++) {
     const py = -halfExtent + (gy + 0.5) * cellSize;
     const rowOff = gy * RESOURCE_GRID_DIM;
     for (let gx = 0; gx < RESOURCE_GRID_DIM; gx++) {
       const px = -halfExtent + (gx + 0.5) * cellSize;
-      if (Math.hypot(px, py) > maxR) continue;
+      if (bounds.isRect) {
+        if (Math.abs(px) > limX || Math.abs(py) > limY) continue;
+      } else {
+        if (Math.hypot(px, py) > maxR) continue;
+      }
 
       const idx = rowOff + gx;
       const u = px / freq;

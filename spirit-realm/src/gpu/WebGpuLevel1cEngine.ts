@@ -36,6 +36,7 @@ import {
 } from "../models/level1cNeeds.js";
 import {
   DEFAULT_LEVEL1C_PARAMS,
+  computeArenaBounds,
   hasCustomLevel1cOverrides,
   level1cEnvBaselineAt,
   level1cLambdaAt,
@@ -141,6 +142,9 @@ export interface GpuScaleGeometry {
   readonly count: number;
   readonly hashDim: number;
   readonly arenaRadius: number;
+  readonly arenaAspect: number;
+  readonly arenaHalfX: number;
+  readonly arenaHalfY: number;
   readonly gridHalfExtent: number;
   readonly hashCellWidth: number;
   readonly meanSpacing: number;
@@ -165,6 +169,9 @@ export interface GpuCameraParams {
   readonly baseCx: number;
   readonly baseCy: number;
   readonly patchSelected?: boolean;
+  readonly arenaAspect?: number;
+  readonly arenaHalfX?: number;
+  readonly arenaHalfY?: number;
 }
 
 export interface GpuPaintStamp {
@@ -183,6 +190,9 @@ export interface GpuExternalFrameInput {
   readonly edgeVertsData: Float32Array;
   readonly edgeVertCount: number;
   readonly arenaRadius: number;
+  readonly arenaAspect?: number;
+  readonly arenaHalfX?: number;
+  readonly arenaHalfY?: number;
   readonly terrainMode: "uniform" | "pockets_and_basins";
   readonly showField: boolean;
   readonly grid: {
@@ -297,7 +307,12 @@ export function computeExactGpuGeometry(
     velScale = Math.pow(4.5, 0.55);
   }
 
-  const gridHalfExtent = arenaRadius <= 0.98 ? 1.15 : Math.max(1.15, arenaRadius * 1.17347);
+  const arenaAspect = params?.arenaAspect ?? 0;
+  const bounds = computeArenaBounds(arenaRadius, arenaAspect);
+  const baseGridHalf = arenaRadius <= 0.98 ? 1.15 : Math.max(1.15, arenaRadius * 1.17347);
+  const gridHalfExtent = bounds.isRect
+    ? Math.max(baseGridHalf, Math.max(arenaRadius, bounds.maxHalf) * 1.15)
+    : baseGridHalf;
   const hashCellWidth = (2.0 * gridHalfExtent) / fieldDim;
   const meanSpacing = arenaRadius * Math.sqrt(Math.PI / n);
   const occupiedCells = Math.PI * Math.pow(arenaRadius / hashCellWidth, 2);
@@ -307,6 +322,9 @@ export function computeExactGpuGeometry(
     count: n,
     hashDim: fieldDim,
     arenaRadius,
+    arenaAspect: bounds.isRect ? arenaAspect : 0,
+    arenaHalfX: bounds.halfX,
+    arenaHalfY: bounds.halfY,
     gridHalfExtent,
     hashCellWidth,
     meanSpacing,
@@ -326,11 +344,14 @@ export function computeExactGpuGeometry(
  * Keeps `senseRadius` and `bodyRadius` properly resolved inside the `128x128` hash grid
  * while scaling velocity and field splat normalization smoothly with population.
  */
-export function computeGpuScaleGeometry(count: number): GpuScaleGeometry {
+export function computeGpuScaleGeometry(count: number, arenaAspect = 0): GpuScaleGeometry {
   const n = Math.max(256, Math.min(2_000_000, Math.round(count)));
   const hashDim = n <= 2500 ? 16 : n <= 25_000 ? 48 : n <= 250_000 ? 96 : HASH_DIM;
   const arenaRadius = Number((1.0 * Math.pow(n / 24, 0.35)).toFixed(3));
-  const gridHalfExtent = arenaRadius * 1.15;
+  const bounds = computeArenaBounds(arenaRadius, arenaAspect);
+  const gridHalfExtent = bounds.isRect
+    ? Math.max(arenaRadius, bounds.maxHalf) * 1.15
+    : arenaRadius * 1.15;
   const hashCellWidth = (2.0 * gridHalfExtent) / hashDim;
   const meanSpacing = arenaRadius * Math.sqrt(Math.PI / n);
   const bodyRadius = clamp(meanSpacing * 0.44, hashCellWidth * 0.04, hashCellWidth * 0.42);
@@ -348,6 +369,9 @@ export function computeGpuScaleGeometry(count: number): GpuScaleGeometry {
     count: n,
     hashDim,
     arenaRadius,
+    arenaAspect: bounds.isRect ? arenaAspect : 0,
+    arenaHalfX: bounds.halfX,
+    arenaHalfY: bounds.halfY,
     gridHalfExtent,
     hashCellWidth,
     meanSpacing,
@@ -403,6 +427,7 @@ export function packSimUniforms(
   const patchScale = Math.max(1.0, G.arenaRadius / 1.0);
   const effPatchRadius =
     P.patchRadius < G.arenaRadius * 0.05 ? P.patchRadius * patchScale : P.patchRadius;
+  const arenaBounds = computeArenaBounds(G.arenaRadius, P.arenaAspect ?? G.arenaAspect ?? 0);
 
   packSimUniformFloats(outF32, {
     dt: safeNum(input.dt, 0.016),
@@ -474,6 +499,11 @@ export function packSimUniforms(
     paintStrength: safeNum(input.paint?.strength ?? 0, 0),
     paintBx: safeNum(input.paint?.bx ?? 0.76, 0.76),
     paintBy: safeNum(input.paint?.by ?? 0, 0),
+
+    circArena: arenaBounds.isRect ? 0 : 1,
+    rectArena: arenaBounds.isRect ? 1 : 0,
+    arenaHalfX: safeNum(arenaBounds.halfX, G.arenaRadius),
+    arenaHalfY: safeNum(arenaBounds.halfY, G.arenaRadius),
   });
 }
 
@@ -545,10 +575,17 @@ export function packRenderUniforms(
   outF32[22] = safeNum(patch?.y ?? 0, 0);
   outF32[23] = Math.max(0.05, safeNum(patch?.radius ?? 0.35, 0.35));
 
+  const bounds = computeArenaBounds(geom.arenaRadius, geom.arenaAspect);
+  const rectHalfX = bounds.isRect
+    ? safeNum(cam.arenaHalfX ?? bounds.halfX, bounds.halfX)
+    : 0.0;
+  const rectHalfY = bounds.isRect
+    ? safeNum(cam.arenaHalfY ?? bounds.halfY, bounds.halfY)
+    : 0.0;
   outF32[24] = safeNum(patch?.bx ?? 0, 0);
   outF32[25] = safeNum(patch?.by ?? 0, 0);
-  outF32[26] = 0.0;
-  outF32[27] = 0.0;
+  outF32[26] = rectHalfX;
+  outF32[27] = rectHalfY;
 }
 
 /**
@@ -661,6 +698,7 @@ export function buildInitialAgentsBuffer(
   };
 
   const R = geom.arenaRadius;
+  const bounds = computeArenaBounds(R, geom.arenaAspect);
   const vCruise = Math.max(0.08, params.cruiseSpeed * geom.velScale * 0.55);
   const g0Clamped = clamp(params.g0, 0.04, 0.96);
   const q0 = Math.log(g0Clamped / (1 - g0Clamped));
@@ -672,8 +710,8 @@ export function buildInitialAgentsBuffer(
     const ang = u1 * Math.PI * 2;
     const rad = Math.sqrt(u2) * R * 0.94;
 
-    let x = Math.cos(ang) * rad;
-    let y = Math.sin(ang) * rad;
+    let x = bounds.isRect ? (u1 * 2 - 1) * bounds.halfX * 0.92 : Math.cos(ang) * rad;
+    let y = bounds.isRect ? (u2 * 2 - 1) * bounds.halfY * 0.92 : Math.sin(ang) * rad;
     let vx = -Math.sin(ang) * vCruise * (0.4 + 0.6 * nextRand());
     let vy = Math.cos(ang) * vCruise * (0.4 + 0.6 * nextRand());
     let bx = 0;
@@ -693,18 +731,20 @@ export function buildInitialAgentsBuffer(
       gateLogit = q0;
     } else if (presetId === "tribes") {
       const leftCamp = (i & 1) === 0;
-      const cx = leftCamp ? -R * 0.42 : R * 0.42;
-      const localR = Math.sqrt(nextRand()) * R * 0.48;
+      const cx = leftCamp ? -bounds.halfX * 0.42 : bounds.halfX * 0.42;
+      const localR = Math.sqrt(nextRand()) * Math.min(bounds.halfX, bounds.halfY) * 0.54;
       const localA = nextRand() * Math.PI * 2;
-      x = clamp(cx + Math.cos(localA) * localR, -R * 0.96, R * 0.96);
-      y = clamp(Math.sin(localA) * localR, -R * 0.96, R * 0.96);
+      x = clamp(cx + Math.cos(localA) * localR, -bounds.halfX * 0.96, bounds.halfX * 0.96);
+      y = clamp(Math.sin(localA) * localR, -bounds.halfY * 0.96, bounds.halfY * 0.96);
       const bAng = (leftCamp ? 0 : Math.PI) + (nextRand() - 0.5) * 0.42;
       const bMag = 0.78 + 0.14 * nextRand();
       bx = Math.cos(bAng) * bMag;
       by = Math.sin(bAng) * bMag;
       sigma2 = 0.14 + 0.16 * nextRand();
     } else if (presetId === "hierarchy") {
-      const rNorm = rad / Math.max(R * 0.94, 1e-4);
+      const rNorm = bounds.isRect
+        ? clamp(Math.hypot(x / Math.max(bounds.halfX, 1e-4), y / Math.max(bounds.halfY, 1e-4)), 0, 1)
+        : rad / Math.max(R * 0.94, 1e-4);
       const bAng = 0.35 + (nextRand() - 0.5) * (0.25 + 1.4 * rNorm);
       const bMag = 0.86 - 0.14 * rNorm;
       bx = Math.cos(bAng) * bMag;
@@ -716,12 +756,12 @@ export function buildInitialAgentsBuffer(
       if (isEvang) {
         const cluster = i % 3;
         const cAng = (cluster / 3) * Math.PI * 2;
-        const cx = Math.cos(cAng) * R * 0.36;
-        const cy = Math.sin(cAng) * R * 0.36;
-        const lr = Math.sqrt(nextRand()) * R * 0.22;
+        const cx = Math.cos(cAng) * bounds.halfX * 0.36;
+        const cy = Math.sin(cAng) * bounds.halfY * 0.36;
+        const lr = Math.sqrt(nextRand()) * Math.min(bounds.halfX, bounds.halfY) * 0.22;
         const la = nextRand() * Math.PI * 2;
-        x = cx + Math.cos(la) * lr;
-        y = cy + Math.sin(la) * lr;
+        x = clamp(cx + Math.cos(la) * lr, -bounds.halfX * 0.95, bounds.halfX * 0.95);
+        y = clamp(cy + Math.sin(la) * lr, -bounds.halfY * 0.95, bounds.halfY * 0.95);
         const bAng = 0.15 + cluster * 0.25 + (nextRand() - 0.5) * 0.22;
         bx = Math.cos(bAng) * 0.88;
         by = Math.sin(bAng) * 0.88;
@@ -737,8 +777,12 @@ export function buildInitialAgentsBuffer(
       }
     } else if (presetId === "cult") {
       const rTight = Math.sqrt(u2) * R * 0.62;
-      x = Math.cos(ang) * rTight;
-      y = Math.sin(ang) * rTight;
+      x = bounds.isRect
+        ? Math.cos(ang) * Math.sqrt(u2) * bounds.halfX * 0.62
+        : Math.cos(ang) * rTight;
+      y = bounds.isRect
+        ? Math.sin(ang) * Math.sqrt(u2) * bounds.halfY * 0.62
+        : Math.sin(ang) * rTight;
       const rNorm = rTight / Math.max(R * 0.62, 1e-4);
       const bAng = 0.22 + (nextRand() - 0.5) * (0.12 + 0.95 * rNorm * rNorm);
       bx = Math.cos(bAng) * 0.86;
@@ -750,11 +794,11 @@ export function buildInitialAgentsBuffer(
     } else if (presetId === "cult_vs_mainstream") {
       const isCult = i < Math.floor(count * 0.42);
       if (isCult) {
-        const lr = Math.sqrt(nextRand()) * R * 0.36;
+        const lr = Math.sqrt(nextRand()) * Math.min(bounds.halfX, bounds.halfY) * 0.36;
         const la = nextRand() * Math.PI * 2;
-        x = -R * 0.42 + Math.cos(la) * lr;
-        y = Math.sin(la) * lr;
-        const rNorm = lr / Math.max(R * 0.36, 1e-4);
+        x = clamp(-bounds.halfX * 0.42 + Math.cos(la) * lr, -bounds.halfX * 0.95, bounds.halfX * 0.95);
+        y = clamp(Math.sin(la) * lr, -bounds.halfY * 0.95, bounds.halfY * 0.95);
+        const rNorm = lr / Math.max(Math.min(bounds.halfX, bounds.halfY) * 0.36, 1e-4);
         const bAng = 0.15 + (nextRand() - 0.5) * (0.14 + 0.6 * rNorm);
         bx = Math.cos(bAng) * 0.86;
         by = Math.sin(bAng) * 0.86;
@@ -764,10 +808,10 @@ export function buildInitialAgentsBuffer(
         vx *= 0.3;
         vy *= 0.3;
       } else {
-        const lr = Math.sqrt(nextRand()) * R * 0.48;
+        const lr = Math.sqrt(nextRand()) * Math.min(bounds.halfX, bounds.halfY) * 0.48;
         const la = nextRand() * Math.PI * 2;
-        x = R * 0.34 + Math.cos(la) * lr;
-        y = Math.sin(la) * lr;
+        x = clamp(bounds.halfX * 0.34 + Math.cos(la) * lr, -bounds.halfX * 0.95, bounds.halfX * 0.95);
+        y = clamp(Math.sin(la) * lr, -bounds.halfY * 0.95, bounds.halfY * 0.95);
         const bAng = Math.PI + (nextRand() - 0.5) * 2.6;
         const bMag = 0.68 + 0.22 * nextRand();
         bx = Math.cos(bAng) * bMag;
@@ -778,7 +822,8 @@ export function buildInitialAgentsBuffer(
       }
     } else {
       // flock: vibrant 2D Plurality swirl across the arena
-      const bAng = ang * 1.0 + (nextRand() - 0.5) * 1.1;
+      const swarmAng = bounds.isRect ? Math.atan2(y, x) : ang;
+      const bAng = swarmAng * 1.0 + (nextRand() - 0.5) * 1.1;
       const bMag = 0.72 + 0.18 * nextRand();
       bx = Math.cos(bAng) * bMag;
       by = Math.sin(bAng) * bMag;
@@ -1109,7 +1154,7 @@ export class WebGpuLevel1cEngine {
     this.seed = seed;
     this.presetId = initialPresetId;
     this.params = { ...initialParams };
-    this.geom = computeGpuScaleGeometry(initialCount);
+    this.geom = computeGpuScaleGeometry(initialCount, initialParams.arenaAspect ?? 0);
     this.count = this.geom.count;
 
     void device.lost.then((info) => {
@@ -1978,7 +2023,7 @@ export class WebGpuLevel1cEngine {
     this.computeMode = "swarm";
     this.exactReadSeq += 1;
     this.bumpExactSnap();
-    const nextGeom = computeGpuScaleGeometry(newCount);
+    const nextGeom = computeGpuScaleGeometry(newCount, params.arenaAspect ?? 0);
     this.presetId = presetId;
     this.params = { ...params };
     this.geom = nextGeom;
@@ -2031,13 +2076,20 @@ export class WebGpuLevel1cEngine {
   }
 
   private ensureResourceGrid(forceReset = false): ResourceGrid {
-    const expectedHalfExt = Math.max(0.5, this.geom.arenaRadius) * 1.1;
+    const bounds = computeArenaBounds(this.geom.arenaRadius, this.geom.arenaAspect);
+    const targetMaxHalf = Math.max(0.5, this.geom.arenaRadius, bounds.maxHalf);
+    const expectedHalfExt = targetMaxHalf * 1.1;
     if (
       forceReset ||
       !this.exactResourceGrid ||
-      Math.abs(this.exactResourceGrid.halfExtent - expectedHalfExt) > 1e-3
+      this.exactResourceGrid.halfExtent < targetMaxHalf * 1.02 ||
+      Math.abs(this.exactResourceGrid.halfExtent - expectedHalfExt) > expectedHalfExt * 0.25
     ) {
-      this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius, this.seed);
+      this.exactResourceGrid = createInitialResourceGrid(
+        this.geom.arenaRadius,
+        this.seed,
+        this.geom.arenaAspect,
+      );
     }
     return this.exactResourceGrid;
   }
@@ -2065,6 +2117,20 @@ export class WebGpuLevel1cEngine {
     const nowNeeds = Boolean(params.needsEnabled);
     this.params = { ...params };
     this.loopEnabled = loopEnabled;
+    const nextAspect = params.arenaAspect ?? 0;
+    if (Math.abs(nextAspect - this.geom.arenaAspect) > 1e-4) {
+      const nextBounds = computeArenaBounds(this.geom.arenaRadius, nextAspect);
+      const nextGridHalf = nextBounds.isRect
+        ? Math.max(this.geom.gridHalfExtent, nextBounds.maxHalf * 1.15)
+        : this.geom.gridHalfExtent;
+      this.geom = {
+        ...this.geom,
+        arenaAspect: nextBounds.isRect ? nextAspect : 0,
+        arenaHalfX: nextBounds.halfX,
+        arenaHalfY: nextBounds.halfY,
+        gridHalfExtent: nextGridHalf,
+      };
+    }
     if (nowNeeds !== wasNeeds) {
       if (nowNeeds) {
         this.ensureResourceGrid(true);
@@ -2148,8 +2214,11 @@ export class WebGpuLevel1cEngine {
       const sig2 = clamp(0.025 * Math.exp(Math.random() * Math.log(0.65 / 0.025)), 0.022, 0.68);
       const gateLogit = clamp(-0.8 + Math.random() * 3.0, -3.0, 3.2);
 
-      buf[off] = clamp(wx + Math.cos(a) * r, -this.geom.arenaRadius * 0.96, this.geom.arenaRadius * 0.96);
-      buf[off + 1] = clamp(wy + Math.sin(a) * r, -this.geom.arenaRadius * 0.96, this.geom.arenaRadius * 0.96);
+      const bounds = computeArenaBounds(this.geom.arenaRadius, this.geom.arenaAspect);
+      const limX = bounds.halfX * 0.96;
+      const limY = bounds.halfY * 0.96;
+      buf[off] = clamp(wx + Math.cos(a) * r, -limX, limX);
+      buf[off + 1] = clamp(wy + Math.sin(a) * r, -limY, limY);
       buf[off + 2] = Math.cos(vAng) * vSpd;
       buf[off + 3] = Math.sin(vAng) * vSpd;
       buf[off + 4] = bx;
@@ -2673,7 +2742,7 @@ export class WebGpuLevel1cEngine {
             yieldGrid: new Float32Array(st.resourceGrid.yieldGrid),
             harvestWork: st.resourceGrid.harvestWork,
           }
-        : createInitialResourceGrid(this.geom.arenaRadius);
+        : createInitialResourceGrid(this.geom.arenaRadius, this.seed, this.geom.arenaAspect);
     this.uploadNeedsUniforms();
     this.seedExactTelemFromCpu(
       ellUpload,
@@ -2690,7 +2759,10 @@ export class WebGpuLevel1cEngine {
     const n = Math.max(1, Math.min(MAX_EXACT_AGENTS, Math.round(count)));
 
     this.computeMode = "exact";
-    const exactGeom = computeExactGpuGeometry(n, n <= 24 ? params : undefined);
+    const exactGeom = computeExactGpuGeometry(
+      n,
+      n <= 24 ? params : { arenaAspect: params.arenaAspect },
+    );
     this.geom = exactGeom;
     this.count = n;
     this.presetId = presetId;
@@ -2790,7 +2862,11 @@ export class WebGpuLevel1cEngine {
     this.device.queue.writeBuffer(this.denseTrailsBuf!, 0, trailsUpload);
     this.device.queue.writeBuffer(this.denseSelMaskBuf!, 0, this.exactSelMaskCpu, 0, n);
 
-    this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
+    this.exactResourceGrid = createInitialResourceGrid(
+      this.geom.arenaRadius,
+      this.seed,
+      this.geom.arenaAspect,
+    );
     this.uploadNeedsUniforms();
     this.seedExactTelemFromCpu(n <= 256 ? ellUpload : null, ellStride);
     this.resetExactCpuTrails();
@@ -3097,7 +3173,9 @@ export class WebGpuLevel1cEngine {
       nextN <= 160 ? Math.max(this.geom.arenaRadius, recommendedArenaRadius(nextN, 0.145)) : 4.5;
     const nextGeom = computeExactGpuGeometry(
       nextN,
-      nextN <= 160 ? { ...this.params, arenaRadius: expandedArena } : undefined,
+      nextN <= 160
+        ? { ...this.params, arenaRadius: expandedArena }
+        : { arenaAspect: this.params.arenaAspect },
     );
     this.geom = nextGeom;
     this.params = {
@@ -4044,10 +4122,17 @@ export class WebGpuLevel1cEngine {
     u[21] = 0.0;
     u[22] = 0.0;
     u[23] = 0.35;
+    const extBounds = computeArenaBounds(input.arenaRadius, input.arenaAspect ?? 0);
+    const extRectHalfX = extBounds.isRect
+      ? safeNum(input.arenaHalfX ?? extBounds.halfX, extBounds.halfX)
+      : 0.0;
+    const extRectHalfY = extBounds.isRect
+      ? safeNum(input.arenaHalfY ?? extBounds.halfY, extBounds.halfY)
+      : 0.0;
     u[24] = 0.0;
     u[25] = 0.0;
-    u[26] = 0.0;
-    u[27] = 0.0;
+    u[26] = extRectHalfX;
+    u[27] = extRectHalfY;
     this.device.queue.writeBuffer(this.renderUniformBuf, 0, u);
 
     const view = this.acquireRenderView();
@@ -4630,11 +4715,19 @@ export class WebGpuLevel1cEngine {
         fSocY *= sNorm;
       }
 
-      const rAr = Math.hypot(focalAgent.x, focalAgent.y);
-      if (rAr > this.geom.arenaRadius && rAr > 1e-8) {
-        const fa = (9.0 * (rAr - this.geom.arenaRadius)) / rAr;
-        fSpaceX -= fa * focalAgent.x;
-        fSpaceY -= fa * focalAgent.y;
+      const wallBounds = computeArenaBounds(this.geom.arenaRadius, this.geom.arenaAspect);
+      if (wallBounds.isRect) {
+        if (focalAgent.x > wallBounds.halfX) fSpaceX -= 9.0 * (focalAgent.x - wallBounds.halfX);
+        else if (focalAgent.x < -wallBounds.halfX) fSpaceX += 9.0 * (-wallBounds.halfX - focalAgent.x);
+        if (focalAgent.y > wallBounds.halfY) fSpaceY -= 9.0 * (focalAgent.y - wallBounds.halfY);
+        else if (focalAgent.y < -wallBounds.halfY) fSpaceY += 9.0 * (-wallBounds.halfY - focalAgent.y);
+      } else {
+        const rAr = Math.hypot(focalAgent.x, focalAgent.y);
+        if (rAr > this.geom.arenaRadius && rAr > 1e-8) {
+          const fa = (9.0 * (rAr - this.geom.arenaRadius)) / rAr;
+          fSpaceX -= fa * focalAgent.x;
+          fSpaceY -= fa * focalAgent.y;
+        }
       }
 
       const mob = P.mobilityX;
@@ -4774,6 +4867,9 @@ export class WebGpuLevel1cEngine {
     const snapshot: RealmSnapshot = {
       t: this.simTime,
       arenaRadius: this.geom.arenaRadius,
+      arenaAspect: this.geom.arenaAspect,
+      arenaHalfX: this.geom.arenaHalfX,
+      arenaHalfY: this.geom.arenaHalfY,
       terrainMode: P.terrainMode,
       loopEnabled: this.loopEnabled,
       commCut: P.commCut,
@@ -4988,6 +5084,9 @@ export class WebGpuLevel1cEngine {
     return {
       t: this.simTime,
       arenaRadius: this.geom.arenaRadius,
+      arenaAspect: this.geom.arenaAspect,
+      arenaHalfX: this.geom.arenaHalfX,
+      arenaHalfY: this.geom.arenaHalfY,
       terrainMode: P.terrainMode,
       loopEnabled: this.loopEnabled,
       commCut: P.commCut,

@@ -155,6 +155,11 @@ export const SIM_UNIFORM_FLOAT_FIELDS = [
   "paintStrength",
   "paintBx",
   "paintBy",
+  // f14 (indices 60..63)
+  "circArena",
+  "rectArena",
+  "arenaHalfX",
+  "arenaHalfY",
 ] as const;
 
 export type SimUniformFloatName = (typeof SIM_UNIFORM_FLOAT_FIELDS)[number];

@@ -138,6 +138,9 @@ export interface RealmResourceGrid {
 export interface RealmSnapshot {
   readonly t: number;
   readonly arenaRadius: number;
+  readonly arenaAspect?: number;
+  readonly arenaHalfX?: number;
+  readonly arenaHalfY?: number;
   readonly terrainMode: TerrainDisplayMode;
   readonly loopEnabled: boolean;
   readonly commCut: boolean;

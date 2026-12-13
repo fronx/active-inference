@@ -12,6 +12,7 @@
     "senseRadius": 0.36,
     "bodyRadius": 0.145,
     "arenaRadius": 0.92,
+    "arenaAspect": 0,
 
     "piBms": 2.0,
     "c0": 0.65,

@@ -37,6 +37,7 @@ import {
   LEVEL1C_PRESETS,
   LEVEL1C_SPARSE_THRESHOLD,
   Level1cModel,
+  computeArenaBounds,
   createLevel1cGrad,
   recommendedArenaRadius,
   recommendedGridN,
@@ -47,6 +48,7 @@ import {
   computeNeedsLocalCue,
   computeNeedsSeeking,
   computeNeedsTargetSpeed,
+  createInitialResourceGrid,
   evalSiteYield,
   NEEDS_FORAGE_HORIZON_FRAC,
   RESOURCE_GRID_DIM,
@@ -1010,5 +1012,133 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
         formula: `0.5 * k_ring * ||b_i||^2`,
       });
     expect([validScalar, validVector, validDomain, badScalar, checkZeroGuardTypo]).toHaveLength(5);
+  });
+
+  it("conserves circle area in computeArenaBounds(R, aspect) and supports circular default", () => {
+    const circ = computeArenaBounds(0.92, 0);
+    expect(circ).toEqual({ isRect: false, halfX: 0.92, halfY: 0.92, maxHalf: 0.92 });
+
+    const neg = computeArenaBounds(1.5, -1);
+    expect(neg).toEqual({ isRect: false, halfX: 1.5, halfY: 1.5, maxHalf: 1.5 });
+
+    for (const [R, aspect] of [
+      [0.92, 1.6],
+      [1.8, 0.75],
+      [4.5, 2.2],
+      [0.98, 0.2], // clamps to 0.55
+      [0.98, 5.0], // clamps to 2.6
+    ] as const) {
+      const b = computeArenaBounds(R, aspect);
+      expect(b.isRect).toBe(true);
+      expect(4 * b.halfX * b.halfY).toBeCloseTo(Math.PI * R * R, 10);
+      expect(b.maxHalf).toBe(Math.max(b.halfX, b.halfY));
+    }
+    const clampedLo = computeArenaBounds(1.0, 0.2);
+    expect(clampedLo.halfX / clampedLo.halfY).toBeCloseTo(0.55, 10);
+    const clampedHi = computeArenaBounds(1.0, 5.0);
+    expect(clampedHi.halfX / clampedHi.halfY).toBeCloseTo(2.6, 10);
+  });
+
+  it("passes verifyGradients() < 1e-6 across all 10 coordinate groups in rectangular arena (arenaAspect = 1.6)", () => {
+    const model = new Level1cModel(
+      {
+        nAgents: 10,
+        arenaRadius: 0.92,
+        arenaAspect: 1.6,
+        piBms: 5.5,
+        c0: 0.85,
+        eOut: 0.35,
+        piConformity: 1.4,
+        piAuth: 1.1,
+        piSelf: 0.45,
+        kRing: 1.2,
+        gBinary: 0.8,
+        piWorld: 0.75,
+        etaW: 1.2,
+        ePref: 0.88,
+        kappaE: 12.0,
+        cruiseSpeed: 0.3,
+        velAlign: 4.0,
+        needsEnabled: true,
+      },
+      29,
+    );
+    for (let k = 0; k < 5; k++) model.step(0.02);
+
+    const b = computeArenaBounds(0.92, 1.6);
+    // Place agents inside, outside +x/-x walls, and outside +y/-y walls
+    model.state.agents[0]!.pos.set(0.1, -0.1);
+    model.state.agents[1]!.pos.set(b.halfX + 0.08, 0.15);
+    model.state.agents[2]!.pos.set(-(b.halfX + 0.07), -b.halfY - 0.06);
+    model.state.agents[3]!.pos.set(0.2, b.halfY + 0.09);
+    model.updateGeometryAndFieldState();
+
+    const coordPrefixes = new Set<string>();
+    for (const agentId of [0, 1, 2, 3]) {
+      const report = model.verifyAgentGradients(agentId, {
+        eps: 1e-6,
+        tol: 1e-6,
+        checkPerTerm: true,
+        includeTrust: true,
+      });
+      expect(
+        report.ok,
+        `Rect arena FD failed on agent ${agentId}: worst=${report.worstCoord} err=${report.maxAbsErr}`,
+      ).toBe(true);
+      expect(report.maxAbsErr).toBeLessThan(1e-6);
+      for (const tr of report.termReports!) {
+        expect(tr.ok, `Rect term ${tr.termId} failed on agent ${agentId}: err=${tr.maxAbsErr}`).toBe(
+          true,
+        );
+        expect(tr.maxAbsErr).toBeLessThan(1e-6);
+      }
+      for (const c of report.coords) {
+        if (c.name.startsWith("W[")) coordPrefixes.add("W");
+        else coordPrefixes.add(c.name.slice(c.name.lastIndexOf(".") + 1));
+      }
+    }
+    expect(Array.from(coordPrefixes).sort()).toEqual([
+      "W",
+      "bx",
+      "by",
+      "g",
+      "sx",
+      "sy",
+      "vx",
+      "vy",
+      "x",
+      "y",
+    ]);
+  });
+
+  it("populates rectangular x-axis corners in createInitialResourceGrid(R, 42, 1.6) while keeping arenaAspect=0 identical", () => {
+    const R = 0.92;
+    const gridDefault = createInitialResourceGrid(R);
+    const gridCirc = createInitialResourceGrid(R, 42, 0);
+    expect(gridCirc.halfExtent).toBe(gridDefault.halfExtent);
+    expect(Array.from(gridCirc.density)).toEqual(Array.from(gridDefault.density));
+
+    const gridRect = createInitialResourceGrid(R, 42, 1.6);
+    const b = computeArenaBounds(R, 1.6);
+    expect(gridRect.halfExtent).toBeCloseTo(Math.max(R, b.maxHalf) * 1.1, 6);
+
+    const cellSize = (2 * gridRect.halfExtent) / gridRect.dim;
+    const circMaxR = 0.88 * R;
+    let extraCornerCells = 0;
+    for (let gy = 0; gy < gridRect.dim; gy++) {
+      const py = -gridRect.halfExtent + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < gridRect.dim; gx++) {
+        const px = -gridRect.halfExtent + (gx + 0.5) * cellSize;
+        const d = gridRect.density[gy * gridRect.dim + gx]!;
+        if (Math.abs(d) > 0.01) {
+          expect(Math.abs(px)).toBeLessThanOrEqual(b.halfX * 0.94 + 1e-6);
+          expect(Math.abs(py)).toBeLessThanOrEqual(b.halfY * 0.94 + 1e-6);
+          if (Math.hypot(px, py) > circMaxR && Math.abs(px) > circMaxR * 0.95) {
+            extraCornerCells += 1;
+          }
+        }
+      }
+    }
+    expect(extraCornerCells).toBeGreaterThan(0);
   });
 });

@@ -17,6 +17,7 @@ import {
   LEVEL1C_PRESETS,
   LEVEL1C_SPARSE_THRESHOLD,
   Level1cModel,
+  computeArenaBounds,
   hasCustomLevel1cOverrides,
   recommendedArenaRadius,
   type Level1cAgentOverrides,
@@ -657,11 +658,18 @@ export class Level1cDidacticController {
   private soaBuf: MutableWorldFrameSoA | null = null;
   private soaFrameId = 0;
 
-  constructor(initialPresetId: DidacticPresetId = "flock", seed = 42) {
+  constructor(
+    initialPresetId: DidacticPresetId = "flock",
+    seed = 42,
+    initialOverrides?: Partial<Level1cParams>,
+  ) {
     this.seed = seed;
     const spec = DIDACTIC_PRESETS.find((p) => p.id === initialPresetId) ?? DIDACTIC_PRESETS[0]!;
     this.activePreset = spec;
-    this.model = new Level1cModel(spec.params, seed);
+    const mergedParams = initialOverrides
+      ? { ...spec.params, ...initialOverrides }
+      : spec.params;
+    this.model = new Level1cModel(mergedParams, seed);
     this.postInitPreset(spec);
   }
 
@@ -752,7 +760,11 @@ export class Level1cDidacticController {
     const spec = DIDACTIC_PRESETS.find((p) => p.id === presetId) ?? DIDACTIC_PRESETS[0]!;
     this.activePreset = spec;
     this.glide = null;
-    this.model = new Level1cModel(spec.params, this.seed);
+    const curAspect = this.model.state.params.arenaAspect;
+    this.model = new Level1cModel(
+      curAspect > 0 ? { ...spec.params, arenaAspect: curAspect } : spec.params,
+      this.seed,
+    );
     this.postInitPreset(spec);
   }
 
@@ -1462,9 +1474,13 @@ export class Level1cDidacticController {
       regimeLabel,
     };
 
+    const arenaBounds = computeArenaBounds(P.arenaRadius, P.arenaAspect);
     return {
       t: st.time,
       arenaRadius: P.arenaRadius,
+      arenaAspect: arenaBounds.isRect ? P.arenaAspect : 0,
+      arenaHalfX: arenaBounds.halfX,
+      arenaHalfY: arenaBounds.halfY,
       terrainMode: P.terrainMode,
       loopEnabled: this.model.isLoopEnabled(),
       commCut: P.commCut,
@@ -1768,9 +1784,13 @@ export class Level1cDidacticController {
             ? "Epistemic pyramid"
             : `WebGL2 crowd (${N})`;
 
+    const arenaBounds = computeArenaBounds(P.arenaRadius, P.arenaAspect);
     return {
       t: st.time,
       arenaRadius: P.arenaRadius,
+      arenaAspect: arenaBounds.isRect ? P.arenaAspect : 0,
+      arenaHalfX: arenaBounds.halfX,
+      arenaHalfY: arenaBounds.halfY,
       terrainMode: P.terrainMode,
       loopEnabled: this.model.isLoopEnabled(),
       commCut: P.commCut,

@@ -1269,11 +1269,26 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     x = x + dt * nvx;
     y = y + dt * nvy;
-    let rAr = length(vec2<f32>(x, y));
-    if (rAr > arenaR && rAr > 1e-6) {
-      let pull = (rAr - arenaR) / rAr;
-      x = x - 0.4 * pull * x;
-      y = y - 0.4 * pull * y;
+    if (${SIM_UNIFORM_WGSL.rectArena} > 0.5) {
+      let axHalf = ${SIM_UNIFORM_WGSL.arenaHalfX};
+      let ayHalf = ${SIM_UNIFORM_WGSL.arenaHalfY};
+      if (x > axHalf) {
+        x = x - 0.4 * (x - axHalf);
+      } else if (x < -axHalf) {
+        x = x + 0.4 * (-axHalf - x);
+      }
+      if (y > ayHalf) {
+        y = y - 0.4 * (y - ayHalf);
+      } else if (y < -ayHalf) {
+        y = y + 0.4 * (-ayHalf - y);
+      }
+    } else {
+      let rAr = length(vec2<f32>(x, y));
+      if (rAr > arenaR && rAr > 1e-6) {
+        let pull = (rAr - arenaR) / rAr;
+        x = x - 0.4 * pull * x;
+        y = y - 0.4 * pull * y;
+      }
     }
     agentsOut[i] = Agent(
       vec4<f32>(x, y, nvx, nvy),
@@ -1712,7 +1727,7 @@ struct RenderUniforms {
   r3: vec4<f32>, // padLeft, padTop, baseCx, baseCy (CSS px)
   r4: vec4<f32>, // fieldDimF, exactModeF, apexIdF, hierarchyAsymF
   r5: vec4<f32>, // patchState (0=off, 1=active, 2=selected), patchX, patchY, patchRadius
-  r6: vec4<f32>, // patchBx, patchBy, pad0, pad1
+  r6: vec4<f32>, // patchBx, patchBy, arenaHalfX (0 = circular), arenaHalfY (0 = circular)
 };
 `;
 
@@ -1780,6 +1795,11 @@ fn moteHashF(cx: i32, cy: i32, salt: u32) -> f32 {
   return f32(h & 0x00ffffffu) / 16777216.0;
 }
 
+fn sdRoundedRect(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
+  let q = abs(p) - b + vec2<f32>(r);
+  return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
 @fragment
 fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let dpr = max(ren.r1.y, 1.0);
@@ -1837,10 +1857,20 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let worldScale = max(ren.r1.x, 1e-4);
     let wx = (sx - ren.r0.z) / worldScale;
     let wy = (sy - ren.r0.w) / worldScale;
+    let arenaHalfX = ren.r6.z;
+    let arenaHalfY = ren.r6.w;
+    let isRect = arenaHalfX > 0.0 && arenaHalfY > 0.0;
+    let rectCornerR = select(0.0, min(arenaHalfX, arenaHalfY) * 0.06, isRect);
+    let rectSd = select(
+      0.0,
+      sdRoundedRect(vec2<f32>(wx, wy), vec2<f32>(arenaHalfX, arenaHalfY), rectCornerR),
+      isRect
+    );
+    let insideArena = !isRect || rectSd <= 0.0;
 
     let halfExt = ren.r1.w;
     let uv = (vec2<f32>(wx, wy) + vec2<f32>(halfExt)) / max(2.0 * halfExt, 1e-4);
-    if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
+    if (insideArena && uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
       let fDim = u32(select(f32(FIELD_DIM), clamp(round(ren.r4.x), 8.0, f32(FIELD_DIM)), ren.r4.x > 0.5));
       let cell = sampleFieldRender(uv, fDim);
       let z = cell.xy;
@@ -1857,7 +1887,7 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Optional dashed terrain pocket/basin rings when terrainMode == pockets_and_basins
     let arenaR = ren.r1.z;
-    if (ren.r2.z > 0.5) {
+    if (ren.r2.z > 0.5 && insideArena) {
       let sc = arenaR / 0.92;
       let p1 = vec2<f32>(-0.48 * sc, 0.36 * sc);
       let p2 = vec2<f32>(-0.48 * sc, -0.36 * sc);
@@ -1878,8 +1908,12 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       col = mix(col, vec3<f32>(0.973, 0.443, 0.443), aB0);
     }
 
-    // Crisp antialiased arena ring
-    let rDist = abs(length(vec2<f32>(wx, wy)) - arenaR) * worldScale;
+    // Crisp antialiased arena boundary (circle or rounded rectangle)
+    let rDist = select(
+      abs(length(vec2<f32>(wx, wy)) - arenaR) * worldScale,
+      abs(rectSd) * worldScale,
+      isRect
+    );
     let ringAlpha = 1.0 - smoothstep(0.4, 1.6, rDist);
     col = mix(col, vec3<f32>(0.580, 0.639, 0.722), ringAlpha * 0.24);
 
@@ -1911,7 +1945,7 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Opt-in Needs layer: 40x40 Resource Pixel Grid (emerald soft + amber stubborn)
-    if (needs.header.x > 0.5) {
+    if (needs.header.x > 0.5 && insideArena) {
       let rHalfExt = max(0.25, needs.header.z);
       let spanInv = 1.0 / (2.0 * rHalfExt);
       let uCell = (wx + rHalfExt) * spanInv * f32(RESOURCE_GRID_DIM);
@@ -1982,6 +2016,11 @@ fn vs_edges(@builtin(vertex_index) vid: u32) -> EdgeVsOut {
   vOut.pos = vec4<f32>(ndcX, ndcY, 0.0, 1.0);
   vOut.color = ev.color;
   return vOut;
+}
+
+fn sdRoundedRect(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
+  let q = abs(p) - b + vec2<f32>(r);
+  return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
 @fragment
@@ -2154,6 +2193,11 @@ fn sdMorphMind(p: vec2<f32>, smoothM: f32) -> f32 {
     }
   }
   return s * sqrt(d2);
+}
+
+fn sdRoundedRect(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
+  let q = abs(p) - b + vec2<f32>(r);
+  return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
 @fragment
@@ -2503,6 +2547,11 @@ fn sampleLabelBit(px: f32, py: f32, agentId: u32, nDigits: u32) -> f32 {
   let bitPos = select((gy - 4u) * 5u + (4u - gx), gy * 5u + (4u - gx), gy < 4u);
   let word = select(mask.y, mask.x, gy < 4u);
   return select(0.0, 1.0, ((word >> bitPos) & 1u) != 0u);
+}
+
+fn sdRoundedRect(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
+  let q = abs(p) - b + vec2<f32>(r);
+  return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
 @fragment

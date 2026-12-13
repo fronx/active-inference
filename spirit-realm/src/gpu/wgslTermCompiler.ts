@@ -62,6 +62,10 @@ export const WGSL_LOCAL_SYMBOL_MAP: Readonly<Record<string, string>> = {
   gamma_w: U.gammaW,
   w_soc: U.wSoc,
   R_arena: "arenaR",
+  circ_arena: U.circArena,
+  rect_arena: U.rectArena,
+  R_ax: U.arenaHalfX,
+  R_ay: U.arenaHalfY,
   r_body: "bodyR",
 };
 

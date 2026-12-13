@@ -24,6 +24,7 @@ import {
   OCC_RAYS,
   PRIOR_LOGIT_BIAS,
   SPARSE_SLOT_CAPACITY,
+  computeArenaBounds,
   type Level1cAgentOverrides,
   type Level1cParams,
   type Level1cState,
@@ -75,10 +76,14 @@ export function createLevel1cState(
   const grainPhase2 = rand() * Math.PI * 2;
   const grainPhase3 = rand() * Math.PI * 2;
 
-  const halfExtent =
+  const bounds = computeArenaBounds(finalParams.arenaRadius, finalParams.arenaAspect);
+  const baseHalf =
     finalParams.arenaRadius <= 1.0
       ? LEVEL1C_DEFAULT_GRID_HALF
       : Math.max(LEVEL1C_DEFAULT_GRID_HALF, finalParams.arenaRadius * 1.12);
+  const halfExtent = bounds.isRect
+    ? Math.max(baseHalf, Math.max(finalParams.arenaRadius, bounds.maxHalf) * 1.1)
+    : baseHalf;
 
   const stateRef: { current: Level1cState | null } = { current: null };
 
@@ -122,7 +127,7 @@ export function createLevel1cState(
     ? new SpatialIndex2D({
         cellSize: Math.max(rSocialCut, rOccCut),
         initialCapacity: n,
-        halfExtent: Math.max(finalParams.arenaRadius * 1.2, 1.2),
+        halfExtent: Math.max(Math.max(finalParams.arenaRadius, bounds.maxHalf) * 1.2, 1.2),
       })
     : null;
   const sparseChannel = sparseMode
@@ -162,7 +167,7 @@ export function createLevel1cState(
     grainPhase1,
     grainPhase2,
     grainPhase3,
-    resourceGrid: createInitialResourceGrid(finalParams.arenaRadius),
+    resourceGrid: createInitialResourceGrid(finalParams.arenaRadius, 42, finalParams.arenaAspect),
     time: 0,
     stepCount: 0,
   };
@@ -218,14 +223,16 @@ export function applyParamsInPlace(
     if (
       patch.senseRadius !== undefined ||
       patch.worldRadius !== undefined ||
-      patch.arenaRadius !== undefined
+      patch.arenaRadius !== undefined ||
+      patch.arenaAspect !== undefined
     ) {
+      const nextBounds = computeArenaBounds(next.arenaRadius, next.arenaAspect);
       state.socialKernel = wendlandC2Kernel(rSocialCut);
       state.occKernel = wendlandC2Kernel(rOccCut);
       state.spatialIndex = new SpatialIndex2D({
         cellSize: Math.max(rSocialCut, rOccCut),
         initialCapacity: state.agents.length,
-        halfExtent: Math.max(next.arenaRadius * 1.2, 1.2),
+        halfExtent: Math.max(Math.max(next.arenaRadius, nextBounds.maxHalf) * 1.2, 1.2),
       });
     }
   }
@@ -253,15 +260,24 @@ export function applyParamsInPlace(
     Boolean(patch.needsEnabled) !== Boolean(prev.needsEnabled)
   ) {
     if (next.needsEnabled) {
-      state.resourceGrid = createInitialResourceGrid(next.arenaRadius);
+      state.resourceGrid = createInitialResourceGrid(next.arenaRadius, 42, next.arenaAspect);
       const initVit =
         state.agents.length === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
       for (const a of state.agents) {
         a.vitality = initVit;
       }
     }
-  } else if (patch.arenaRadius !== undefined && next.needsEnabled) {
-    state.resourceGrid = createInitialResourceGrid(next.arenaRadius);
+  } else if (next.needsEnabled) {
+    const nextBounds = computeArenaBounds(next.arenaRadius, next.arenaAspect);
+    const targetHalfExt = Math.max(next.arenaRadius, nextBounds.maxHalf) * 1.1;
+    const curHalfExt = state.resourceGrid.halfExtent;
+    const aspectOutgrew =
+      patch.arenaAspect !== undefined &&
+      (nextBounds.maxHalf > curHalfExt * 0.98 ||
+        Math.abs(targetHalfExt - curHalfExt) > curHalfExt * 0.25);
+    if (patch.arenaRadius !== undefined || aspectOutgrew) {
+      state.resourceGrid = createInitialResourceGrid(next.arenaRadius, 42, next.arenaAspect);
+    }
   }
 
   runtime.updateGeometryAndFieldState();

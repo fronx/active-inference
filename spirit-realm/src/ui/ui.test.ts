@@ -13,7 +13,7 @@ import {
   sigma2ToConfidence,
   type DidacticControls,
 } from "../models/level1cDidacticAdapter.js";
-import { DEFAULT_LEVEL1C_PARAMS, type Level1cAgentOverrides } from "../models/level1cModel.js";
+import { DEFAULT_LEVEL1C_PARAMS, computeArenaBounds, type Level1cAgentOverrides } from "../models/level1cModel.js";
 import { expandNamedLayout, getAgentArchetype } from "../models/level1cLayoutLoader.js";
 
 function collectSourceFiles(dir: string): string[] {
@@ -338,5 +338,22 @@ describe("Shared UI library & Level 1c didactic adapter", () => {
     const joinerLeaning = specs.filter((s) => s.overrides!.c0! > 0.6);
     expect(antiAssimilating.length).toBeGreaterThanOrEqual(8);
     expect(joinerLeaning.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("propagates rectangular arenaAspect & area-conserving half-extents into snapshots and preserves across presets", () => {
+    const ctrl = new Level1cDidacticController("flock", 42, { arenaAspect: 1.6 });
+    const snap = ctrl.buildSnapshot(null);
+    const b = computeArenaBounds(snap.arenaRadius, 1.6);
+    expect(snap.arenaAspect).toBeCloseTo(1.6, 6);
+    expect(snap.arenaHalfX).toBeCloseTo(b.halfX, 6);
+    expect(snap.arenaHalfY).toBeCloseTo(b.halfY, 6);
+    expect(4 * snap.arenaHalfX! * snap.arenaHalfY!).toBeCloseTo(
+      Math.PI * snap.arenaRadius * snap.arenaRadius,
+      8,
+    );
+
+    ctrl.applyPreset("cult_vs_mainstream");
+    const snapAfter = ctrl.buildSnapshot(null);
+    expect(snapAfter.arenaAspect).toBeCloseTo(1.6, 6);
   });
 });

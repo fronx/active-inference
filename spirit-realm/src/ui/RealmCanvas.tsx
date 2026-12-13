@@ -7,6 +7,7 @@ import {
   type GpuExternalFrameInput,
 } from "../gpu/WebGpuLevel1cEngine.js";
 import { AGENT_STRIDE_FLOATS } from "../gpu/level1cShaders.js";
+import { computeArenaBounds } from "../models/level1cModel.js";
 import { beliefVecColor, beliefVecRGB, clamp } from "./colorMap.js";
 import type { ContextMenuPos } from "./ContextMenu.js";
 import { HoverTooltip, positionTooltipElement } from "./HoverTooltip.js";
@@ -81,7 +82,38 @@ function getViewport(
   leftPanelInsetPx: number,
   arenaRadius: number,
   cam: CameraState,
+  arenaAspect = 0,
+  arenaHalfX?: number,
+  arenaHalfY?: number,
 ): Viewport {
+  if (arenaAspect > 0) {
+    const bounds = computeArenaBounds(arenaRadius, arenaAspect);
+    const halfX = arenaHalfX && arenaHalfX > 0 ? arenaHalfX : bounds.halfX;
+    const halfY = arenaHalfY && arenaHalfY > 0 ? arenaHalfY : bounds.halfY;
+    const padLeft = 10;
+    const padRight = 10;
+    const padTop = 10;
+    const padBottom = 10;
+    const usableW = Math.max(100, w - padLeft - padRight);
+    const usableH = Math.max(100, h - padTop - padBottom);
+    const baseScale = Math.min(usableW / (2 * halfX), usableH / (2 * halfY));
+    const baseCx = w / 2;
+    const baseCy = h / 2;
+    return {
+      w,
+      h,
+      baseCx,
+      baseCy,
+      baseScale,
+      cx: baseCx + cam.panX,
+      cy: baseCy + cam.panY,
+      scale: baseScale * cam.zoom,
+      padLeft,
+      padRight,
+      padTop,
+      padBottom,
+    };
+  }
   const isEdgeToEdge = leftPanelInsetPx === 0;
   const padLeft = isEdgeToEdge ? 18 : w > 960 ? leftPanelInsetPx : 24;
   const padRight = isEdgeToEdge ? (w > 1060 ? 304 : 36) : w > 1060 ? 300 : 36;
@@ -115,6 +147,28 @@ function toScreen(wx: number, wy: number, vp: Viewport): [number, number] {
 
 function toWorld(sx: number, sy: number, vp: Viewport): [number, number] {
   return [(sx - vp.cx) / vp.scale, (sy - vp.cy) / vp.scale];
+}
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const cr = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+  ctx.beginPath();
+  ctx.moveTo(x + cr, y);
+  ctx.lineTo(x + w - cr, y);
+  ctx.arcTo(x + w, y, x + w, y + cr, cr);
+  ctx.lineTo(x + w, y + h - cr);
+  ctx.arcTo(x + w, y + h, x + w - cr, y + h, cr);
+  ctx.lineTo(x + cr, y + h);
+  ctx.arcTo(x, y + h, x, y + h - cr, cr);
+  ctx.lineTo(x, y + cr);
+  ctx.arcTo(x, y, x + cr, y, cr);
+  ctx.closePath();
 }
 
 function drawArrow(
@@ -608,7 +662,22 @@ export function RealmCanvas({
       overlayHasInkRef.current = false;
     }
 
-    const vp = getViewport(cw, ch, leftInset, snap.arenaRadius, camRef.current);
+    const arenaBounds = computeArenaBounds(snap.arenaRadius, snap.arenaAspect ?? 0);
+    const arenaHalfX =
+      snap.arenaHalfX && snap.arenaHalfX > 0 ? snap.arenaHalfX : arenaBounds.halfX;
+    const arenaHalfY =
+      snap.arenaHalfY && snap.arenaHalfY > 0 ? snap.arenaHalfY : arenaBounds.halfY;
+    const isRectArena = arenaBounds.isRect;
+    const vp = getViewport(
+      cw,
+      ch,
+      leftInset,
+      snap.arenaRadius,
+      camRef.current,
+      snap.arenaAspect ?? 0,
+      arenaHalfX,
+      arenaHalfY,
+    );
     vpRef.current = vp;
 
     // Fast WebGPU Compute + Instanced Render path (10k / 100k / 1M swarm agents in space projection)
@@ -631,6 +700,9 @@ export function RealmCanvas({
         baseCx: vp.baseCx,
         baseCy: vp.baseCy,
         patchSelected: selEnt?.kind === "reality",
+        arenaAspect: isRectArena ? snap.arenaAspect : 0,
+        arenaHalfX: isRectArena ? arenaHalfX : 0,
+        arenaHalfY: isRectArena ? arenaHalfY : 0,
       });
 
       // Transparent 2D overlay: reveals WebGPU canvas underneath & draws Paint brush cursor
@@ -688,6 +760,9 @@ export function RealmCanvas({
         baseCx: vp.baseCx,
         baseCy: vp.baseCy,
         patchSelected: selEnt?.kind === "reality",
+        arenaAspect: isRectArena ? snap.arenaAspect : 0,
+        arenaHalfX: isRectArena ? arenaHalfX : 0,
+        arenaHalfY: isRectArena ? arenaHalfY : 0,
       });
     } else if (!useExternalGpu) {
       overlayHasInkRef.current = true;
@@ -747,6 +822,14 @@ export function RealmCanvas({
         const { grid } = snap;
         const cellW = (2 * grid.halfExtent) / grid.gridN;
         const cellPx = cellW * vp.scale;
+        ctx.save();
+        if (isRectArena) {
+          const [rx0, ry0] = toScreen(-arenaHalfX, -arenaHalfY, vp);
+          const [rx1, ry1] = toScreen(arenaHalfX, arenaHalfY, vp);
+          const rCornerPx = Math.min(arenaHalfX, arenaHalfY) * 0.06 * vp.scale;
+          traceRoundedRect(ctx, rx0, ry0, rx1 - rx0, ry1 - ry0, rCornerPx);
+          ctx.clip();
+        }
         for (let gy = 0; gy < grid.gridN; gy++) {
           const wy = -grid.halfExtent + (gy + 0.5) * cellW;
           for (let gx = 0; gx < grid.gridN; gx++) {
@@ -786,6 +869,7 @@ export function RealmCanvas({
           ctx.stroke();
           ctx.restore();
         }
+        ctx.restore();
       }
     } else {
       if (gpuCanvas && (gpuCanvas.width !== targetW || gpuCanvas.height !== targetH)) {
@@ -927,15 +1011,25 @@ export function RealmCanvas({
       ctx.restore();
     }
 
-    // Arena ring (rendered in WebGPU when useDirectExactGpu or useExternalGpu is true)
+    // Arena boundary (rendered in WebGPU when useDirectExactGpu or useExternalGpu is true)
     if (!useDirectExactGpu && !useExternalGpu && curProj === "space") {
-      const [ax0, ay0] = toScreen(0, 0, vp);
       ctx.save();
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.10)";
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.arc(ax0, ay0, snap.arenaRadius * vp.scale, 0, Math.PI * 2);
-      ctx.stroke();
+      if (isRectArena) {
+        const [rx0, ry0] = toScreen(-arenaHalfX, -arenaHalfY, vp);
+        const [rx1, ry1] = toScreen(arenaHalfX, arenaHalfY, vp);
+        const rCornerPx = Math.min(arenaHalfX, arenaHalfY) * 0.06 * vp.scale;
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+        ctx.lineWidth = 1.1;
+        traceRoundedRect(ctx, rx0, ry0, rx1 - rx0, ry1 - ry0, rCornerPx);
+        ctx.stroke();
+      } else {
+        const [ax0, ay0] = toScreen(0, 0, vp);
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.10)";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(ax0, ay0, snap.arenaRadius * vp.scale, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -1179,6 +1273,13 @@ export function RealmCanvas({
       const cellSize = (2 * halfExt) / dim;
       const cellPx = Math.max(2, cellSize * vp.scale);
       ctx.save();
+      if (isRectArena) {
+        const [rx0, ry0] = toScreen(-arenaHalfX, -arenaHalfY, vp);
+        const [rx1, ry1] = toScreen(arenaHalfX, arenaHalfY, vp);
+        const rCornerPx = Math.min(arenaHalfX, arenaHalfY) * 0.06 * vp.scale;
+        traceRoundedRect(ctx, rx0, ry0, rx1 - rx0, ry1 - ry0, rCornerPx);
+        ctx.clip();
+      }
       for (let gy = 0; gy < dim; gy++) {
         const wyTop = -halfExt + gy * cellSize;
         const rowOff = gy * dim;
@@ -1391,6 +1492,9 @@ export function RealmCanvas({
         edgeVertsData: edgeVerts,
         edgeVertCount: evVerts,
         arenaRadius: snap.arenaRadius,
+        arenaAspect: isRectArena ? snap.arenaAspect : 0,
+        arenaHalfX: isRectArena ? arenaHalfX : 0,
+        arenaHalfY: isRectArena ? arenaHalfY : 0,
         terrainMode: snap.terrainMode,
         showField: curProj === "space",
         grid: snap.grid,
@@ -1926,8 +2030,11 @@ export function RealmCanvas({
 
     if (draggingPatchRef.current && onMovePatch) {
       const [wx, wy] = toWorld(sx, sy, vp);
-      const bound = latestSnapRef.current.arenaRadius * 1.05;
-      onMovePatch(clamp(wx, -bound, bound), clamp(wy, -bound, bound));
+      const s = latestSnapRef.current;
+      const b = computeArenaBounds(s.arenaRadius, s.arenaAspect ?? 0);
+      const boundX = (s.arenaHalfX && s.arenaHalfX > 0 ? s.arenaHalfX : b.halfX) * 1.05;
+      const boundY = (s.arenaHalfY && s.arenaHalfY > 0 ? s.arenaHalfY : b.halfY) * 1.05;
+      onMovePatch(clamp(wx, -boundX, boundX), clamp(wy, -boundY, boundY));
       pendingHoverPosRef.current = null;
       return;
     }

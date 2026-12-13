@@ -16,6 +16,7 @@ import {
   LEVEL1C_SPARSE_THRESHOLD,
   Level1cAgent,
   PRIOR_LOGIT_BIAS,
+  computeArenaBounds,
   type Level1cAgentGrad,
   type Level1cAgentOverrides,
   type Level1cAgentState,
@@ -80,6 +81,9 @@ export function createInitialAgents(P: Level1cParams, rand: () => number): Level
   const goldenAngle = Math.PI * (3 - Math.sqrt(5));
   const q0 = clamp(logit(P.g0), GATE_LOGIT_MIN, GATE_LOGIT_MAX);
   const gInit = sigmoid(q0);
+  const bounds = computeArenaBounds(P.arenaRadius, P.arenaAspect);
+  const scaleX = bounds.isRect ? bounds.halfX / Math.max(P.arenaRadius, 1e-4) : 1;
+  const scaleY = bounds.isRect ? bounds.halfY / Math.max(P.arenaRadius, 1e-4) : 1;
   const agents: Level1cAgentState[] = [];
 
   for (let i = 0; i < N; i++) {
@@ -92,8 +96,8 @@ export function createInitialAgents(P: Level1cParams, rand: () => number): Level
           ? spreadR * Math.sqrt((slot + 0.5) / N)
           : 0.09 + spreadR * Math.sqrt((slot + 0.5) / N);
     const ang = slot * goldenAngle + (rand() - 0.5) * 0.2;
-    const x = Math.cos(ang) * rad;
-    const y = Math.sin(ang) * rad;
+    const x = Math.cos(ang) * rad * scaleX;
+    const y = Math.sin(ang) * rad * scaleY;
     const heading = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.45;
     const sp0 = P.cruiseSpeed * (0.7 + 0.4 * rand());
     const bAng = (slot / Math.max(1, N)) * Math.PI * 2 + (rand() - 0.5) * 0.22;

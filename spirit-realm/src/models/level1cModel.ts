@@ -103,9 +103,11 @@ export {
   LEVEL1C_PRESETS,
   LEVEL1C_SPARSE_THRESHOLD,
   LEVEL1C_VERIFIED_PHENOMENA,
+  computeArenaBounds,
   createLevel1cGrad,
   hasCustomLevel1cOverrides,
   zeroLevel1cGrad,
+  type ArenaBounds,
   type Level1cAgentGrad,
   type Level1cAgentOverrides,
   type Level1cAgentState,
@@ -204,7 +206,7 @@ export const LEVEL1C_TERMS = {
         0.5 * k_space * [r_space - ||x_i - x_j||]_+^2
         + 0.5 * k_body * [r_body - ||x_i - x_j||]_+^2
       )
-      + 0.5 * k_arena * [||x_i|| - R_arena]_+^2
+      + 0.5 * k_arena * (circ_arena * [||x_i|| - R_arena]_+^2 + rect_arena * ([x_i.x - R_ax]_+^2 + [-x_i.x - R_ax]_+^2 + [x_i.y - R_ay]_+^2 + [-x_i.y - R_ay]_+^2))
       + 0.5 * k_belief * [||b_i|| - R_b]_+^2
     `,
   }),

@@ -30,10 +30,11 @@ import {
   type DidacticExplainKey,
   type DidacticPresetId,
 } from "../models/level1cDidacticAdapter.js";
-import type {
-  Level1cAgentOverrides,
-  Level1cParams,
-  Level1cSpawnAgentSpec,
+import {
+  computeArenaBounds,
+  type Level1cAgentOverrides,
+  type Level1cParams,
+  type Level1cSpawnAgentSpec,
 } from "../models/level1cModel.js";
 import {
   ComposableLoop,
@@ -93,6 +94,12 @@ const SLIDER_OVERRIDE_KEYS: Record<
   conformityPressure: ["piConformity", "piAuth"],
   agencyDrive: ["ePref"],
 };
+
+function computeViewportArenaAspect(w?: number, h?: number): number {
+  const vw = w ?? (typeof window !== "undefined" ? Math.max(1, window.innerWidth) : 1280);
+  const vh = h ?? (typeof window !== "undefined" ? Math.max(1, window.innerHeight) : 760);
+  return Math.min(2.4, Math.max(0.65, vw / Math.max(1, vh)));
+}
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -193,9 +200,12 @@ function summarizeDidacticField(
 }
 
 export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }) {
+  const appContainerRef = useRef<HTMLDivElement | null>(null);
   const ctrlRef = useRef<Level1cDidacticController | null>(null);
   if (!ctrlRef.current) {
-    ctrlRef.current = new Level1cDidacticController("flock", 42);
+    ctrlRef.current = new Level1cDidacticController("flock", 42, {
+      arenaAspect: computeViewportArenaAspect(),
+    });
   }
   const ctrl = ctrlRef.current;
 
@@ -435,6 +445,49 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
     },
     [],
   );
+
+  // Sync rectangular arena aspect ratio to container / viewport size without resetting positions
+  useEffect(() => {
+    const syncAspect = (w?: number, h?: number) => {
+      const nextAspect = computeViewportArenaAspect(w, h);
+      const curAspect = ctrl.model.state.params.arenaAspect;
+      if (Math.abs(nextAspect - curAspect) <= 1e-3) return;
+      ctrl.model.setParamsInPlace({ arenaAspect: nextAspect });
+      const gpuEngine = gpuEngineRef.current;
+      const mode = gpuComputeModeRef.current;
+      if ((mode === "exact" || mode === "swarm") && gpuEngine && gpuEngine.isReady()) {
+        gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+      }
+      if (!playingRef.current) {
+        commitFrame();
+      }
+    };
+    const el = appContainerRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        syncAspect(rect.width, rect.height);
+      }
+    }
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          syncAspect(width, height);
+        }
+      });
+      ro.observe(el);
+    }
+    const onResize = () => syncAspect();
+    window.addEventListener("resize", onResize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  }, [ctrl, commitFrame]);
 
   // Single native-vsync imperative RAF loop + ~12Hz React UI commit + honest wall-clock FPS
   useEffect(() => {
@@ -1011,7 +1064,8 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       if (kind === "outsider") {
         if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
           const arenaR = gpuEngine.getGeometry().arenaRadius;
-          const x = wx ?? arenaR * 0.65;
+          const bounds = computeArenaBounds(arenaR, ctrl.model.state.params.arenaAspect);
+          const x = wx ?? bounds.halfX * 0.65;
           const y = wy ?? 0.0;
           const curSnap = gpuEngine.buildExactSnapshot(null, false);
           const spec = buildExactOutsiderSpec(x, y, curSnap.agents, exactOutsiderIdxRef.current++);
@@ -1025,7 +1079,8 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
         }
         if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
           const arenaR = gpuEngine.getGeometry().arenaRadius;
-          const x = wx ?? arenaR * 0.55;
+          const bounds = computeArenaBounds(arenaR, ctrl.model.state.params.arenaAspect);
+          const x = wx ?? bounds.halfX * 0.55;
           const y = wy ?? 0.0;
           gpuEngine.dropOutsiders(x, y, 64);
           setSelectedIds([]);
@@ -1035,7 +1090,11 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           setPlaying(true);
           return;
         }
-        const x = wx ?? ctrl.model.state.params.arenaRadius * 0.65;
+        const bounds = computeArenaBounds(
+          ctrl.model.state.params.arenaRadius,
+          ctrl.model.state.params.arenaAspect,
+        );
+        const x = wx ?? bounds.halfX * 0.65;
         const y = wy ?? 0.0;
         const added = ctrl.spawnOutsiderAt(x, y);
         if (added.length > 0) setSelectedIds(added);
@@ -1055,7 +1114,8 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           mode !== "cpu" && gpuEngine && gpuEngine.isReady()
             ? gpuEngine.getGeometry().arenaRadius
             : ctrl.model.state.params.arenaRadius;
-        const x = wx ?? activeArenaR * 0.45;
+        const bounds = computeArenaBounds(activeArenaR, ctrl.model.state.params.arenaAspect);
+        const x = wx ?? bounds.halfX * 0.45;
         const y = wy ?? 0.0;
         ctrl.model.setParamsInPlace({
           patchActive: true,
@@ -1198,7 +1258,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   );
 
   const leftPanelInsetPx = 0;
-  const canvasCenterOffsetPx = -144;
+  const canvasCenterOffsetPx = 0;
 
   const explainProps = (k: DidacticExplainKey) => ({
     explainOpen: explainKey === k,
@@ -2027,7 +2087,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   );
 
   return (
-    <div className="sr-app">
+    <div ref={appContainerRef} className="sr-app">
       <RealmCanvas
         snapshot={snapshot}
         selectedIds={selectedIds}

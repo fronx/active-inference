@@ -42,7 +42,12 @@ import {
   recommendedGridN,
   type Level1cAgentGrad,
 } from "./level1cModel.js";
-import { evalSiteYield, SOFT_SITE_THRESHOLD, STUBBORN_SITE_THRESHOLD } from "./level1cNeeds.js";
+import {
+  computeNeedsKappa,
+  evalSiteYield,
+  SOFT_SITE_THRESHOLD,
+  STUBBORN_SITE_THRESHOLD,
+} from "./level1cNeeds.js";
 
 const MODELS_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -765,6 +770,27 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(scout.sigma2).toBeLessThan(core.sigma2);
     expect(wCoreToScoutEnd).toBeGreaterThan(0.55);
     expect(wCoreToScoutEnd).toBeGreaterThan(wScoutToCoreEnd);
+  });
+
+  it("Hinged kappaGNeed preserves Cult epistemic shelter when well-fed in cult_vs_mainstream", () => {
+    expect(computeNeedsKappa(0, 0.92).kappaGNeed).toBe(0);
+    expect(computeNeedsKappa(0.22, 0.92).kappaGNeed).toBeLessThan(0.1);
+    expect(computeNeedsKappa(1, 0.92).kappaGNeed).toBeCloseTo(1.6, 6);
+
+    const cvmSpec = DIDACTIC_PRESETS.find((p) => p.id === "cult_vs_mainstream")!;
+    const m = new Level1cModel({ ...cvmSpec.params, needsEnabled: true }, 42);
+    for (let s = 0; s < 120; s++) {
+      m.step(0.025);
+    }
+
+    const cult = m.state.agents.filter((a) => a.groupTag === "cult");
+    const main = m.state.agents.filter((a) => a.groupTag === "mainstream");
+    const cultMeanGate = cult.reduce((acc, a) => acc + a.gate, 0) / cult.length;
+    const mainMeanGate = main.reduce((acc, a) => acc + a.gate, 0) / main.length;
+
+    expect(cultMeanGate).toBeLessThan(0.65);
+    expect(mainMeanGate).toBeGreaterThan(0.9);
+    expect(cultMeanGate).toBeLessThan(mainMeanGate);
   });
 
   it("rejects unbound symbols at exprTerm definition time and unwired non-local terms in Level1cRuntime", () => {

@@ -28,8 +28,8 @@ export const NEEDS_EPS_D2 = 0.0036;
 export const NEEDS_DIST_WEIGHT = 0.85;
 export const NEEDS_PULL_BASE = 0.85;
 export const NEEDS_PULL_URGENCY = 2.5;
-export const NEEDS_GATE_BASE = 0.45;
-export const NEEDS_GATE_URGENCY = 1.55;
+export const NEEDS_GATE_BASE = 0.0;
+export const NEEDS_GATE_URGENCY = 1.6;
 export const NEEDS_STUBBORN_SOCIAL_COEF = 0.65;
 export const NEEDS_INTEROCEPTIVE_ERR = 1.8;
 export const NEEDS_HARVEST_PREC = 6.0;
@@ -77,7 +77,7 @@ export function computeNeedsKappa(
   return {
     cDist,
     kappaNeed: (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * u) / cDist,
-    kappaGNeed: NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u,
+    kappaGNeed: NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u * u,
   };
 }
 

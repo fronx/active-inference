@@ -1337,7 +1337,7 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
   if (needsEnabled) {
     let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
     let kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / cDist;
-    let kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * urgency;
+    let kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * urgency * urgency;
     let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
     let socialResp = rSocSum;
     var siteX: array<f32, 6>;

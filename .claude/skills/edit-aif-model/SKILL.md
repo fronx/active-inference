@@ -20,7 +20,16 @@ Read [`docs/editing-level1c-model.md`](../../../docs/editing-level1c-model.md) f
 4. **Separate data from logic:** Put new presets, coordinates, and parameter UI metadata in `spirit-realm/src/data/*.json`, never hardcoded in physics loops.
 5. **Dual-dispatch GPU note:** Every GPU physics change must update BOTH `exactDenseShaders.ts` (`<= 1k` agents, `exactDense` path) and `level1cShaders.ts` (`>= 10k` agents, spatial-hash path).
 
-## 3. Mandatory Verification Commands
+## 3. Error & Diagnostic Standards
+
+When extending the DSL, schemas, compilers, or model bindings:
+
+1. **Fail as early as possible:** Prefer TypeScript compile time (`Record<Union, ...>`) > module import (`envSchema`, `assertAllTermsHandled`) > runtime constructor > frame loop.
+2. **Answer 3 things in every framework error:** *where* (`[file :: termId]` via `context:` / `envLabel`), *what mismatched* (plus `suggestSimilarSymbols()` on name lookups), and *how to fix it* (exact file/symbol).
+3. **No silent multi-backend fan-out:** Any spec consumed across backends (CPU, Exact-Dense GPU, Spatial-Hash GPU, UI) must enforce exhaustiveness (`assertAllTermsHandled`, `context:` on every `compileClosedFormJS`/`emitClosedFormBlock` call, or TS `Record`).
+4. **Test the failure path:** Every new guardrail must include a negative unit test asserting the error names the offending item and fix hint.
+
+## 4. Mandatory Verification Commands
 
 Do NOT use `npm` or `npx` inside the sandbox (Corepack fails). Invoke local binaries directly:
 

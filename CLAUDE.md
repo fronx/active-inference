@@ -49,6 +49,7 @@ Before proposing model changes or new UI controls, orient yourself with:
 - **Reusable patterns first:** Shared UI controls, canvases, explainers, color maps, and KaTeX formatters belong in `spirit-realm/src/ui/`; generic active-inference primitives belong in `packages/aif-ts/`.
 - **Separate data from logic:** Store presets, initial spatial layouts, agent archetypes, scenarios, and declarative parameter schemas in pure JSON data files under `spirit-realm/src/data/`, loaded by small generic interpreters (e.g., `level1cLayoutLoader.ts`) rather than embedding data tables or hardcoded coordinate loops inside simulation logic.
 - **Strict layer boundary:** Modules in `spirit-realm/src/models/`, `spirit-realm/src/gpu/`, `spirit-realm/src/ui/`, `spirit-realm/src/levels/`, and `spirit-realm/src/lab/` must NEVER import from `../engine/*` — only from `@active-inference/aif-ts`, React, or sibling shared UI modules.
+- **Fail-fast diagnostic standard:** New framework guardrails, schemas, and compiler hooks must fail early (compile/import/init over silent runtime drift), name *where* + *what mismatched* (with suggestions) + *how to fix*, and include a negative test (see `.claude/skills/edit-aif-model/SKILL.md`).
 
 ---
 

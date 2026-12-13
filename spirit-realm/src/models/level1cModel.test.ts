@@ -19,8 +19,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { Tape } from "../../../packages/aif-ts/src/math/diff.js";
 import { checkStrokeRatchet } from "../../../packages/aif-ts/src/workbench/ratchet.js";
-import { exprTerm } from "./level1c/adEnv.js";
+import { LEVEL1C_ENV_SCHEMA, createLevel1cExprEnv, exprTerm } from "./level1c/adEnv.js";
 import { Level1cRuntime } from "./level1c/integrators.js";
 import { DIDACTIC_PRESETS } from "./level1cDidacticAdapter.js";
 import {
@@ -656,5 +657,63 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(() => new Level1cRuntime(m.state, m.energy, () => 0.5)).toThrow(
       /\[integrators\.ts \(CPU runtime\)\].*unhandled term\(s\): \[unwired_custom_field\]/,
     );
+  });
+
+  it("keeps LEVEL1C_ENV_SCHEMA bidirectionally synced with adEnv.createEnv() and requires context on every compiler call", () => {
+    const m = new Level1cModel({ nAgents: 6, needsEnabled: true, patchActive: true }, 42);
+    // Ensure nearbyBodies & occPeers & influencedPeers are populated for full domain item checks
+    m.state.agents[1]!.pos.set(m.state.agents[0]!.x + 0.05, m.state.agents[0]!.y);
+    m.updateGeometryAndFieldState();
+    m.step(0.025);
+
+    const env = createLevel1cExprEnv(new Tape(), m.state, { agentIndex: 0 }, {});
+    const sorted = (xs: Iterable<string>) => [...xs].sort();
+
+    expect(sorted(Object.keys(env.scalars ?? {}))).toEqual(sorted(LEVEL1C_ENV_SCHEMA.scalars ?? []));
+    expect(sorted(Object.keys(env.vectors ?? {}))).toEqual(sorted(LEVEL1C_ENV_SCHEMA.vectors ?? []));
+    expect(sorted(Object.keys(env.domains ?? {}))).toEqual(
+      sorted(Object.keys(LEVEL1C_ENV_SCHEMA.domains ?? {})),
+    );
+
+    for (const [domName, domSchema] of Object.entries(LEVEL1C_ENV_SCHEMA.domains ?? {})) {
+      const items = [...env.domains![domName]!()];
+      expect(items.length, `Expected non-empty domain "${domName}" for schema check`).toBeGreaterThan(0);
+      const first = items[0]!;
+      expect(sorted(Object.keys(first.scalars ?? {})), `domain ${domName}.scalars`).toEqual(
+        sorted(domSchema.scalars ?? []),
+      );
+      expect(sorted(Object.keys(first.vectors ?? {})), `domain ${domName}.vectors`).toEqual(
+        sorted(domSchema.vectors ?? []),
+      );
+    }
+
+    // Static check: every compileClosedFormJS / emitClosedFormBlock call site declares context:
+    const callTargets = [
+      path.resolve(MODELS_DIR, "level1c/integrators.ts"),
+      path.resolve(MODELS_DIR, "../gpu/exactDenseShaders.ts"),
+      path.resolve(MODELS_DIR, "../gpu/level1cShaders.ts"),
+    ];
+    for (const filePath of callTargets) {
+      const src = fs.readFileSync(filePath, "utf8");
+      const re = /\b(?:compileClosedFormJS|emitClosedFormBlock)(?:<[^>]*>)?\(/g;
+      let match: RegExpExecArray | null;
+      let checked = 0;
+      while ((match = re.exec(src)) !== null) {
+        let depth = 1;
+        let idx = match.index + match[0].length;
+        while (idx < src.length && depth > 0) {
+          const ch = src[idx]!;
+          if (ch === "(") depth += 1;
+          else if (ch === ")") depth -= 1;
+          idx += 1;
+        }
+        const callBody = src.slice(match.index, idx);
+        checked += 1;
+        expect(callBody, `Missing \`context:\` in ${path.basename(filePath)} near "${callBody.slice(0, 80)}"`).toMatch(
+          /\bcontext\s*:/,
+        );
+      }
+      expect(checked, `Expected compiler calls in ${path.basename(filePath)}`).toBeGreaterThan(0);
+    }
   });
 });

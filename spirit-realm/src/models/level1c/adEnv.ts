@@ -101,38 +101,14 @@ export const LEVEL1C_ENV_SCHEMA: ExprEnvSchema = {
   },
 };
 
-/**
- * Pure-math expression EnergyTerm binder (`exprTerm`) for Level 1c.
- * Evaluates declarative math formula strings over `Level1cState` on `Tape`, so
- * `eval()`, exact `grad()`, `dof`, and MathML/LaTeX/Unicode equations share one source of truth.
- */
-export const exprTerm = createExprTermFactory<
-  Level1cState,
-  Level1cEvalCtx,
-  Level1cAgentGrad,
-  Level1cExprEnv
->({
-  envLabel: "spirit-realm/src/models/level1c/adEnv.ts (createEnv)",
-  envSchema: LEVEL1C_ENV_SCHEMA,
-  defaultFormat: {
-    domains: {
-      peers: "j ≠ i",
-      influencedPeers: "j : W_ji > 0",
-      nearbyBodies: "j ∈ N(i)",
-      cells: "g",
-      workCells: "g",
-      rays: "m = 1..8",
-      occPeers: "j ≠ i",
-      sites: "s ∈ sites",
-    },
-  },
-  createEnv(
-    tape: Tape,
-    state: Level1cState,
-    ctx: Level1cEvalCtx,
-    constants: Readonly<Record<string, number>>,
-  ): Level1cExprEnv {
-    const i = ctx.agentIndex;
+/** Construct the reverse-mode AD evaluation environment for one Level 1c agent. */
+export function createLevel1cExprEnv(
+  tape: Tape,
+  state: Level1cState,
+  ctx: Level1cEvalCtx,
+  constants: Readonly<Record<string, number>> = {},
+): Level1cExprEnv {
+  const i = ctx.agentIndex;
     const P = state.params;
     const agents = state.agents;
     const a = agents[i]!;
@@ -462,7 +438,34 @@ export const exprTerm = createExprTermFactory<
         },
       },
     };
+}
+
+/**
+ * Pure-math expression EnergyTerm binder (`exprTerm`) for Level 1c.
+ * Evaluates declarative math formula strings over `Level1cState` on `Tape`, so
+ * `eval()`, exact `grad()`, `dof`, and MathML/LaTeX/Unicode equations share one source of truth.
+ */
+export const exprTerm = createExprTermFactory<
+  Level1cState,
+  Level1cEvalCtx,
+  Level1cAgentGrad,
+  Level1cExprEnv
+>({
+  envLabel: "spirit-realm/src/models/level1c/adEnv.ts (createEnv)",
+  envSchema: LEVEL1C_ENV_SCHEMA,
+  defaultFormat: {
+    domains: {
+      peers: "j ≠ i",
+      influencedPeers: "j : W_ji > 0",
+      nearbyBodies: "j ∈ N(i)",
+      cells: "g",
+      workCells: "g",
+      rays: "m = 1..8",
+      occPeers: "j ≠ i",
+      sites: "s ∈ sites",
+    },
   },
+  createEnv: createLevel1cExprEnv,
 
   scatterGrad(tape: Tape, env: Level1cExprEnv, out: Level1cAgentGrad): void {
     const ag = env.agent;

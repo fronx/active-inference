@@ -465,6 +465,7 @@ export class Level1cRuntime {
       symbolMap: bmsSymMap,
       energyTarget: "acc.totalF",
       gradTargets: bmsGradTargets,
+      context: "integrators.ts :: social_belief_bms",
     });
     this.kBmsGrad = compileClosedFormJS({
       argNames: ["a", "b", "P", "K", "w", "ellPrior", "acc"],
@@ -475,6 +476,7 @@ export class Level1cRuntime {
       symbolMap: bmsSymMap,
       includeEnergy: false,
       gradTargets: bmsGradTargets,
+      context: "integrators.ts :: social_belief_bms",
     });
 
     const confSpec = reqExpr("social_conformity");
@@ -505,6 +507,7 @@ export class Level1cRuntime {
       symbolMap: confSymMap,
       energyTarget: "acc.totalF",
       gradTargets: confGradTargets,
+      context: "integrators.ts :: social_conformity",
     });
     this.kConfGrad = compileClosedFormJS({
       argNames: ["a", "b", "K", "w", "acc"],
@@ -515,6 +518,7 @@ export class Level1cRuntime {
       symbolMap: confSymMap,
       includeEnergy: false,
       gradTargets: confGradTargets,
+      context: "integrators.ts :: social_conformity",
     });
 
     const boundsSpec = reqExpr("body_space_arena");
@@ -531,6 +535,7 @@ export class Level1cRuntime {
       symbolMap: bodyPairSymMap,
       energyTarget: "acc.totalF",
       gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
+      context: "integrators.ts :: body_space_arena (nearbyBodies)",
     });
     this.kBodyPairGrad = compileClosedFormJS({
       argNames: ["dx", "dy", "spaceR", "bodyR", "acc"],
@@ -541,6 +546,7 @@ export class Level1cRuntime {
       symbolMap: bodyPairSymMap,
       includeEnergy: false,
       gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
+      context: "integrators.ts :: body_space_arena (nearbyBodies)",
     });
 
     const boundsLocalExpr = extractNonAggResidual(boundsSpec.expr);
@@ -556,6 +562,7 @@ export class Level1cRuntime {
       symbolMap: boundsSymMap,
       energyTarget: "acc.totalF",
       gradTargets: boundsGradTargets,
+      context: "integrators.ts :: body_space_arena (bounds)",
     });
     this.kBoundsGrad = compileClosedFormJS({
       argNames: ["a", "P", "acc"],
@@ -566,6 +573,7 @@ export class Level1cRuntime {
       symbolMap: boundsSymMap,
       includeEnergy: false,
       gradTargets: boundsGradTargets,
+      context: "integrators.ts :: body_space_arena (bounds)",
     });
 
     const worldSpec = reqExpr("world_likelihood");
@@ -595,6 +603,7 @@ export class Level1cRuntime {
       },
       energyTarget: "acc.energy",
       gradTargets: { x: "acc.dFdx", y: "acc.dFdy", bx: "acc.dFdbx", by: "acc.dFdby" },
+      context: "integrators.ts :: world_likelihood (E_patch)",
     });
 
     const worldOuterExpr = extractLetBody(worldSpec.expr);
@@ -608,6 +617,7 @@ export class Level1cRuntime {
       symbolMap: worldOuterSymMap,
       energyTarget: "acc.totalF",
       gradTargets: worldOuterGradTargets,
+      context: "integrators.ts :: world_likelihood (outer)",
     });
     this.kWorldOuterGrad = compileClosedFormJS({
       argNames: ["P", "geomExp", "gVal", "worldErr", "acc"],
@@ -617,6 +627,7 @@ export class Level1cRuntime {
       symbolMap: worldOuterSymMap,
       includeEnergy: false,
       gradTargets: worldOuterGradTargets,
+      context: "integrators.ts :: world_likelihood (outer)",
     });
 
     const occRayExpr = findAggBody(extractLetBinding(worldSpec.expr, "e_geom"), "occPeers");
@@ -630,6 +641,7 @@ export class Level1cRuntime {
       energyTarget: "acc.tau",
       gradTargets: { dx: "acc.dTauDx", dy: "acc.dTauDy", K_occ: "acc.dTauDK" },
       guard: "-(dx * ux + dy * uy) > 0",
+      context: "integrators.ts :: world_likelihood (occPeers)",
     });
 
     const agencySpec = reqExpr("agency_empowerment");
@@ -653,6 +665,7 @@ export class Level1cRuntime {
       symbolMap: workSymMap,
       energyTarget: "acc.rWorldAdd",
       gradTargets: { c_ig: "acc.dfDcW" },
+      context: "integrators.ts :: agency_empowerment (workCells)",
     });
     this.kWorkCellEnergy = compileClosedFormJS({
       argNames: ["wA", "cig", "cOther", "lam", "denOther", "alphaOther", "acc"],
@@ -662,6 +675,7 @@ export class Level1cRuntime {
       symbolMap: workSymMap,
       energyTarget: "acc.rWorldAdd",
       gradTargets: {},
+      context: "integrators.ts :: agency_empowerment (workCells)",
     });
 
     const rSocExpr = extractAggSummand(extractLetBinding(agencySpec.expr, "R_soc"), "influencedPeers");
@@ -681,6 +695,7 @@ export class Level1cRuntime {
       symbolMap: rSocSymMap,
       energyTarget: "acc.h",
       gradTargets: { K_ij: "acc.dhDk" },
+      context: "integrators.ts :: agency_empowerment (R_soc)",
     });
     this.kRSocEnergy = compileClosedFormJS({
       argNames: ["K", "b", "wji", "gainJI", "acc"],
@@ -690,6 +705,7 @@ export class Level1cRuntime {
       symbolMap: rSocSymMap,
       energyTarget: "acc.h",
       gradTargets: {},
+      context: "integrators.ts :: agency_empowerment (R_soc)",
     });
 
     const agencyOuterExpr = extractLetBody(agencySpec.expr);
@@ -711,6 +727,7 @@ export class Level1cRuntime {
       symbolMap: agencySymMap,
       energyTarget: "acc.totalF",
       gradTargets: agencyGradTargets,
+      context: "integrators.ts :: agency_empowerment (outer)",
     });
     this.kAgencyGrad = compileClosedFormJS({
       argNames: ["a", "P", "rw", "rsoc", "acc"],
@@ -720,6 +737,7 @@ export class Level1cRuntime {
       symbolMap: agencySymMap,
       includeEnergy: false,
       gradTargets: agencyGradTargets,
+      context: "integrators.ts :: agency_empowerment (outer)",
     });
 
     const needsSpec = reqExpr("needs_foraging");

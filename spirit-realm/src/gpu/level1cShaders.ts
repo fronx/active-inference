@@ -209,7 +209,7 @@ fn prepareNeedsStep(
       }
 
       if (abs(dVal) > 0.01) {
-        let dist = hypot(dx, dy);
+        let dist = length(vec2<f32>(dx, dy));
         if (dist < contactR) {
           let isStubborn = dVal < 0.0;
           let falloff = 1.0 - dist / contactR;

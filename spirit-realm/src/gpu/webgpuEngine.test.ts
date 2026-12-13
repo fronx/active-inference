@@ -267,6 +267,12 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
           storageCount,
           `${suiteName}.${shaderName} exceeds WebGPU baseline maxStorageBuffersPerShaderStage = 8`,
         ).toBeLessThanOrEqual(8);
+        expect(noComments, `${suiteName}.${shaderName} must not use JS hypot()`).not.toMatch(
+          /\bhypot\(/,
+        );
+        expect(noComments, `${suiteName}.${shaderName} must not use JS Math.*`).not.toMatch(
+          /\bMath\./,
+        );
       }
     }
 

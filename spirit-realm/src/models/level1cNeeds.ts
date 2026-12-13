@@ -387,6 +387,26 @@ export function createInitialResourceGrid(
 const cellWorkScratch = new Float32Array(RESOURCE_GRID_MAX_CELLS);
 
 /**
+ * Unified ecological scale law for `ResourceGrid` grazing across `1..1M` agents:
+ * - Preserves per-pixel Hill yield (`popNorm = 1`) whenever `count <= 2 * dim^2` so `100..100k`
+ *   flocks harvest soft and stubborn veins cleanly without starving on intact green tiles.
+ * - Scales macro-tile `biomassDepth` with `sqrt(densityLoad)` relative to the `24 / 40x40`
+ *   baseline so regrowth (`NEEDS_REGROW_RATE`) balances consumption across `1k..1M`.
+ */
+export function computeNeedsGridScale(
+  count: number,
+  dim: number,
+): { readonly popNorm: number; readonly biomassDepth: number } {
+  const safeCount = Math.max(1, count);
+  const cells = Math.max(1, dim * dim);
+  const capAtScale = 2 * cells;
+  const popNorm = safeCount > capAtScale ? Math.min(1, capAtScale / safeCount) : 1;
+  const densityLoad = Math.max(1, safeCount / cells / 0.015);
+  const biomassDepth = safeCount > 24 ? 1 + 5 * (Math.sqrt(densityLoad) - 1) : 1;
+  return { popNorm, biomassDepth };
+}
+
+/**
  * Advances uneven pixel-by-pixel consumption and steady natural regrowth across `grid`:
  * - Soft emerald pixels are bitten only on direct beak contact (`1.25 * cellSize`).
  * - Stubborn amber pixels accumulate team work across a local cooperative radius.
@@ -408,7 +428,7 @@ export function stepResourceGrid(
   cellWorkScratch.fill(0, 0, totalCells);
   const halfExt = Math.max(0.25, grid.halfExtent);
   const cellSize = (2 * halfExt) / dim;
-  const popNorm = n > 24 ? Math.min(1, 24 / n) : 1;
+  const { popNorm, biomassDepth } = computeNeedsGridScale(n, dim);
   const dimScale = Math.max(1, dim / RESOURCE_GRID_DIM);
 
   const beakR = 1.25 * cellSize;
@@ -477,7 +497,7 @@ export function stepResourceGrid(
         etaWorld,
       );
       grid.yieldGrid[idx] = yFrac;
-      const drain = (isStubborn ? 0.30 : 0.45) * yFrac * Math.min(2.2, effW) * dt;
+      const drain = ((isStubborn ? 0.30 : 0.45) * yFrac * Math.min(2.2, effW) * dt) / biomassDepth;
       grid.harvestWork += Math.min(mag, drain);
       const nextMag = mag - drain;
       if (nextMag <= 0.02) {

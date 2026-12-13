@@ -33,6 +33,7 @@ import {
   WGSL_LEVEL1C_CONSTANTS,
 } from "./simUniforms.js";
 import {
+  computeNeedsGridScale,
   createInitialResourceGrid,
   MAX_LOCAL_RESOURCE_PIXELS,
   NEEDS_EXACT_UNIFORM_BYTES,
@@ -825,5 +826,53 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
         expect(unpackTagVitality(packed)).toBeCloseTo(vit, 5);
       }
     }
+  });
+
+  it("preserves Hill yield across 100..100k while scaling macro-tile biomassDepth monotonically across 24..1M", () => {
+    const s24 = computeNeedsGridScale(24, 40);
+    const s100 = computeNeedsGridScale(100, 56);
+    const s1k = computeNeedsGridScale(1_000, 80);
+    const s10k = computeNeedsGridScale(10_000, 160);
+    const s100k = computeNeedsGridScale(100_000, 256);
+    const s1m = computeNeedsGridScale(1_000_000, 256);
+
+    expect(s24).toEqual({ popNorm: 1, biomassDepth: 1 });
+    expect(s100.popNorm).toBe(1);
+    expect(s1k.popNorm).toBe(1);
+    expect(s10k.popNorm).toBe(1);
+    expect(s100k.popNorm).toBe(1);
+    expect(s1m.popNorm).toBeLessThan(0.2);
+
+    expect(s100.biomassDepth).toBeGreaterThan(s24.biomassDepth);
+    expect(s1k.biomassDepth).toBeGreaterThan(s100.biomassDepth);
+    expect(s10k.biomassDepth).toBeGreaterThan(s1k.biomassDepth);
+    expect(s100k.biomassDepth).toBeGreaterThan(s10k.biomassDepth);
+    expect(s1m.biomassDepth).toBeGreaterThan(s100k.biomassDepth);
+
+    // 1k agents grazing a soft pixel on an 80x80 grid keep full Hill yield (> 0.6) instead of starving on food
+    const g1k = createInitialResourceGrid(4.5, 42, 0, 80);
+    const cellSize = (2 * g1k.halfExtent) / g1k.dim;
+    let softX = 0;
+    let softY = 0;
+    let softIdx = -1;
+    for (let gy = 0; gy < g1k.dim && softIdx < 0; gy++) {
+      for (let gx = 0; gx < g1k.dim; gx++) {
+        const idx = gy * g1k.dim + gx;
+        if (g1k.density[idx]! > 0.4) {
+          softX = -g1k.halfExtent + (gx + 0.5) * cellSize;
+          softY = -g1k.halfExtent + (gy + 0.5) * cellSize;
+          softIdx = idx;
+          break;
+        }
+      }
+    }
+    expect(softIdx).toBeGreaterThanOrEqual(0);
+    const dummyAgents = Array.from({ length: 1_000 }, (_, i) => ({
+      x: i === 0 ? softX : g1k.halfExtent * 0.9,
+      y: i === 0 ? softY : g1k.halfExtent * 0.9,
+      work: i === 0 ? 0.9 : 0,
+    }));
+    stepResourceGrid(g1k, dummyAgents, 0.025, 0.55, 4.5);
+    expect(g1k.yieldGrid[softIdx]!).toBeGreaterThan(0.6);
   });
 });

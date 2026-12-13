@@ -147,15 +147,6 @@ export function buildLevel1cEnergy(
       dof: 1,
       equation:
         "(1/Z_0) * sum_{j!=i} [K_ij * (W_ij * (E_b + E_v - C_0) + (1 - W_ij) * E_out * psi) + KL(W_ij || pi_ij)]",
-      phenomena: [
-        "living_flock",
-        "plurality_2d",
-        "binary_tribes",
-        "hierarchy_insulation",
-        "evangelical_outreach",
-        "defensive_shunning",
-        "territorial_competition",
-      ],
       formula: ({ tape, params, agent, peers }) => {
         const a = agent.raw;
         let total = tape.constant(0);
@@ -182,7 +173,6 @@ export function buildLevel1cEnergy(
       provenance: "T0_PURE_AIF",
       dof: 0,
       equation: "(Pi_c / 2Z_0) * sum_{j!=i} K_ij * W_ij * ||s_i - s_j||^2",
-      phenomena: ["hierarchy_insulation", "mask_snap_excomm", "purity_vs_actualization"],
       formula: ({ tape, params, agent, peers }) => {
         const a = agent.raw;
         if (params.commCut || a.piConformity <= 0) return tape.constant(0);
@@ -202,7 +192,6 @@ export function buildLevel1cEnergy(
       provenance: "T0_PURE_AIF",
       dof: 0,
       equation: "kappa_g * KL(g_i || g_0)",
-      phenomena: ["solo_craft", "team_amplification", "adaptive_tracking", "purity_vs_actualization"],
       formula: ({ tape, params, agent }) => {
         const g0 = clamp(agent.raw.g0, 0.04, 0.96);
         return tape.bernoulliKL(agent.gate, Math.log(g0 / (1 - g0))).mul(params.kappaG);
@@ -217,14 +206,6 @@ export function buildLevel1cEnergy(
       dof: 1,
       equation:
         "0.5 * kappa_E * [max(0, E_pref,i - A_aim,i * tanh(gamma_w * sum w_A * DeltaPhi_ig + w_soc * R_soc,i))]^2",
-      phenomena: [
-        "solo_craft",
-        "team_amplification",
-        "adaptive_tracking",
-        "evangelical_outreach",
-        "defensive_shunning",
-        "vitality_breakout",
-      ],
       formula: ({ tape, params, agent, horizon, worldWork, influencedPeers }) => {
         if (params.kappaE <= 0) return tape.constant(0);
         const a = agent.raw;
@@ -250,7 +231,6 @@ export function buildLevel1cEnergy(
       provenance: "T2_REGIME_PRIOR",
       dof: 1,
       equation: "0.25 * k_v * (||v_i||^2 - (v_max * A_aim,i * J_auth,i)^2)^2",
-      phenomena: ["living_flock", "plurality_2d", "hierarchy_insulation", "adaptive_tracking"],
       formula: ({ agent }) => {
         const vp = agent.raw.vPref;
         return agent.vel.normSq().sub(vp * vp).sq().mul(0.25 * SPEED_WELL_K);
@@ -264,7 +244,6 @@ export function buildLevel1cEnergy(
       provenance: "T0_PURE_AIF",
       dof: 0,
       equation: "0.5 * Pi_auth,i * ||s_i - b_i||^2",
-      phenomena: ["mask_snap_excomm", "purity_vs_actualization"],
       formula: ({ agent }) => agent.speech.quadErrorTo(agent.belief, agent.raw.piAuth),
     }),
 
@@ -275,15 +254,6 @@ export function buildLevel1cEnergy(
       provenance: "T1_WORLD_PHYSICS",
       dof: 3,
       equation: "0.5 * Pi_w * e_geom(x_i) * g_i * sum_g w_A * K_w(x_i, g) * ||b_i - z_g||^2",
-      phenomena: [
-        "living_flock",
-        "hierarchy_insulation",
-        "solo_craft",
-        "team_amplification",
-        "adaptive_tracking",
-        "purity_vs_actualization",
-        "territorial_competition",
-      ],
       formula: ({ params, agent, horizon, worldFieldError }) => {
         const gVal = agent.gate.clamp(1e-7, 1 - 1e-7);
         let energy = horizon().mul(gVal).mul(worldFieldError()).mul(0.5 * params.piWorld);
@@ -306,7 +276,6 @@ export function buildLevel1cEnergy(
       provenance: "T1_WORLD_PHYSICS",
       dof: 5,
       equation: "U_body(r_body) + U_space(r_space) + U_arena(R) + U_belief(R_b)",
-      phenomena: ["living_flock", "hierarchy_insulation", "team_amplification", "territorial_competition"],
       formula: ({ tape, params, agent, nearbyBodies }) => {
         const spaceR = effectiveSpaceRadius(params.bodyRadius);
         const queryR = Math.max(spaceR, params.bodyRadius);
@@ -340,7 +309,6 @@ export function buildLevel1cEnergy(
       provenance: "T2_REGIME_PRIOR",
       dof: 0,
       equation: "0.5 * Pi_self,i * ||b_i - b0_i||^2",
-      phenomena: ["mask_snap_excomm", "adaptive_tracking", "purity_vs_actualization"],
       formula: ({ agent }) => agent.belief.quadErrorTo(agent.raw.anchor, agent.raw.piSelf),
     }),
 
@@ -351,7 +319,6 @@ export function buildLevel1cEnergy(
       provenance: "T2_REGIME_PRIOR",
       dof: 1,
       equation: "0.25 * k_ring * (||b_i||^2 - r_0^2)^2",
-      phenomena: ["plurality_2d", "solo_craft", "team_amplification", "adaptive_tracking"],
       formula: ({ tape, params, agent }) =>
         params.kRing <= 0
           ? tape.constant(0)
@@ -365,7 +332,6 @@ export function buildLevel1cEnergy(
       provenance: "T2_REGIME_PRIOR",
       dof: 2,
       equation: "g_bin * (0.5 * b_x^2 - (m/k) * logCosh(k * b_x) + 0.75 * b_y^2)",
-      phenomena: ["binary_tribes", "territorial_competition"],
       formula: ({ tape, params, agent }) => {
         if (params.gBinary <= 0) return tape.constant(0);
         const b = agent.belief;
@@ -387,13 +353,6 @@ export function buildLevel1cEnergy(
     provenance: "T0_PURE_AIF",
     dof: 3,
     exactGrad: false,
-    phenomena: [
-      "hierarchy_insulation",
-      "mask_snap_excomm",
-      "vitality_breakout",
-      "evangelical_outreach",
-      "purity_vs_actualization",
-    ],
   };
 
   return new CompositeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad>(

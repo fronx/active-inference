@@ -50,6 +50,7 @@ import {
   SIM_FLAG_RECORD_TRAIL,
   WGSL_COLOR_HELPERS,
   WGSL_COMMON_STRUCTS,
+  WGSL_NEEDS_STEP_HELPERS,
   WGSL_NEEDS_UNIFORMS,
 } from "./level1cShaders.js";
 
@@ -959,6 +960,7 @@ ${WGSL_EXACT_STRUCTS}
 ${WGSL_NEEDS_UNIFORMS}
 
 ${WGSL_LEVEL1C_CONSTANTS}
+${WGSL_NEEDS_STEP_HELPERS}
 const PI_VAL: f32 = 3.14159265359;
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
@@ -1595,51 +1597,22 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
   var vitalityOut: f32 = 0.0;
   var needsIntake: f32 = 0.0;
   if (needsEnabled) {
-    let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
-    let kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / cDist;
-    let kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * urgency * urgency;
-
-    let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
-    var intake: f32 = 0.0;
-    var siteX: array<f32, 6>;
-    var siteY: array<f32, 6>;
-    var siteReward: array<f32, 6>;
-
-    for (var sIdx: u32 = 0u; sIdx < siteCount; sIdx = sIdx + 1u) {
-      let prt = needs.sites[sIdx].posRadThresh;
-      let em = needs.sites[sIdx].energyMeta;
-      let sRad = max(0.05, prt.z);
-      let dxS = x - prt.x;
-      let dyS = y - prt.y;
-      let dS = sqrt(dxS * dxS + dyS * dyS);
-      let eFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
-      let lastYield = clamp(em.z, 0.0, 1.0);
-      let isStubborn = em.w >= 0.5;
-      let feas = select(
-        1.05,
-        0.25 + 1.25 * lastYield + NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0.0, 1.0),
-        isStubborn,
-      );
-      let reward = select(1.0, 1.35, isStubborn) * eFrac * feas;
-      siteX[sIdx] = prt.x;
-      siteY[sIdx] = prt.y;
-      siteReward[sIdx] = reward;
-
-      if (dS < sRad && em.x > 0.02) {
-        let falloff = 1.0 - dS / sRad;
-        let gainRate = select(0.34, 0.46, isStubborn);
-        let siteWork = (0.35 + 0.65 * gate) * (0.4 + 0.6 * actionAim);
-        intake = intake + gainRate * lastYield * (0.55 + 0.45 * falloff) * siteWork;
-      }
-    }
+    let prep = prepareNeedsStep(needs, arenaR, urgency, x, y, gate, actionAim, socialResp);
+    let cDist = prep.cDist;
+    let kappaNeed = prep.kappaNeed;
+    let kappaGNeed = prep.kappaGNeed;
+    let siteCount = prep.siteCount;
+    var siteX = prep.siteX;
+    var siteY = prep.siteY;
+    var siteReward = prep.siteReward;
+    needsIntake = prep.intake;
 
 ${EXACT_DENSE_SITE_TERMS_WGSL}
 
-    needsIntake = intake;
     let cruiseDen = max(0.08, sim.f8.z * velScale);
     let speedFrac = length(vec2<f32>(vx, vy)) / cruiseDen;
     let drain = 0.02 + 0.014 * min(2.0, speedFrac);
-    vitalityOut = clamp(prevVitality + dt * (intake - drain), 0.04, 1.0);
+    vitalityOut = clamp(prevVitality + dt * (needsIntake - drain), 0.04, 1.0);
   }
 
   // ---- Telemetry Output (includes top-4 peers in t4/t5; t3.w stores Vitality when Needs ON) ----
@@ -1716,10 +1689,9 @@ ${EXACT_DENSE_SITE_TERMS_WGSL}
 
   let piW = piWorld * effExposure;
   let socEnergy = (ap.piBms * INV_Z0) * (acc.sumKWSurprise * socialNorm);
-  let needsErrVol = select(0.0, NEEDS_INTEROCEPTIVE_ERR * urgency * urgency * urgency, needsEnabled);
-  let needsHarvPrec = select(0.0, NEEDS_HARVEST_PREC * needsIntake, needsEnabled);
-  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsErrVol;
-  let targetSig2 = clamp(vol / (totalBeliefPrec + needsHarvPrec), MIN_SIG2, MAX_SIG2);
+  let needsLap = computeNeedsLaplaceTerms(needsEnabled, urgency, needsIntake);
+  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsLap.x;
+  let targetSig2 = clamp(vol / (totalBeliefPrec + needsLap.y), MIN_SIG2, MAX_SIG2);
   let sig2Next = select(
     clamp(sigma2 + dt * 1.6 * (targetSig2 - sigma2), MIN_SIG2, MAX_SIG2),
     clamp(pinnedSig2, MIN_SIG2, MAX_SIG2),

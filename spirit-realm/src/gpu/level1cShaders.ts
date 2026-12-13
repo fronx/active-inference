@@ -91,6 +91,76 @@ struct NeedsUniforms {
 };
 `;
 
+export const WGSL_NEEDS_STEP_HELPERS = /* wgsl */ `
+struct NeedsStepPrep {
+  cDist: f32,
+  kappaNeed: f32,
+  kappaGNeed: f32,
+  siteCount: u32,
+  intake: f32,
+  siteX: array<f32, 6>,
+  siteY: array<f32, 6>,
+  siteReward: array<f32, 6>,
+};
+
+fn prepareNeedsStep(
+  needsData: NeedsUniforms,
+  arenaR: f32,
+  urgency: f32,
+  x: f32,
+  y: f32,
+  gate: f32,
+  actionAim: f32,
+  socialResp: f32,
+) -> NeedsStepPrep {
+  var out: NeedsStepPrep;
+  out.cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
+  out.kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / out.cDist;
+  out.kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * urgency * urgency;
+  out.siteCount = min(6u, u32(round(max(0.0, needsData.header.y))));
+  out.intake = 0.0;
+  for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
+    if (sIdx >= out.siteCount) {
+      break;
+    }
+    let prt = needsData.sites[sIdx].posRadThresh;
+    let em = needsData.sites[sIdx].energyMeta;
+    let sRad = max(0.05, prt.z);
+    let dxS = x - prt.x;
+    let dyS = y - prt.y;
+    let dS = sqrt(dxS * dxS + dyS * dyS);
+    let eFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
+    let lastYield = clamp(em.z, 0.0, 1.0);
+    let isStubborn = em.w >= 0.5;
+    let feas = select(
+      1.05,
+      0.25 + 1.25 * lastYield + NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0.0, 1.0),
+      isStubborn,
+    );
+    out.siteX[sIdx] = prt.x;
+    out.siteY[sIdx] = prt.y;
+    out.siteReward[sIdx] = select(1.0, 1.35, isStubborn) * eFrac * feas;
+    if (dS < sRad && em.x > 0.02) {
+      let falloff = 1.0 - dS / sRad;
+      let gainRate = select(0.34, 0.46, isStubborn);
+      let siteWork = (0.35 + 0.65 * gate) * (0.4 + 0.6 * actionAim);
+      out.intake = out.intake + gainRate * lastYield * (0.55 + 0.45 * falloff) * siteWork;
+    }
+  }
+  return out;
+}
+
+fn computeNeedsLaplaceTerms(needsEnabled: bool, urgency: f32, intake: f32) -> vec2<f32> {
+  if (!needsEnabled) {
+    return vec2<f32>(0.0, 0.0);
+  }
+  return vec2<f32>(
+    NEEDS_INTEROCEPTIVE_ERR * urgency * urgency * urgency,
+    NEEDS_HARVEST_PREC * intake,
+  );
+}
+`;
+
 export const WGSL_COMMON_STRUCTS = /* wgsl */ `
 const HASH_DIM: u32 = ${HASH_DIM}u;
 const HASH_CELLS: u32 = ${HASH_CELLS}u;
@@ -820,6 +890,7 @@ ${WGSL_COMMON_STRUCTS}
 ${WGSL_NEEDS_UNIFORMS}
 
 ${WGSL_LEVEL1C_CONSTANTS}
+${WGSL_NEEDS_STEP_HELPERS}
 const MAX_NEIGHBORS: u32 = ${MAX_NEIGHBORS}u;
 
 var<private> RAY_UX: array<f32, 8> = array<f32, 8>(
@@ -1335,42 +1406,15 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
   // 10b. Opt-in Needs foraging layer (auto-derived from LEVEL1C_TERMS, scope: "sites")
   var needsIntake: f32 = 0.0;
   if (needsEnabled) {
-    let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
-    let kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / cDist;
-    let kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * urgency * urgency;
-    let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
-    let socialResp = rSocSum;
-    var siteX: array<f32, 6>;
-    var siteY: array<f32, 6>;
-    var siteReward: array<f32, 6>;
-    for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
-      if (sIdx >= siteCount) {
-        break;
-      }
-      let prt = needs.sites[sIdx].posRadThresh;
-      let em = needs.sites[sIdx].energyMeta;
-      let sRad = max(0.05, prt.z);
-      let dxS = x - prt.x;
-      let dyS = y - prt.y;
-      let dS = sqrt(dxS * dxS + dyS * dyS);
-      let eFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
-      let lastYield = clamp(em.z, 0.0, 1.0);
-      let isStubborn = em.w >= 0.5;
-      let feas = select(
-        1.05,
-        0.25 + 1.25 * lastYield + NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0.0, 1.0),
-        isStubborn,
-      );
-      siteX[sIdx] = prt.x;
-      siteY[sIdx] = prt.y;
-      siteReward[sIdx] = select(1.0, 1.35, isStubborn) * eFrac * feas;
-      if (dS < sRad && em.x > 0.02) {
-        let falloff = 1.0 - dS / sRad;
-        let gainRate = select(0.34, 0.46, isStubborn);
-        let siteWork = (0.35 + 0.65 * gate) * (0.4 + 0.6 * actionAim);
-        needsIntake = needsIntake + gainRate * lastYield * (0.55 + 0.45 * falloff) * siteWork;
-      }
-    }
+    let prep = prepareNeedsStep(needs, arenaR, urgency, x, y, gate, actionAim, rSocSum);
+    let cDist = prep.cDist;
+    let kappaNeed = prep.kappaNeed;
+    let kappaGNeed = prep.kappaGNeed;
+    let siteCount = prep.siteCount;
+    var siteX = prep.siteX;
+    var siteY = prep.siteY;
+    var siteReward = prep.siteReward;
+    needsIntake = prep.intake;
 ${SPARSE_GPU_SITE_TERMS_WGSL}
   }
 
@@ -1435,10 +1479,9 @@ ${SPARSE_GPU_SITE_TERMS_WGSL}
   // 3-Constant Laplace-Curvature Empirical-Bayes Posterior Variance sigma2
   let piW = piWorld * effExposure;
   let socEnergy = (ap.piBms * INV_Z0) * (sumKWSurprise * socialNorm);
-  let needsErrVol = select(0.0, NEEDS_INTEROCEPTIVE_ERR * urgency * urgency * urgency, needsEnabled);
-  let needsHarvPrec = select(0.0, NEEDS_HARVEST_PREC * needsIntake, needsEnabled);
-  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsErrVol;
-  let targetSig2 = clamp(vol / (totalBeliefPrec + needsHarvPrec), MIN_SIG2, MAX_SIG2);
+  let needsLap = computeNeedsLaplaceTerms(needsEnabled, urgency, needsIntake);
+  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsLap.x;
+  let targetSig2 = clamp(vol / (totalBeliefPrec + needsLap.y), MIN_SIG2, MAX_SIG2);
   let sig2Next = clamp(sigma2 + dt * 1.6 * (targetSig2 - sigma2), MIN_SIG2, MAX_SIG2);
 
   let maskGapNext = clamp(0.5 * length(vec2<f32>(sxNext - bxNext, syNext - byNext)), 0.0, 1.0);

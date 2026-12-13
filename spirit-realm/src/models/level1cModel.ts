@@ -69,7 +69,7 @@ import {
   type Level1cState,
 } from "./level1c/constants.js";
 import { Level1cRuntime } from "./level1c/integrators.js";
-import { NEEDS_BETA, NEEDS_EPS_D2 } from "./level1cNeeds.js";
+import { NEEDS_BETA } from "./level1cNeeds.js";
 import {
   addAgentsToState,
   level1cAgentAccessors,
@@ -229,12 +229,12 @@ export const LEVEL1C_TERMS = {
   }),
   needs_foraging: exprTerm({
     id: "needs_foraging",
-    label: "Log-Sum-Exp Expected Free Energy Foraging & Epistemic Gate Drive",
+    label: "Local-Horizon Expected Free Energy Foraging & Epistemic Gate Drive",
     scope: "sites",
-    constants: { beta_need: NEEDS_BETA, eps_s: NEEDS_EPS_D2 },
+    constants: { beta_need: NEEDS_BETA },
     formula: `
       -(kappa_need / beta_need) * logSumExp(s in sites,
-        beta_need * (R_s - c_dist * sqrt(||x_i - x_s||^2 + eps_s))
+        beta_need * R_s * exp(-0.5 * c_dist * c_dist * ||x_i - x_s||^2)
       ) - kappa_g_need * g_i
     `,
   }),

@@ -617,6 +617,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       const mExtra = new Level1cModel({ nAgents, needsEnabled: true }, 53);
       // Place agent 1 inside agent 0's body exclusion radius so nearbyBodies is active too
       for (const m of [mBase, mExtra]) {
+        m.step(0.01);
         m.state.agents[1]!.pos.set(m.state.agents[0]!.x + 0.04, m.state.agents[0]!.y);
         m.state.agents[0]!.vx = 0.25;
         m.state.agents[1]!.vx = -0.15;
@@ -782,7 +783,8 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
 
   it("Hinged kappaGNeed preserves Cult epistemic shelter when well-fed in cult_vs_mainstream", () => {
     expect(computeNeedsKappa(0, 0.92).kappaNeed).toBe(0);
-    expect(computeNeedsKappa(1, 0.92).kappaNeed).toBeGreaterThan(3.0);
+    const kHungry = computeNeedsKappa(1, 0.92);
+    expect(kHungry.kappaNeed * kHungry.cDist).toBeGreaterThan(3.0);
     expect(computeNeedsKappa(0, 0.92).kappaGNeed).toBe(0);
     expect(computeNeedsKappa(0.22, 0.92).kappaGNeed).toBeLessThan(0.1);
     expect(computeNeedsKappa(1, 0.92).kappaGNeed).toBeCloseTo(1.6, 6);
@@ -827,6 +829,33 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     }
 
     expect(exitedSatiated.size).toBeGreaterThanOrEqual(6);
+  });
+
+  it("Finite foraging horizon: agents sense nearby deposits strongly but have no god's-eye GPS across the arena", () => {
+    const m = new Level1cModel({ nAgents: 1, needsEnabled: true, arenaRadius: 0.92 }, 19);
+    const site0 = m.state.resourceSites[0]!;
+    site0.kind = 0;
+    site0.threshold = SOFT_SITE_THRESHOLD;
+    site0.x = 0.55;
+    site0.y = 0;
+    site0.energy = 1.0;
+    site0.maxEnergy = 1.0;
+    for (let sIdx = 1; sIdx < m.state.resourceSites.length; sIdx++) {
+      m.state.resourceSites[sIdx]!.energy = 0;
+    }
+
+    m.configureAgent(0, { x: 0.22, y: 0, vitality: 0.25 });
+    m.updateGeometryAndFieldState();
+    const nearGrad = m.evalTermBreakdown(0).terms.find((t) => t.id === "needs_foraging")!.grad!;
+    const nearPull = -nearGrad.dFdx;
+    expect(nearPull).toBeGreaterThan(0.5);
+
+    m.configureAgent(0, { x: -0.55, y: 0, vitality: 0.25 });
+    m.updateGeometryAndFieldState();
+    const farGrad = m.evalTermBreakdown(0).terms.find((t) => t.id === "needs_foraging")!.grad!;
+    const farPull = Math.hypot(farGrad.dFdx, farGrad.dFdy);
+    expect(farPull).toBeLessThan(0.05);
+    expect(farPull).toBeLessThan(nearPull * 0.05);
   });
 
   it("rejects unbound symbols at exprTerm definition time and unwired non-local terms in Level1cRuntime", () => {

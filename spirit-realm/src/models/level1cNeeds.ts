@@ -24,10 +24,10 @@ export const STUBBORN_SITE_THRESHOLD = 2.60;
 export const HILL_EXPONENT = 2.4;
 
 export const NEEDS_BETA = 4.5;
-export const NEEDS_EPS_D2 = 0.0036;
-export const NEEDS_DIST_WEIGHT = 0.85;
+export const NEEDS_FORAGE_HORIZON_FRAC = 0.36;
+export const NEEDS_DIST_WEIGHT = 1 / NEEDS_FORAGE_HORIZON_FRAC;
 export const NEEDS_PULL_BASE = 0.0;
-export const NEEDS_PULL_URGENCY = 3.4;
+export const NEEDS_PULL_URGENCY = 5.4;
 export const NEEDS_GATE_BASE = 0.0;
 export const NEEDS_GATE_URGENCY = 1.6;
 export const NEEDS_STUBBORN_SOCIAL_COEF = 0.65;

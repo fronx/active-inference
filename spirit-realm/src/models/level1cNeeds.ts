@@ -45,13 +45,9 @@ export const HILL_EXPONENT = 2.4;
 
 export const NEEDS_FORAGE_HORIZON_FRAC = 0.08;
 export const NEEDS_DIST_WEIGHT = 1 / NEEDS_FORAGE_HORIZON_FRAC;
-export const NEEDS_PULL_BASE = 0.0;
-export const NEEDS_PULL_URGENCY = 8.5;
-export const NEEDS_GATE_BASE = 0.0;
-export const NEEDS_GATE_URGENCY = 1.6;
-export const NEEDS_STUBBORN_SOCIAL_COEF = 0.75;
-export const NEEDS_INTEROCEPTIVE_ERR = 1.8;
-export const NEEDS_HARVEST_PREC = 6.0;
+export const NEEDS_BIO_PREC = 2.6;
+export const NEEDS_BIO_EPS = 0.10;
+export const NEEDS_SEEK_PRIOR = 0.08;
 export const NEEDS_EPISTEMIC_WEIGHT = 0.58;
 export const NEEDS_OBS_CLEAR_RATE = 4.5;
 export const NEEDS_UNCERTAINTY_RECOVER_RATE = 0.015;
@@ -116,8 +112,8 @@ function fbm2D(x: number, y: number, seed: number): number {
 
 /**
  * Expected utility / EFE reward for an individual resource pixel:
- * - On occupied pixels (`|density| > 0.01`): pragmatic foraging reward, interlocking
- *   social responsiveness with stubborn collective thresholds.
+ * - On occupied pixels (`|density| > 0.01`): pragmatic yield evaluated by the
+ *   world's own Hill function `evalSiteYield`, interlocking collective teamwork.
  * - On barren/depleted pixels (`|density| <= 0.01`): pure epistemic novelty gain
  *   `NEEDS_EPISTEMIC_WEIGHT * uncertainty` so unmet need drives deterministic exploration.
  */
@@ -125,18 +121,17 @@ export function computeNeedsPixelReward(
   density: number,
   yieldOrUncertainty: number,
   socialResp: number,
+  etaWorld = 0.55,
 ): number {
   const mag = clamp(Math.abs(density), 0, 1);
   if (mag <= 0.01) {
     return NEEDS_EPISTEMIC_WEIGHT * clamp(yieldOrUncertainty, 0, 1);
   }
-  const isStubborn = density < 0;
-  const feas = isStubborn
-    ? 0.04 +
-      1.35 * clamp(yieldOrUncertainty, 0, 1) +
-      NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0, 1)
-    : 1.05;
-  return (isStubborn ? 1.35 : 1.0) * mag * feas;
+  if (density > 0) {
+    return mag * evalSiteYield(1, SOFT_SITE_THRESHOLD, etaWorld);
+  }
+  const teamYield = evalSiteYield(1 + 3 * clamp(socialResp, 0, 1), STUBBORN_SITE_THRESHOLD, etaWorld);
+  return mag * Math.max(clamp(yieldOrUncertainty, 0, 1), teamYield);
 }
 
 /**
@@ -224,37 +219,30 @@ export function recommendedResourceGridDim(
 }
 
 /**
- * Derives scaled spatial horizon precision `c_dist`, hunger-hinged pull `kappa_need`,
- * and quadratically hinged epistemic gate drive `kappa_g_need` for `needs_foraging`.
+ * Spatial horizon precision `c_dist` scaled with arena size and resource grid resolution.
  */
-export function computeNeedsKappa(
-  urgency: number,
+export function computeNeedsDistScale(
   arenaRadius: number,
   gridDim = RESOURCE_GRID_DIM,
-): { readonly cDist: number; readonly kappaNeed: number; readonly kappaGNeed: number } {
-  const u = clamp(urgency, 0, 1);
-  const uEff = u + 2.5 * u * u * u;
+): number {
   const dimScale = Math.max(1, gridDim / RESOURCE_GRID_DIM);
-  const cDist = (NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius)) * dimScale;
-  return {
-    cDist,
-    kappaNeed: (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * uEff) / cDist,
-    kappaGNeed: NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u * u,
-  };
+  return (NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius)) * dimScale;
 }
 
 /**
- * Derives interoceptive Laplace variance terms from urgency (`errVol ~ u^3`)
- * and active resource harvest (`harvestPrec ~ intake`). Zero extra parameters.
+ * Interoceptive Exponential/Gamma KL from homeostatic viability `V* = 1`
+ * with absorbing death boundary (`NEEDS_BIO_EPS`), returning homeostatic surprisal
+ * `dBio` and marginal free-energy urgency `lambdaBio = -d(NEEDS_BIO_PREC * D_bio)/dV`.
  */
-export function computeNeedsLaplaceTerms(
-  urgency: number,
-  intake: number,
-): { readonly errVol: number; readonly harvestPrec: number } {
-  const u = clamp(urgency, 0, 1);
+export function computeNeedsBioDrive(
+  vitality: number,
+): { readonly dBio: number; readonly lambdaBio: number } {
+  const v = clamp(vitality, 0, 1);
+  const denom = v + NEEDS_BIO_EPS;
+  const dBio = Math.max(0, v - 1 - (1 + NEEDS_BIO_EPS) * Math.log(denom / (1 + NEEDS_BIO_EPS)));
   return {
-    errVol: NEEDS_INTEROCEPTIVE_ERR * u * u * u,
-    harvestPrec: NEEDS_HARVEST_PREC * Math.max(0, intake),
+    dBio,
+    lambdaBio: NEEDS_BIO_PREC * ((1 - v) / denom),
   };
 }
 

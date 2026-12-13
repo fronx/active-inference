@@ -1463,8 +1463,6 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // ---- Active Inference VFE Gradient Accumulators ----
-  let urgency = select(0.0, clamp(1.0 - prevVitality, 0.0, 1.0), needsEnabled);
-
   let geomExp = pre.p0.x;
   let dGeomExpDx = pre.p0.y;
   let dGeomExpDy = pre.p0.z;
@@ -1660,13 +1658,15 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
   var vitalityOut: f32 = select(prevVitality, 0.0, !needsEnabled);
   var vitStateOut: f32 = prevVitality;
   var needsIntake: f32 = 0.0;
+  var needsDBio: f32 = 0.0;
   if (needsEnabled) {
     var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     var siteY: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     var siteReward: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     let prep = prepareNeedsStep(
       arenaR,
-      urgency,
+      prevVitality,
+      sim.f5.x,
       x,
       y,
       vxN,
@@ -1681,10 +1681,10 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
     );
     let cDist = prep.cDist;
     let cV = prep.cV;
-    let kappaNeed = prep.kappaNeed;
-    let kappaGNeed = prep.kappaGNeed;
+    let lambdaBio = prep.lambdaBio;
     let siteCount = prep.siteCount;
     needsIntake = prep.intake;
+    needsDBio = prep.dBio;
 
 ${EXACT_DENSE_SITE_TERMS_WGSL}
 
@@ -1770,9 +1770,10 @@ ${EXACT_DENSE_SITE_TERMS_WGSL}
 
   let piW = piWorld * effExposure;
   let socEnergy = (ap.piBms * INV_Z0) * (acc.sumKWSurprise * socialNorm);
-  let needsLap = computeNeedsLaplaceTerms(needsEnabled, urgency, needsIntake);
-  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsLap.x;
-  let targetSig2 = clamp(vol / (totalBeliefPrec + needsLap.y), MIN_SIG2, MAX_SIG2);
+  let needsErrVol = select(0.0, needsDBio, needsEnabled);
+  let needsHarvPrec = select(0.0, NEEDS_BIO_PREC * needsIntake, needsEnabled);
+  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsErrVol;
+  let targetSig2 = clamp(vol / (totalBeliefPrec + needsHarvPrec), MIN_SIG2, MAX_SIG2);
   let sig2Next = select(
     clamp(sigma2 + dt * 1.6 * (targetSig2 - sigma2), MIN_SIG2, MAX_SIG2),
     clamp(pinnedSig2, MIN_SIG2, MAX_SIG2),

@@ -29,8 +29,9 @@ import {
 import {
   RESOURCE_GRID_DIM,
   RESOURCE_STENCIL_HALF,
+  computeNeedsBioDrive,
   computeNeedsCellWeight,
-  computeNeedsKappa,
+  computeNeedsDistScale,
   computeNeedsPerchPrecision,
   computeNeedsPixelReward,
 } from "../level1cNeeds.js";
@@ -91,8 +92,7 @@ export const LEVEL1C_ENV_SCHEMA = {
     "g_bin",
     "c_dist",
     "c_v",
-    "kappa_need",
-    "kappa_g_need",
+    "lambda_bio",
     "e_geom",
   ],
   domains: {
@@ -257,12 +257,11 @@ export function createLevel1cExprEnv(
     const g0i = clamp(a.g0, 0.04, 0.96);
     const bounds = computeArenaBounds(P.arenaRadius, P.arenaAspect);
     const needsActive = Boolean(P.needsEnabled) && state.resourceGrid.dim > 0;
-    const urgency = needsActive ? clamp(1 - a.vitality, 0, 1) : 0;
-    const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(
-      urgency,
+    const cDist = computeNeedsDistScale(
       P.arenaRadius,
       state.resourceGrid.dim || RESOURCE_GRID_DIM,
     );
+    const { lambdaBio } = computeNeedsBioDrive(a.vitality);
 
     const vectors: Record<Level1cVectorSymbol, VarVec2 | ReadonlyVec2> = {
       b_i: belief,
@@ -311,8 +310,7 @@ export function createLevel1cExprEnv(
       g_bin: P.gBinary,
       c_dist: cDist,
       c_v: computeNeedsPerchPrecision(P.cruiseSpeed),
-      kappa_need: needsActive ? kappaNeed : 0,
-      kappa_g_need: needsActive ? kappaGNeed : 0,
+      lambda_bio: needsActive ? lambdaBio : 0,
       e_geom: getHorizon,
     };
 
@@ -477,7 +475,7 @@ export function createLevel1cExprEnv(
               const cx = -halfExt + (gx + 0.5) * cellSize;
               out.push({
                 scalars: {
-                  R_s: cellW * computeNeedsPixelReward(d, auxVal, a.socialResp),
+                  R_s: cellW * computeNeedsPixelReward(d, auxVal, a.socialResp, P.etaW),
                 },
                 vectors: { x_s: { x: cx, y: cy } },
               });

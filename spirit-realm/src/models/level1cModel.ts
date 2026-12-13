@@ -42,6 +42,7 @@ import { exprTerm } from "./level1c/adEnv.js";
 import {
   NEEDS_DEAD_VITALITY_EPS,
   NEEDS_PERCH_BRAKE_FRAC,
+  NEEDS_SEEK_PRIOR,
 } from "./level1cNeeds.js";
 import {
   ARENA_K,
@@ -232,13 +233,19 @@ export const LEVEL1C_TERMS = {
   }),
   needs_foraging: exprTerm({
     id: "needs_foraging",
-    label: "Myopic Expected Free Energy SEEK & Variational Perching",
+    label: "Interoceptive Homeostatic EFE & Solms SEEKING",
     scope: "sites",
-    constants: { beta_perch: NEEDS_PERCH_BRAKE_FRAC },
+    constants: {
+      beta_perch: NEEDS_PERCH_BRAKE_FRAC,
+      U_seek: NEEDS_SEEK_PRIOR,
+    },
     formula: `
-      -kappa_need * ((1 - beta_perch) + beta_perch * exp(-0.5 * c_v * c_v * ||v_i||^2)) * sum(s in sites,
-        R_s * exp(-0.5 * c_dist * c_dist * ||x_i - x_s||^2)
-      ) - kappa_g_need * g_i
+      -lambda_bio * g_i * (
+        U_seek
+        + (1 / c_dist) * ((1 - beta_perch) + beta_perch * exp(-0.5 * c_v * c_v * ||v_i||^2)) * sum(s in sites,
+          R_s * exp(-0.5 * c_dist * c_dist * ||x_i - x_s||^2)
+        )
+      )
     `,
   }),
   kinetic_self_propulsion: exprTerm({

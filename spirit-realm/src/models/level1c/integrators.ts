@@ -31,12 +31,13 @@ import {
 import { exactBernoulliKLLogitGradW } from "../../../../packages/aif-ts/src/spatial/sparseChannel.js";
 import {
   MAX_LOCAL_RESOURCE_PIXELS,
+  NEEDS_BIO_PREC,
   NEEDS_DEAD_VITALITY_EPS,
   RESOURCE_STENCIL_HALF,
   computeNeedsAgentWork,
+  computeNeedsBioDrive,
   computeNeedsCellWeight,
-  computeNeedsKappa,
-  computeNeedsLaplaceTerms,
+  computeNeedsDistScale,
   computeNeedsPerchPrecision,
   computeNeedsPixelReward,
   createInitialResourceGrid,
@@ -180,7 +181,7 @@ export class Level1cRuntime {
     dFdy: 0,
     dFdg: 0,
     intake: 0,
-    urgency: 0,
+    dBio: 0,
     vitality: 0.78,
   };
   private readonly localAcc = {
@@ -340,8 +341,7 @@ export class Level1cRuntime {
       gVal: number,
       cDist: number,
       cV: number,
-      kappaNeed: number,
-      kappaGNeed: number,
+      lambdaBio: number,
       siteCount: number,
       siteX: Float64Array,
       siteY: Float64Array,
@@ -354,8 +354,7 @@ export class Level1cRuntime {
       gVal: number,
       cDist: number,
       cV: number,
-      kappaNeed: number,
-      kappaGNeed: number,
+      lambdaBio: number,
       siteCount: number,
       siteX: Float64Array,
       siteY: Float64Array,
@@ -733,8 +732,7 @@ export class Level1cRuntime {
       gVal: number,
       cDist: number,
       cV: number,
-      kappaNeed: number,
-      kappaGNeed: number,
+      lambdaBio: number,
       siteCount: number,
       siteX: Float64Array,
       siteY: Float64Array,
@@ -755,8 +753,7 @@ export class Level1cRuntime {
       R_s: "siteR[sIdx]",
       c_dist: "cDist",
       c_v: "cV",
-      kappa_need: "kappaNeed",
-      kappa_g_need: "kappaGNeed",
+      lambda_bio: "lambdaBio",
     };
 
     this.siteKernels = energy.terms
@@ -777,8 +774,7 @@ export class Level1cRuntime {
               "gVal",
               "cDist",
               "cV",
-              "kappaNeed",
-              "kappaGNeed",
+              "lambdaBio",
               "siteCount",
               "siteX",
               "siteY",
@@ -1392,18 +1388,14 @@ export class Level1cRuntime {
     const dim = grid.dim;
     const halfExt = Math.max(0.25, grid.halfExtent);
     const cellSize = (2 * halfExt) / dim;
-    const urgency = clamp(1 - a.vitality, 0, 1);
-    const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(
-      urgency,
-      this.state.params.arenaRadius,
-      dim,
-    );
+    const cDist = computeNeedsDistScale(this.state.params.arenaRadius, dim);
+    const { dBio, lambdaBio } = computeNeedsBioDrive(a.vitality);
     const cV = computeNeedsPerchPrecision(cruiseSpeed);
     const cellW = computeNeedsCellWeight(cellSize, cDist);
     const scratch = this.needsStepScratch;
     zeroCoordAcc(scratch);
     scratch.intake = 0;
-    scratch.urgency = urgency;
+    scratch.dBio = dBio;
 
     const siteKernels = this.siteKernels;
     let anySiteEnabled = false;
@@ -1444,7 +1436,8 @@ export class Level1cRuntime {
         if (anySiteEnabled && siteCount < MAX_LOCAL_RESOURCE_PIXELS) {
           this.siteX[siteCount] = cx;
           this.siteY[siteCount] = cy;
-          this.siteReward[siteCount] = cellW * computeNeedsPixelReward(dVal, auxVal, a.socialResp);
+          this.siteReward[siteCount] =
+            cellW * computeNeedsPixelReward(dVal, auxVal, a.socialResp, this.state.params.etaW);
           siteCount += 1;
         }
 
@@ -1475,8 +1468,7 @@ export class Level1cRuntime {
             gVal,
             cDist,
             cV,
-            kappaNeed,
-            kappaGNeed,
+            lambdaBio,
             siteCount,
             this.siteX,
             this.siteY,
@@ -1490,8 +1482,7 @@ export class Level1cRuntime {
             gVal,
             cDist,
             cV,
-            kappaNeed,
-            kappaGNeed,
+            lambdaBio,
             siteCount,
             this.siteX,
             this.siteY,
@@ -1920,17 +1911,16 @@ export class Level1cRuntime {
 
       const piW = P.piWorld * a.effExposure;
       const socEnergy = (a.piBms / Z0) * sumKWSurprise;
-      const needsLaplace = P.needsEnabled
-        ? computeNeedsLaplaceTerms(this.needsStepScratch.urgency, this.needsStepScratch.intake)
-        : null;
+      const errVol = P.needsEnabled ? this.needsStepScratch.dBio : 0;
+      const harvestPrec = P.needsEnabled ? NEEDS_BIO_PREC * Math.max(0, this.needsStepScratch.intake) : 0;
       const vol =
         LEVEL1C_MIN_SIG2 +
         piW * (0.19 + 2.2 * worldErr) +
         0.75 * socEnergy +
         patchSurprise +
-        (needsLaplace?.errVol ?? 0);
+        errVol;
       const targetSig2 = clamp(
-        vol / (a.totalBeliefPrec + (needsLaplace?.harvestPrec ?? 0)),
+        vol / (a.totalBeliefPrec + harvestPrec),
         LEVEL1C_MIN_SIG2,
         LEVEL1C_MAX_SIG2,
       );
@@ -2433,17 +2423,16 @@ export class Level1cRuntime {
 
       const piW = P.piWorld * a.effExposure;
       const socEnergy = (a.piBms / Z0) * sumKWSurprise;
-      const needsLaplace = P.needsEnabled
-        ? computeNeedsLaplaceTerms(this.needsStepScratch.urgency, this.needsStepScratch.intake)
-        : null;
+      const errVol = P.needsEnabled ? this.needsStepScratch.dBio : 0;
+      const harvestPrec = P.needsEnabled ? NEEDS_BIO_PREC * Math.max(0, this.needsStepScratch.intake) : 0;
       const vol =
         LEVEL1C_MIN_SIG2 +
         piW * (0.19 + 2.2 * worldErr) +
         0.75 * socEnergy +
         patchSurprise +
-        (needsLaplace?.errVol ?? 0);
+        errVol;
       const targetSig2 = clamp(
-        vol / (a.totalBeliefPrec + (needsLaplace?.harvestPrec ?? 0)),
+        vol / (a.totalBeliefPrec + harvestPrec),
         LEVEL1C_MIN_SIG2,
         LEVEL1C_MAX_SIG2,
       );

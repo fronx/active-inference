@@ -44,7 +44,7 @@ import {
   type Level1cAgentGrad,
 } from "./level1cModel.js";
 import {
-  computeNeedsKappa,
+  computeNeedsBioDrive,
   computeNeedsPerchFactor,
   createInitialResourceGrid,
   evalSiteYield,
@@ -790,13 +790,36 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(wCoreToScoutEnd).toBeGreaterThan(wScoutToCoreEnd);
   });
 
-  it("Hinged kappaGNeed preserves Cult epistemic shelter when well-fed in cult_vs_mainstream", () => {
-    expect(computeNeedsKappa(0, 0.92).kappaNeed).toBe(0);
-    const kHungry = computeNeedsKappa(1, 0.92);
-    expect(kHungry.kappaNeed * kHungry.cDist).toBeGreaterThan(3.0);
-    expect(computeNeedsKappa(0, 0.92).kappaGNeed).toBe(0);
-    expect(computeNeedsKappa(0.22, 0.92).kappaGNeed).toBeLessThan(0.1);
-    expect(computeNeedsKappa(1, 0.92).kappaGNeed).toBeCloseTo(1.6, 6);
+  it("Homeostatic KL & Solms SEEKING preserve Cult epistemic shelter when well-fed while driving dark-room arousal when hungry", () => {
+    const sat = computeNeedsBioDrive(1.0);
+    expect(sat.dBio).toBe(0);
+    expect(sat.lambdaBio).toBe(0);
+
+    const fed = computeNeedsBioDrive(0.78);
+    expect(fed.dBio).toBeLessThan(0.05);
+    expect(fed.lambdaBio).toBeGreaterThan(0.5);
+
+    const hungry = computeNeedsBioDrive(0.1);
+    expect(hungry.dBio).toBeGreaterThan(0.5);
+    expect(hungry.lambdaBio).toBeGreaterThan(4 * fed.lambdaBio);
+
+    // Solms dark-room check: in an empty U = 0 room, a starving sheltered agent still gets
+    // negative dFdg (gate opening) from U_seek, while a satiated agent gets dFdg === 0.
+    const mDark = new Level1cModel({ nAgents: 1, needsEnabled: true }, 42);
+    const dGrid = mDark.state.resourceGrid;
+    dGrid.capacity.fill(0);
+    dGrid.density.fill(0);
+    dGrid.yieldGrid.fill(0);
+    dGrid.uncertainty.fill(0);
+    mDark.configureAgent(0, { x: 0.025, y: 0.025, gate: 0.25, vitality: 0.15 });
+    mDark.updateGeometryAndFieldState();
+    const starvedGrad = mDark.evalTermBreakdown(0).terms.find((t) => t.id === "needs_foraging")!.grad!;
+    expect(starvedGrad.dFdg).toBeLessThan(-0.1);
+
+    mDark.configureAgent(0, { x: 0.025, y: 0.025, gate: 0.25, vitality: 1.0 });
+    mDark.updateGeometryAndFieldState();
+    const fedGrad = mDark.evalTermBreakdown(0).terms.find((t) => t.id === "needs_foraging")!.grad!;
+    expect(fedGrad.dFdg).toBeCloseTo(0, 8);
 
     const cvmSpec = DIDACTIC_PRESETS.find((p) => p.id === "cult_vs_mainstream")!;
     const m = new Level1cModel({ ...cvmSpec.params, needsEnabled: true }, 42);

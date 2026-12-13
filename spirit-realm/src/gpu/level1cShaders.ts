@@ -127,8 +127,8 @@ export const WGSL_NEEDS_STEP_HELPERS = /* wgsl */ `
 struct NeedsStepMeta {
   cDist: f32,
   cV: f32,
-  kappaNeed: f32,
-  kappaGNeed: f32,
+  lambdaBio: f32,
+  dBio: f32,
   siteCount: u32,
   intake: f32,
 };
@@ -138,23 +138,34 @@ fn computeNeedsCellWeight(cellSize: f32, cDist: f32) -> f32 {
   return (h * h) * 0.15915494;
 }
 
-fn computeNeedsPixelReward(dVal: f32, yVal: f32, socialResp: f32) -> f32 {
+fn evalSiteYieldWgsl(work: f32, threshold: f32, etaWorld: f32) -> f32 {
+  let safeThreshold = max(0.05, threshold);
+  let malleability = 0.2 + 1.4 * clamp(etaWorld, 0.0, 1.5);
+  let effWork = max(0.0, work) * malleability;
+  if (effWork <= 1e-6) {
+    return 0.0;
+  }
+  let wn = exp(HILL_EXPONENT * log(max(effWork, 1e-6)));
+  let kn = exp(HILL_EXPONENT * log(safeThreshold));
+  return wn / max(wn + kn, 1e-8);
+}
+
+fn computeNeedsPixelReward(dVal: f32, yVal: f32, socialResp: f32, etaW: f32) -> f32 {
   let mag = clamp(abs(dVal), 0.0, 1.0);
   if (mag <= 0.01) {
     return NEEDS_EPISTEMIC_WEIGHT * clamp(yVal, 0.0, 1.0);
   }
-  let isStubborn = dVal < 0.0;
-  let feas = select(
-    1.05,
-    0.04 + 1.35 * clamp(yVal, 0.0, 1.0) + NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0.0, 1.0),
-    isStubborn,
-  );
-  return select(1.0, 1.35, isStubborn) * mag * feas;
+  if (dVal > 0.0) {
+    return mag * evalSiteYieldWgsl(1.0, SOFT_SITE_THRESHOLD, etaW);
+  }
+  let teamYield = evalSiteYieldWgsl(1.0 + 3.0 * clamp(socialResp, 0.0, 1.0), STUBBORN_SITE_THRESHOLD, etaW);
+  return mag * max(clamp(yVal, 0.0, 1.0), teamYield);
 }
 
 fn prepareNeedsStep(
   arenaR: f32,
-  urgency: f32,
+  prevVitality: f32,
+  etaW: f32,
   x: f32,
   y: f32,
   vxN: f32,
@@ -168,15 +179,15 @@ fn prepareNeedsStep(
   siteReward: ptr<function, array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>>,
 ) -> NeedsStepMeta {
   var out: NeedsStepMeta;
-  let u = clamp(urgency, 0.0, 1.0);
-  let uEff = u + 2.5 * u * u * u;
+  let v = clamp(prevVitality, 0.0, 1.0);
+  let vDen = v + NEEDS_BIO_EPS;
   let dim = max(1u, u32(round(needs.header.y)));
   let dimI = i32(dim);
   let dimScale = max(1.0, f32(dim) / f32(RESOURCE_GRID_DIM));
   out.cDist = (NEEDS_DIST_WEIGHT / max(0.6, arenaR)) * dimScale;
   out.cV = 1.0 / (NEEDS_PERCH_SPEED_FRAC * max(0.08, cruiseSpeed));
-  out.kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * uEff) / out.cDist;
-  out.kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u * u;
+  out.dBio = max(0.0, (v - 1.0) - (1.0 + NEEDS_BIO_EPS) * log(vDen / (1.0 + NEEDS_BIO_EPS)));
+  out.lambdaBio = NEEDS_BIO_PREC * ((1.0 - v) / vDen);
   out.siteCount = 0u;
   out.intake = 0.0;
 
@@ -213,7 +224,7 @@ fn prepareNeedsStep(
       if (out.siteCount < MAX_LOCAL_RESOURCE_PIXELS) {
         (*siteX)[out.siteCount] = cx;
         (*siteY)[out.siteCount] = cy;
-        (*siteReward)[out.siteCount] = cellW * computeNeedsPixelReward(dVal, yVal, socialResp);
+        (*siteReward)[out.siteCount] = cellW * computeNeedsPixelReward(dVal, yVal, socialResp, etaW);
         out.siteCount = out.siteCount + 1u;
       }
 
@@ -231,16 +242,6 @@ fn prepareNeedsStep(
 
   out.intake = min(0.65, intake);
   return out;
-}
-
-fn computeNeedsLaplaceTerms(needsEnabled: bool, urgency: f32, intake: f32) -> vec2<f32> {
-  if (!needsEnabled) {
-    return vec2<f32>(0.0, 0.0);
-  }
-  return vec2<f32>(
-    NEEDS_INTEROCEPTIVE_ERR * urgency * urgency * urgency,
-    NEEDS_HARVEST_PREC * intake,
-  );
 }
 `;
 
@@ -558,7 +559,8 @@ fn step_resource_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mag = abs(curD);
   let rawW = f32(rawWInt) * (1.0 / 1024.0);
   let count = max(1u, sim.u0.x);
-  let popNorm = select(1.0, min(1.0, 24.0 / f32(count)), count > 24u);
+  let capAtScale = 2.0 * f32(dim * dim);
+  let popNorm = select(1.0, min(1.0, capAtScale / f32(count)), f32(count) > capAtScale);
 
   if (mag > 0.01 && rawW > 1e-4) {
     let effW = rawW * popNorm;
@@ -1676,7 +1678,6 @@ ${SPARSE_GPU_RSOC_WGSL}
   let totalBeliefPrec = max(1e-4, ap.piSelf + piWorld * effExposure + (ap.piBms * INV_Z0) * effSumKW);
   let speechPrec = ap.piAuth + (ap.piConformity * INV_Z0) * effSumKW;
   let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
-  let urgency = select(0.0, clamp(1.0 - prevVitality, 0.0, 1.0), needsEnabled);
   let baseVPref = sim.f8.z * velScale * actionAim * authJacobian;
   let vPref = baseVPref;
 
@@ -1749,6 +1750,7 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
 
   // 10b. Opt-in Needs foraging layer (auto-derived from LEVEL1C_TERMS, scope: "sites")
   var needsIntake: f32 = 0.0;
+  var needsDBio: f32 = 0.0;
   var vitalityOut: f32 = select(0.78, prevVitality, needsEnabled);
   if (needsEnabled) {
     var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
@@ -1756,7 +1758,8 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
     var siteReward: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     let prep = prepareNeedsStep(
       arenaR,
-      urgency,
+      prevVitality,
+      etaW,
       x,
       y,
       vxN,
@@ -1771,10 +1774,10 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
     );
     let cDist = prep.cDist;
     let cV = prep.cV;
-    let kappaNeed = prep.kappaNeed;
-    let kappaGNeed = prep.kappaGNeed;
+    let lambdaBio = prep.lambdaBio;
     let siteCount = prep.siteCount;
     needsIntake = prep.intake;
+    needsDBio = prep.dBio;
 ${SPARSE_GPU_SITE_TERMS_WGSL}
     let cruiseDen = max(0.08, sim.f8.z);
     let speedFrac = length(vec2<f32>(vxN, vyN)) / cruiseDen;
@@ -1844,9 +1847,10 @@ ${SPARSE_GPU_SITE_TERMS_WGSL}
   // 3-Constant Laplace-Curvature Empirical-Bayes Posterior Variance sigma2
   let piW = piWorld * effExposure;
   let socEnergy = (ap.piBms * INV_Z0) * (sumKWSurprise * socialNorm);
-  let needsLap = computeNeedsLaplaceTerms(needsEnabled, urgency, needsIntake);
-  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsLap.x;
-  let targetSig2 = clamp(vol / (totalBeliefPrec + needsLap.y), MIN_SIG2, MAX_SIG2);
+  let needsErrVol = select(0.0, needsDBio, needsEnabled);
+  let needsHarvPrec = select(0.0, NEEDS_BIO_PREC * needsIntake, needsEnabled);
+  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsErrVol;
+  let targetSig2 = clamp(vol / (totalBeliefPrec + needsHarvPrec), MIN_SIG2, MAX_SIG2);
   let sig2Next = clamp(sigma2 + dt * 1.6 * (targetSig2 - sigma2), MIN_SIG2, MAX_SIG2);
 
   let maskGapNext = clamp(0.5 * length(vec2<f32>(sxNext - bxNext, syNext - byNext)), 0.0, 1.0);

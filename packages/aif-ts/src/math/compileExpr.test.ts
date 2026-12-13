@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { Tape } from "./diff.js";
 import {
   compileClosedFormJS,
+  compileDomainTermJS,
+  decomposeDomainTerm,
   emitClosedFormBlock,
+  emitDomainLoopBlock,
   extractAggSummand,
   extractLetBinding,
   extractLetBody,
@@ -859,5 +862,155 @@ describe("compileExpr symbolic differentiation & JS / WGSL codegen", () => {
       allowWgslPow: true,
     });
     expect(allowedWgsl).toContain("pow(");
+  });
+
+  it("decomposes and compiles single-domain sum & logSumExp terms (including g_i-coupled prefactors) matching Tape AD < 1e-12", () => {
+    const bmsAst = simplifyExpr(
+      parseExpr(`
+        (1 / Z_0) * sum(j in peers,
+          let E_b = 0.5 * pi_bms * ||b_i - s_j||^2;
+          kl(W_ij, ell_ij) + K_ij * (W_ij * (E_b - c_0) + (1 - W_ij) * E_out * welsch(E_b))
+        )
+      `),
+    );
+    const bmsDecomp = decomposeDomainTerm(bmsAst, "peers", "test :: bms");
+    expect(bmsDecomp.aggOp).toBe("sum");
+    expect(bmsDecomp.domain).toBe("peers");
+    expect(bmsDecomp.residual).toBeNull();
+
+    const bodyAst = simplifyExpr(
+      parseExpr(`
+        sum(j in nearbyBodies, 0.5 * k_space * [r_space - ||x_i - x_j||]_+^2)
+        + 0.5 * k_arena * [||x_i|| - R_arena]_+^2
+      `),
+    );
+    const bodyDecomp = decomposeDomainTerm(bodyAst, "nearbyBodies", "test :: body");
+    expect(bodyDecomp.aggOp).toBe("sum");
+    expect(bodyDecomp.residual).not.toBeNull();
+
+    // State-dependent outerFactor * logSumExp(...) + local residual
+    const coupledLseAst = simplifyExpr(
+      parseExpr(`
+        -(kappa_need * g_i / beta_need) * logSumExp(s in sites,
+          beta_need * (R_s - c_dist * sqrt(||x_i - x_s||^2 + eps_s))
+        ) - kappa_g_need * g_i
+      `),
+    );
+    const lseDecomp = decomposeDomainTerm(coupledLseAst, "sites", "test :: lse");
+    expect(lseDecomp.aggOp).toBe("logSumExp");
+    expect(lseDecomp.domain).toBe("sites");
+    expect(lseDecomp.residual).not.toBeNull();
+
+    interface SiteState {
+      x: number;
+      y: number;
+      gVal: number;
+      kappaNeed: number;
+      kappaGNeed: number;
+      cDist: number;
+      siteX: Float64Array;
+      siteY: Float64Array;
+      siteR: Float64Array;
+    }
+    const gradTargets = { x: "acc.dFdx", y: "acc.dFdy", g_i: "acc.dFdg" };
+    const siteFn = compileDomainTermJS<(p: SiteState, cnt: number, acc: { totalF: number; dFdx: number; dFdy: number; dFdg: number }) => void>({
+      argNames: ["p", "cnt", "acc"],
+      expr: coupledLseAst,
+      domain: "sites",
+      itemCountExpr: "cnt",
+      indexVar: "sIdx",
+      constants: { beta_need: 14, eps_s: 0.04 },
+      vectors: { x_i: { x: "x", y: "y" }, x_s: { x: "xs", y: "ys" } },
+      wrt: ["x", "y", "g_i"],
+      symbolMap: {
+        x: "p.x",
+        y: "p.y",
+        xs: "p.siteX[sIdx]",
+        ys: "p.siteY[sIdx]",
+        R_s: "p.siteR[sIdx]",
+        c_dist: "p.cDist",
+        g_i: "p.gVal",
+        kappa_need: "p.kappaNeed",
+        kappa_g_need: "p.kappaGNeed",
+      },
+      energyTarget: "acc.totalF",
+      gradTargets,
+      tempPrefix: "_lse",
+      context: "test :: coupled_lse",
+    });
+
+    const st: SiteState = {
+      x: 0.35,
+      y: -0.22,
+      gVal: 0.72,
+      kappaNeed: 0.45,
+      kappaGNeed: 0.11,
+      cDist: 0.85,
+      siteX: new Float64Array([0.6, -0.4, 0.1]),
+      siteY: new Float64Array([0.2, 0.5, -0.7]),
+      siteR: new Float64Array([1.1, 0.85, 0.5]),
+    };
+
+    for (const cnt of [3, 0]) {
+      const jsAcc = { totalF: 0, dFdx: 0, dFdy: 0, dFdg: 0 };
+      siteFn(st, cnt, jsAcc);
+
+      const tape = new Tape();
+      const x_i = VarVec2.variable(tape, { x: st.x, y: st.y });
+      const g_i = tape.variable(st.gVal);
+      const siteItems = Array.from({ length: cnt }, (_, k) => ({
+        scalars: { R_s: st.siteR[k]! },
+        vectors: { x_s: { x: st.siteX[k]!, y: st.siteY[k]! } },
+      }));
+      const root = evalExprOnTape(coupledLseAst, tape, {
+        scalars: {
+          beta_need: 14,
+          eps_s: 0.04,
+          c_dist: st.cDist,
+          g_i,
+          kappa_need: st.kappaNeed,
+          kappa_g_need: st.kappaGNeed,
+        },
+        vectors: { x_i },
+        domains: { sites: () => siteItems },
+      });
+      tape.backward(root);
+
+      expect(jsAcc.totalF, `cnt=${cnt} energy`).toBeCloseTo(root.value, 12);
+      expect(jsAcc.dFdx, `cnt=${cnt} dFdx`).toBeCloseTo(tape.grad(x_i.x), 12);
+      expect(jsAcc.dFdy, `cnt=${cnt} dFdy`).toBeCloseTo(tape.grad(x_i.y), 12);
+      expect(jsAcc.dFdg, `cnt=${cnt} dFdg`).toBeCloseTo(tape.grad(g_i), 12);
+    }
+
+    const wgslLse = emitDomainLoopBlock({
+      expr: coupledLseAst,
+      domain: "sites",
+      target: "wgsl",
+      itemCountExpr: "siteCount",
+      indexVar: "sIdx",
+      maxItems: 6,
+      constants: { beta_need: 14, eps_s: 0.04 },
+      vectors: { x_i: { x: "x", y: "y" }, x_s: { x: "xs", y: "ys" } },
+      wrt: ["x", "y", "g_i"],
+      symbolMap: {
+        x: "x",
+        y: "y",
+        xs: "siteX[sIdx]",
+        ys: "siteY[sIdx]",
+        R_s: "siteReward[sIdx]",
+        c_dist: "cDist",
+        g_i: "gate",
+        kappa_need: "kappaNeed",
+        kappa_g_need: "kappaGNeed",
+      },
+      energyTarget: "acc.totalF",
+      gradTargets: { x: "acc.dFdx", y: "acc.dFdy", g_i: "dFdg" },
+      tempPrefix: "_site0_",
+      indent: "    ",
+      context: "testShaders :: coupled_lse",
+    });
+    expect(wgslLse).not.toMatch(/\bpow\(/);
+    expect(wgslLse).toContain("array<f32, 6>");
+    expect(wgslLse).toContain("dFdg = dFdg +");
   });
 });

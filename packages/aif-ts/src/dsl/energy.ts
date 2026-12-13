@@ -68,7 +68,7 @@ export interface ProvenanceTermDescriptor {
   readonly phenomena?: readonly string[];
 }
 
-export type EnergyTermScope = "local" | "peer" | "body" | "field";
+export type EnergyTermScope = "local" | "peer" | "body" | "sites" | "field";
 
 /**
  * A single composable factor F_k(state, ctx) of a Variational Free Energy functional.

@@ -1209,3 +1209,570 @@ export function unwrapLet(expr: Expr, name: string): Expr {
       };
   }
 }
+
+// ---------------------------------------------------------------------------
+// 6. General Single-Domain Decomposition & JS / WGSL Loop Compilation
+// ---------------------------------------------------------------------------
+
+export interface DomainTermDecomposition {
+  readonly domain: string;
+  readonly aggOp: "sum" | "logSumExp";
+  /** Outer local factor multiplying the aggregation (`lit(1)` if unscaled). */
+  readonly outerFactor: Expr;
+  /** Raw body expression inside `sum(...)` / `logSumExp(...)`. */
+  readonly aggBody: Expr;
+  /** Local closed-form residual outside the aggregation (`null` if identically 0). */
+  readonly residual: Expr | null;
+}
+
+function collectAllAggs(
+  expr: Expr,
+): Array<{ readonly op: "sum" | "mean" | "logSumExp"; readonly domain: string }> {
+  const aggs: Array<{ readonly op: "sum" | "mean" | "logSumExp"; readonly domain: string }> = [];
+  const walk = (node: Expr): void => {
+    switch (node.kind) {
+      case "lit":
+      case "sym":
+        return;
+      case "neg":
+      case "norm":
+      case "posPart":
+        walk(node.arg);
+        return;
+      case "comp":
+        walk(node.vec);
+        return;
+      case "bin":
+        walk(node.left);
+        walk(node.right);
+        return;
+      case "call":
+        for (const a of node.args) walk(a);
+        return;
+      case "let":
+        walk(node.value);
+        walk(node.body);
+        return;
+      case "agg":
+        aggs.push({ op: node.op, domain: node.domain });
+        walk(node.body);
+        return;
+    }
+  };
+  walk(expr);
+  return aggs;
+}
+
+function hasAnyAgg(expr: Expr): boolean {
+  switch (expr.kind) {
+    case "lit":
+    case "sym":
+      return false;
+    case "neg":
+    case "norm":
+    case "posPart":
+      return hasAnyAgg(expr.arg);
+    case "comp":
+      return hasAnyAgg(expr.vec);
+    case "bin":
+      return hasAnyAgg(expr.left) || hasAnyAgg(expr.right);
+    case "call":
+      return expr.args.some(hasAnyAgg);
+    case "let":
+      return hasAnyAgg(expr.value) || hasAnyAgg(expr.body);
+    case "agg":
+      return true;
+  }
+}
+
+function wrapLetIfUsed(name: string, value: Expr, target: Expr): Expr {
+  return collectFreeSymbols(target).has(name)
+    ? { kind: "let", name, value, body: target }
+    : target;
+}
+
+/**
+ * Decompose any single-domain affine aggregation `Expr`:
+ *   `F = outerFactor(local) * Agg_{k in domain}(aggBody(local, k)) + residual(local)`
+ * where `Agg` is `"sum"` or `"logSumExp"`.
+ */
+export function decomposeDomainTerm(
+  expr: Expr,
+  expectedDomain?: string,
+  context?: string,
+): DomainTermDecomposition {
+  const ctxPrefix = context ? `[${context}] ` : "";
+  const aggs = collectAllAggs(expr);
+  if (aggs.length === 0) {
+    const expHint = expectedDomain ? ` over domain "${expectedDomain}"` : "";
+    throw new Error(
+      `${ctxPrefix}Expected a single domain aggregation (sum or logSumExp)${expHint}, but found none.`,
+    );
+  }
+  if (aggs.length > 1) {
+    throw new Error(
+      `${ctxPrefix}Expected a single domain aggregation, found ${aggs.length} aggregations: [${aggs
+        .map((a) => `${a.op}(${a.domain})`)
+        .join(", ")}].`,
+    );
+  }
+  const aggMeta = aggs[0]!;
+  if (aggMeta.op !== "sum" && aggMeta.op !== "logSumExp") {
+    throw new Error(
+      `${ctxPrefix}Unsupported domain aggregation op "${aggMeta.op}" over "${aggMeta.domain}". Supported ops: "sum", "logSumExp".`,
+    );
+  }
+  if (expectedDomain !== undefined && aggMeta.domain !== expectedDomain) {
+    throw new Error(
+      `${ctxPrefix}Domain mismatch: expected "${expectedDomain}", found ${aggMeta.op} over "${aggMeta.domain}".`,
+    );
+  }
+
+  interface WalkRes {
+    readonly aggOp: "sum" | "logSumExp";
+    readonly domain: string;
+    readonly outerFactor: Expr;
+    readonly aggBody: Expr;
+    readonly residual: Expr;
+  }
+
+  const walk = (node: Expr): WalkRes => {
+    switch (node.kind) {
+      case "agg":
+        if (node.op !== "sum" && node.op !== "logSumExp") {
+          throw new Error(
+            `${ctxPrefix}Unsupported domain aggregation op "${node.op}" over "${node.domain}".`,
+          );
+        }
+        return {
+          aggOp: node.op,
+          domain: node.domain,
+          outerFactor: lit(1),
+          aggBody: node.body,
+          residual: lit(0),
+        };
+
+      case "let": {
+        if (hasAnyAgg(node.value)) {
+          throw new Error(
+            `${ctxPrefix}Cannot decompose domain term when aggregation sits inside \`let ${node.name} = ...\`.`,
+          );
+        }
+        const inner = walk(node.body);
+        return {
+          aggOp: inner.aggOp,
+          domain: inner.domain,
+          outerFactor: wrapLetIfUsed(node.name, node.value, inner.outerFactor),
+          aggBody: wrapLetIfUsed(node.name, node.value, inner.aggBody),
+          residual: wrapLetIfUsed(node.name, node.value, inner.residual),
+        };
+      }
+
+      case "neg": {
+        const inner = walk(node.arg);
+        return {
+          aggOp: inner.aggOp,
+          domain: inner.domain,
+          outerFactor: neg(inner.outerFactor),
+          aggBody: inner.aggBody,
+          residual: neg(inner.residual),
+        };
+      }
+
+      case "bin": {
+        const inL = hasAnyAgg(node.left);
+        const inR = hasAnyAgg(node.right);
+        switch (node.op) {
+          case "+": {
+            const inner = walk(inL ? node.left : node.right);
+            const other = inL ? node.right : node.left;
+            return {
+              ...inner,
+              residual: bin("+", inner.residual, other),
+            };
+          }
+          case "-": {
+            if (inL) {
+              const inner = walk(node.left);
+              return {
+                ...inner,
+                residual: bin("-", inner.residual, node.right),
+              };
+            }
+            const inner = walk(node.right);
+            return {
+              ...inner,
+              outerFactor: neg(inner.outerFactor),
+              residual: bin("-", node.left, inner.residual),
+            };
+          }
+          case "*": {
+            const inner = walk(inL ? node.left : node.right);
+            const scale = inL ? node.right : node.left;
+            return {
+              ...inner,
+              outerFactor: bin("*", inner.outerFactor, scale),
+              residual: bin("*", inner.residual, scale),
+            };
+          }
+          case "/": {
+            if (inR) {
+              throw new Error(
+                `${ctxPrefix}Aggregation over "${aggMeta.domain}" cannot appear in a denominator.`,
+              );
+            }
+            const inner = walk(node.left);
+            return {
+              ...inner,
+              outerFactor: bin("/", inner.outerFactor, node.right),
+              residual: bin("/", inner.residual, node.right),
+            };
+          }
+          case "^":
+            throw new Error(
+              `${ctxPrefix}Nonlinear power '^' around aggregation over "${aggMeta.domain}" is not affine.`,
+            );
+        }
+      }
+
+      default:
+        throw new Error(
+          `${ctxPrefix}Unsupported nonlinear "${node.kind}" node wrapping aggregation over "${aggMeta.domain}".`,
+        );
+    }
+  };
+
+  const raw = walk(expr);
+  const outerFactor = simplifyExpr(raw.outerFactor);
+  const residualSimplified = simplifyExpr(raw.residual);
+  const residual =
+    residualSimplified.kind === "lit" && residualSimplified.value === 0 ? null : residualSimplified;
+
+  return {
+    domain: raw.domain,
+    aggOp: raw.aggOp,
+    outerFactor,
+    aggBody: raw.aggBody,
+    residual,
+  };
+}
+
+export interface EmitDomainLoopSpec {
+  readonly expr: Expr;
+  readonly domain: string;
+  readonly target: CodegenTarget;
+  /** Host expression evaluating to the active domain item count (e.g. `"siteCount"`). */
+  readonly itemCountExpr: string;
+  /** Optional loop index identifier used in per-item `symbolMap` expressions (default `"_k"`). */
+  readonly indexVar?: string;
+  /** Maximum item capacity; required when `target === "wgsl"` and `aggOp === "logSumExp"`. */
+  readonly maxItems?: number;
+  readonly constants?: Readonly<Record<string, number>>;
+  readonly vectors?: VectorComponentMap;
+  readonly wrt: readonly string[];
+  readonly symbolMap: Readonly<Record<string, string>>;
+  readonly energyTarget?: string;
+  readonly includeEnergy?: boolean;
+  readonly gradTargets: Readonly<Record<string, string>>;
+  readonly guard?: string;
+  readonly indent?: string;
+  readonly tempPrefix?: string;
+  readonly allowWgslPow?: boolean;
+  /** Human-readable caller site shown in diagnostics (e.g. `"integrators.ts :: needs_foraging"`). */
+  readonly context: string;
+}
+
+function emitDomainLoopBlockInternal(
+  spec: EmitDomainLoopSpec,
+  closureDecls?: string[],
+): string {
+  const indent = spec.indent ?? "";
+  const p = spec.tempPrefix ?? "_dom";
+  const idx = spec.indexVar ?? "_k";
+  const includeEnergy = spec.includeEnergy ?? true;
+  const decomp = decomposeDomainTerm(spec.expr, spec.domain, spec.context);
+  const isWgsl = spec.target === "wgsl";
+  const bodyIndent = spec.guard ? `${indent}  ` : indent;
+  const out: string[] = [];
+
+  if (decomp.aggOp === "sum") {
+    const cntVar = `${p}_cnt`;
+    const loopHeader = isWgsl
+      ? `${bodyIndent}let ${cntVar}: u32 = ${spec.itemCountExpr};\n${bodyIndent}for (var ${idx}: u32 = 0u; ${idx} < ${cntVar}; ${idx} = ${idx} + 1u) {`
+      : `${bodyIndent}const ${cntVar} = ${spec.itemCountExpr};\n${bodyIndent}for (let ${idx} = 0; ${idx} < ${cntVar}; ${idx}++) {`;
+
+    const loopBody = emitClosedFormBlock({
+      expr: bin("*", decomp.outerFactor, decomp.aggBody),
+      constants: spec.constants,
+      vectors: spec.vectors,
+      wrt: spec.wrt,
+      symbolMap: spec.symbolMap,
+      target: spec.target,
+      energyTarget: spec.energyTarget,
+      includeEnergy,
+      gradTargets: spec.gradTargets,
+      indent: `${bodyIndent}  `,
+      tempPrefix: `${p}b_`,
+      allowWgslPow: spec.allowWgslPow,
+      context: `${spec.context} (${decomp.domain} sum)`,
+    });
+
+    out.push(loopHeader);
+    if (loopBody) out.push(loopBody);
+    out.push(`${bodyIndent}}`);
+  } else {
+    // logSumExp: exact two-pass max-shifted LSE + outer product/chain rule wrt local params
+    let bodyPrimal = lowerVectorsToScalars(decomp.aggBody, spec.vectors ?? {});
+    if (spec.constants) {
+      bodyPrimal = simplifyScalarExpr(substituteConstants(bodyPrimal, spec.constants));
+    }
+
+    const activeBodyWrt = spec.wrt.filter((v) => {
+      if (!spec.gradTargets[v]) return false;
+      const d = diffScalarExpr(bodyPrimal, v);
+      return !(d.kind === "lit" && d.value === 0);
+    });
+
+    const cntVar = `${p}_cnt`;
+    const limitVar = `${p}_n`;
+    const maxVar = `${p}_max`;
+    const valsArr = `${p}_vals`;
+    const gradArrs = activeBodyWrt.map((_, k) => `${p}_g${k}`);
+
+    if (isWgsl) {
+      if (!spec.maxItems || !Number.isInteger(spec.maxItems) || spec.maxItems <= 0) {
+        throw new Error(
+          `[${spec.context}] emitDomainLoopBlock requires a positive integer \`maxItems\` for WGSL logSumExp over "${spec.domain}".`,
+        );
+      }
+      const cap = spec.maxItems;
+      out.push(`${bodyIndent}let ${cntVar}: u32 = min(${cap}u, ${spec.itemCountExpr});`);
+      out.push(`${bodyIndent}var ${maxVar}: f32 = -1e9;`);
+      out.push(`${bodyIndent}var ${valsArr}: array<f32, ${cap}>;`);
+      for (const gArr of gradArrs) {
+        out.push(`${bodyIndent}var ${gArr}: array<f32, ${cap}>;`);
+      }
+      out.push(`${bodyIndent}for (var ${idx}: u32 = 0u; ${idx} < ${cntVar}; ${idx} = ${idx} + 1u) {`);
+    } else {
+      out.push(`${bodyIndent}const ${cntVar} = ${spec.itemCountExpr};`);
+      out.push(`${bodyIndent}if (${cntVar} > 0) {`);
+      const innerBlockIndent = `${bodyIndent}  `;
+      out.push(`${innerBlockIndent}let ${maxVar} = -Infinity;`);
+      if (closureDecls) {
+        closureDecls.push(`let ${valsArr} = new Float64Array(16);`);
+        out.push(`${innerBlockIndent}if (${valsArr}.length < ${cntVar}) ${valsArr} = new Float64Array(${cntVar});`);
+        for (const gArr of gradArrs) {
+          closureDecls.push(`let ${gArr} = new Float64Array(16);`);
+          out.push(`${innerBlockIndent}if (${gArr}.length < ${cntVar}) ${gArr} = new Float64Array(${cntVar});`);
+        }
+      } else {
+        out.push(`${innerBlockIndent}const ${valsArr} = new Float64Array(${cntVar});`);
+        for (const gArr of gradArrs) {
+          out.push(`${innerBlockIndent}const ${gArr} = new Float64Array(${cntVar});`);
+        }
+      }
+      void limitVar;
+    }
+
+    const pass1Indent = isWgsl ? `${bodyIndent}  ` : `${bodyIndent}    `;
+    if (!isWgsl) {
+      out.push(`${bodyIndent}  for (let ${idx} = 0; ${idx} < ${cntVar}; ${idx}++) {`);
+    }
+
+    const bv = `${p}_bv`;
+    const bodyGradTargets: Record<string, string> = {};
+    const bgVars: string[] = [];
+    if (isWgsl) {
+      out.push(`${pass1Indent}var ${bv}: f32 = 0.0;`);
+      activeBodyWrt.forEach((v, k) => {
+        const bg = `${p}_bg${k}`;
+        bgVars.push(bg);
+        bodyGradTargets[v] = bg;
+        out.push(`${pass1Indent}var ${bg}: f32 = 0.0;`);
+      });
+    } else {
+      out.push(`${pass1Indent}let ${bv} = 0;`);
+      activeBodyWrt.forEach((v, k) => {
+        const bg = `${p}_bg${k}`;
+        bgVars.push(bg);
+        bodyGradTargets[v] = bg;
+        out.push(`${pass1Indent}let ${bg} = 0;`);
+      });
+    }
+
+    const pass1Body = emitClosedFormBlock({
+      expr: decomp.aggBody,
+      constants: spec.constants,
+      vectors: spec.vectors,
+      wrt: activeBodyWrt,
+      symbolMap: spec.symbolMap,
+      target: spec.target,
+      energyTarget: bv,
+      includeEnergy: true,
+      gradTargets: bodyGradTargets,
+      indent: pass1Indent,
+      tempPrefix: `${p}b_`,
+      allowWgslPow: spec.allowWgslPow,
+      context: `${spec.context} (${decomp.domain} body)`,
+    });
+    if (pass1Body) out.push(pass1Body);
+
+    out.push(`${pass1Indent}${valsArr}[${idx}] = ${bv};`);
+    activeBodyWrt.forEach((_, k) => {
+      out.push(`${pass1Indent}${gradArrs[k]}[${idx}] = ${bgVars[k]};`);
+    });
+    out.push(`${pass1Indent}if (${bv} > ${maxVar}) { ${maxVar} = ${bv}; }`);
+    out.push(`${isWgsl ? bodyIndent : `${bodyIndent}  `}}`);
+
+    // Pass 2: sum exp weights & weighted derivatives
+    const p2Indent = isWgsl ? bodyIndent : `${bodyIndent}  `;
+    const sumWVar = `${p}_sumW`;
+    const sumGVars = activeBodyWrt.map((_, k) => `${p}_sG${k}`);
+    const wVar = `${p}_w`;
+
+    if (isWgsl) {
+      out.push(`${p2Indent}var ${sumWVar}: f32 = 0.0;`);
+      for (const sG of sumGVars) out.push(`${p2Indent}var ${sG}: f32 = 0.0;`);
+      out.push(`${p2Indent}for (var ${idx}: u32 = 0u; ${idx} < ${cntVar}; ${idx} = ${idx} + 1u) {`);
+      out.push(`${p2Indent}  let ${wVar} = exp(max(${valsArr}[${idx}] - ${maxVar}, -30.0));`);
+    } else {
+      out.push(`${p2Indent}let ${sumWVar} = 0;`);
+      for (const sG of sumGVars) out.push(`${p2Indent}let ${sG} = 0;`);
+      out.push(`${p2Indent}for (let ${idx} = 0; ${idx} < ${cntVar}; ${idx}++) {`);
+      out.push(`${p2Indent}  const ${wVar} = Math.exp(${valsArr}[${idx}] - ${maxVar});`);
+    }
+    out.push(`${p2Indent}  ${sumWVar} = ${sumWVar} + ${wVar};`);
+    for (let k = 0; k < activeBodyWrt.length; k++) {
+      out.push(`${p2Indent}  ${sumGVars[k]} = ${sumGVars[k]} + ${wVar} * ${gradArrs[k]}[${idx}];`);
+    }
+    out.push(`${p2Indent}}`);
+
+    // Outer combine: outerFactor * __agg_val
+    const sumThresh = isWgsl ? "1e-6" : "1e-12";
+    const lseVar = `${p}_lse`;
+    const dOutVar = `${p}_dOut`;
+    const invSumWVar = `${p}_invW`;
+    out.push(`${p2Indent}if (${sumWVar} > ${sumThresh}) {`);
+    const p3Indent = `${p2Indent}  `;
+    if (isWgsl) {
+      out.push(`${p3Indent}let ${lseVar} = ${maxVar} + log(${sumWVar});`);
+      out.push(`${p3Indent}var ${dOutVar}: f32 = 0.0;`);
+    } else {
+      out.push(`${p3Indent}const ${lseVar} = ${maxVar} + Math.log(${sumWVar});`);
+      out.push(`${p3Indent}let ${dOutVar} = 0;`);
+    }
+
+    const outerBlock = emitClosedFormBlock({
+      expr: bin("*", decomp.outerFactor, sym("__agg_val")),
+      constants: spec.constants,
+      vectors: spec.vectors,
+      wrt: [...spec.wrt, "__agg_val"],
+      symbolMap: { ...spec.symbolMap, __agg_val: lseVar },
+      target: spec.target,
+      energyTarget: spec.energyTarget,
+      includeEnergy,
+      gradTargets: { ...spec.gradTargets, __agg_val: dOutVar },
+      indent: p3Indent,
+      tempPrefix: `${p}o_`,
+      allowWgslPow: spec.allowWgslPow,
+      context: `${spec.context} (${decomp.domain} outer)`,
+    });
+    if (outerBlock) out.push(outerBlock);
+
+    if (activeBodyWrt.length > 0) {
+      if (isWgsl) {
+        out.push(`${p3Indent}let ${invSumWVar} = 1.0 / ${sumWVar};`);
+      } else {
+        out.push(`${p3Indent}const ${invSumWVar} = 1 / ${sumWVar};`);
+      }
+      activeBodyWrt.forEach((v, k) => {
+        const gt = spec.gradTargets[v]!;
+        out.push(`${p3Indent}${gt} = ${gt} + ${dOutVar} * (${sumGVars[k]} * ${invSumWVar});`);
+      });
+    }
+    out.push(`${p2Indent}}`);
+
+    if (!isWgsl) {
+      out.push(`${bodyIndent}}`);
+    }
+  }
+
+  if (decomp.residual !== null) {
+    const resBlock = emitClosedFormBlock({
+      expr: decomp.residual,
+      constants: spec.constants,
+      vectors: spec.vectors,
+      wrt: spec.wrt,
+      symbolMap: spec.symbolMap,
+      target: spec.target,
+      energyTarget: spec.energyTarget,
+      includeEnergy,
+      gradTargets: spec.gradTargets,
+      indent: bodyIndent,
+      tempPrefix: `${p}r_`,
+      allowWgslPow: spec.allowWgslPow,
+      context: `${spec.context} (${decomp.domain} residual)`,
+    });
+    if (resBlock) out.push(resBlock);
+  }
+
+  if (spec.guard) {
+    return `${indent}if (${spec.guard}) {\n${out.join("\n")}\n${indent}}`;
+  }
+  return out.join("\n");
+}
+
+/**
+ * Emit a complete JS or WGSL block for any single-domain `sum` or `logSumExp` `Expr`,
+ * including outer prefactors (with exact chain/product rules) and local residuals.
+ */
+export function emitDomainLoopBlock(spec: EmitDomainLoopSpec): string {
+  return emitDomainLoopBlockInternal(spec);
+}
+
+export interface CompileDomainTermJSSpec
+  extends Omit<EmitDomainLoopSpec, "target" | "indent" | "maxItems" | "allowWgslPow"> {
+  readonly argNames: readonly string[];
+}
+
+const compiledDomainJsCache = new Map<string, (...args: never[]) => void>();
+
+/**
+ * Compile a single-domain `sum` or `logSumExp` `Expr` into a zero-allocation Float64 JS function.
+ */
+export function compileDomainTermJS<TFn extends (...args: never[]) => void>(
+  spec: CompileDomainTermJSSpec,
+): TFn {
+  const closureDecls: string[] = [];
+  const body = emitDomainLoopBlockInternal(
+    {
+      ...spec,
+      target: "js",
+      indent: "",
+    },
+    closureDecls,
+  );
+
+  const declSrc = closureDecls.join("\n");
+  const cacheKey = `${spec.argNames.join(",")}\n${declSrc}\n${body}`;
+  const cached = compiledDomainJsCache.get(cacheKey);
+  if (cached) return cached as TFn;
+
+  const fnBody = `${declSrc ? `${declSrc}\n` : ""}return function(${spec.argNames.join(", ")}) {\n${body
+    .split("\n")
+    .map((l) => `  ${l}`)
+    .join("\n")}\n};`;
+
+  const factory = new Function(
+    "logCosh",
+    "bernoulliKL",
+    "bernoulliKLGrad",
+    "sigmoid",
+    "welschPotential",
+    fnBody,
+  );
+
+  const fn = factory(logCosh, bernoulliKL, bernoulliKLGrad, sigmoid, welschPotential) as TFn;
+  compiledDomainJsCache.set(cacheKey, fn);
+  return fn;
+}

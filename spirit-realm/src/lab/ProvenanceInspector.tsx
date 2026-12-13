@@ -289,7 +289,32 @@ export function ProvenanceInspector({
                   </button>
                 </div>
 
-                <div className="lab-term-eq">{term.equation}</div>
+                {term.equationMathML ? (
+                  <div
+                    className="lab-term-eq lab-term-mathml"
+                    title={term.equationLatex ?? term.equation}
+                    dangerouslySetInnerHTML={{ __html: term.equationMathML }}
+                  />
+                ) : (
+                  <div className="lab-term-eq">{term.equation}</div>
+                )}
+
+                {term.equationWhereMathML && term.equationWhereMathML.length > 0 && (
+                  <details className="lab-term-where">
+                    <summary>
+                      where {term.equationWhereMathML.map((w) => w.name).join(", ")}
+                    </summary>
+                    <div className="lab-term-where-list">
+                      {term.equationWhereMathML.map((w) => (
+                        <div
+                          key={w.name}
+                          className="lab-term-eq lab-term-mathml"
+                          dangerouslySetInnerHTML={{ __html: w.mathml }}
+                        />
+                      ))}
+                    </div>
+                  </details>
+                )}
 
                 <div className="lab-term-metrics">
                   <span>F_k = {fmt(term.energy, 4)}</span>

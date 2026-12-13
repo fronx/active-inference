@@ -156,6 +156,9 @@ export interface UiTermForceSummary {
   readonly id: string;
   readonly label: string;
   readonly equation: string;
+  readonly equationLatex?: string;
+  readonly equationMathML?: string;
+  readonly equationWhereMathML?: readonly { readonly name: string; readonly mathml: string }[];
   readonly provenance: ProvenanceTier;
   readonly dof: number;
   readonly constants?: Readonly<Record<string, number>>;

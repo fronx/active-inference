@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { CompositeFreeEnergy, composeFreeEnergy, createAutodiffTermFactory } from "./energy.js";
-import { Tape, VarVec2, Vec2 } from "../math/index.js";
+import {
+  CompositeFreeEnergy,
+  composeFreeEnergy,
+  createAutodiffTermFactory,
+  createExprTermFactory,
+} from "./energy.js";
+import { Tape, VarVec2, Vec2, type ExprEvalEnv } from "../math/index.js";
 import { wendlandC2Kernel, wendlandC2Var } from "../spatial/kernels.js";
 
 interface ParticleState {
@@ -191,5 +196,73 @@ describe("createAutodiffTermFactory & wendlandC2Var", () => {
       ["origin_prior", 1, { alpha: 0.4 }],
     ]);
     expect(breakdown.totalEnergy).toBeGreaterThan(0);
+  });
+
+  it("creates single-source-of-truth EnergyTerms via createExprTermFactory with auto-derived MathML/LaTeX/dof & unused-constant checks", () => {
+    interface ExprTestEnv extends ExprEvalEnv {
+      readonly pos: VarVec2;
+    }
+
+    const exprTerm = createExprTermFactory<ParticleState, undefined, ParticleGrad, ExprTestEnv>({
+      createEnv(tape, state, _ctx, constants) {
+        const pos = VarVec2.variable(tape, state.pos);
+        return {
+          pos,
+          scalars: { ...constants, pi: state.precision },
+          vectors: { x: pos, target: state.target },
+        };
+      },
+      scatterGrad(tape, env, out) {
+        out.pos.addPairScaled(tape.grad(env.pos.x), tape.grad(env.pos.y), 1);
+      },
+    });
+
+    expect(() =>
+      exprTerm({
+        id: "bad_const",
+        label: "Unused constant test",
+        formula: "0.5 * ||x - target||^2",
+        constants: { stray: 1.23 },
+      }),
+    ).toThrow(/unused constant.*stray/i);
+
+    const composite = composeFreeEnergy({
+      id: "expr_factory_test",
+      label: "Expr Factory Test",
+      inference: [
+        exprTerm({
+          id: "obs_fit",
+          label: "Observation fit",
+          formula: "let err = 0.5 * pi * ||x - target||^2; err + 0.5 * alpha * ||x||^2",
+          constants: { alpha: 0.4 },
+        }),
+      ],
+    });
+
+    const prov = composite.describeProvenance();
+    expect(prov).toHaveLength(1);
+    expect(prov[0]?.dof).toBe(1);
+    expect(prov[0]?.constants).toEqual({ alpha: 0.4 });
+    expect(prov[0]?.equation).toContain("where err =");
+    expect(prov[0]?.equationLatex).toContain("\\pi");
+    expect(prov[0]?.equationMathML).toContain("<math");
+    expect(prov[0]?.equationWhereMathML).toHaveLength(1);
+
+    const state: ParticleState = {
+      pos: new Vec2(0.7, -0.5),
+      target: new Vec2(-0.2, 0.3),
+      precision: 3.0,
+    };
+    const gradOut: ParticleGrad = { pos: new Vec2() };
+    composite.grad(state, undefined, gradOut);
+
+    const eps = 1e-6;
+    state.pos.x += eps;
+    const epx = composite.eval(state, undefined);
+    state.pos.x -= 2 * eps;
+    const emx = composite.eval(state, undefined);
+    state.pos.x += eps;
+
+    expect(gradOut.pos.x).toBeCloseTo((epx - emx) / (2 * eps), 8);
   });
 });

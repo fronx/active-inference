@@ -12,6 +12,17 @@
  */
 
 import { Tape, type Var } from "../math/diff.js";
+import {
+  evalExprOnTape,
+  extractUsedConstants,
+  formatLatex,
+  formatMathML,
+  formatUnicode,
+  simplifyExpr,
+  type ExprEvalEnv,
+  type FormatExprOptions,
+} from "../math/expr.js";
+import { parseExpr } from "../math/parseExpr.js";
 
 export type ProvenanceTier =
   | "T0_PURE_AIF"
@@ -35,6 +46,9 @@ export interface ProvenanceTermDescriptor {
   readonly label: string;
   /** Compact unicode/ASCII mathematical expression for reports and ledgers */
   readonly equation: string;
+  readonly equationLatex?: string;
+  readonly equationMathML?: string;
+  readonly equationWhereMathML?: readonly { readonly name: string; readonly mathml: string }[];
   readonly provenance: ProvenanceTier;
   /** Honest count of free dimensionless tuning constants / magic numbers in this term */
   readonly dof: number;
@@ -64,6 +78,9 @@ export interface EnergyTerm<S, C = undefined, G = Float64Array> {
   readonly dof: number;
   readonly constants?: Readonly<Record<string, number>>;
   readonly equation: string;
+  readonly equationLatex?: string;
+  readonly equationMathML?: string;
+  readonly equationWhereMathML?: readonly { readonly name: string; readonly mathml: string }[];
   /** Defaults to `true` when omitted because every EnergyTerm supplies `grad()`. */
   readonly exactGrad?: boolean;
   readonly codeRef?: string;
@@ -83,6 +100,9 @@ export interface TermInspectionEntry<G = Float64Array> {
   readonly id: string;
   readonly label: string;
   readonly equation: string;
+  readonly equationLatex?: string;
+  readonly equationMathML?: string;
+  readonly equationWhereMathML?: readonly { readonly name: string; readonly mathml: string }[];
   readonly provenance: ProvenanceTier;
   readonly dof: number;
   readonly constants?: Readonly<Record<string, number>>;
@@ -157,6 +177,11 @@ export function describeEnergyTerm<S, C, G>(
     id: term.id,
     label: term.label,
     equation: term.equation,
+    ...(term.equationLatex !== undefined ? { equationLatex: term.equationLatex } : {}),
+    ...(term.equationMathML !== undefined ? { equationMathML: term.equationMathML } : {}),
+    ...(term.equationWhereMathML !== undefined
+      ? { equationWhereMathML: term.equationWhereMathML }
+      : {}),
     provenance: term.provenance,
     dof: term.dof,
     exactGrad: term.exactGrad ?? true,
@@ -400,6 +425,11 @@ export class CompositeFreeEnergy<S, C = undefined, G = Float64Array> {
           id: term.id,
           label: term.label,
           equation: term.equation,
+          ...(term.equationLatex !== undefined ? { equationLatex: term.equationLatex } : {}),
+          ...(term.equationMathML !== undefined ? { equationMathML: term.equationMathML } : {}),
+          ...(term.equationWhereMathML !== undefined
+            ? { equationWhereMathML: term.equationWhereMathML }
+            : {}),
           provenance: term.provenance,
           dof: term.dof,
           ...(term.constants !== undefined ? { constants: { ...term.constants } } : {}),
@@ -428,6 +458,11 @@ export class CompositeFreeEnergy<S, C = undefined, G = Float64Array> {
         id: term.id,
         label: term.label,
         equation: term.equation,
+        ...(term.equationLatex !== undefined ? { equationLatex: term.equationLatex } : {}),
+        ...(term.equationMathML !== undefined ? { equationMathML: term.equationMathML } : {}),
+        ...(term.equationWhereMathML !== undefined
+          ? { equationWhereMathML: term.equationWhereMathML }
+          : {}),
         provenance: term.provenance,
         dof: term.dof,
         ...(term.constants !== undefined ? { constants: { ...term.constants } } : {}),
@@ -688,5 +723,93 @@ export function createAutodiffTermFactory<S, C, G, Env>(
       },
     };
   }) as BoundAutodiffTermBuilder<S, C, G, Env>;
+}
+
+export interface BoundExprTermSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly provenance?: ProvenanceTier;
+  /** Pure mathematical formula parsed once into an `Expr` AST (single source of truth). */
+  readonly formula: string;
+  /** Declared fixed constants required by `formula`; audited and auto-counted into `dof`. */
+  readonly constants?: Readonly<Record<string, number>>;
+  /** Optional explicit DoF override; defaults to used constant count from `formula`. */
+  readonly dof?: number;
+  /** Pretty-printing options (symbol overrides, clean domain labels, `let` expansion). */
+  readonly format?: FormatExprOptions;
+  readonly codeRef?: string;
+  readonly notes?: string;
+  readonly phenomena?: readonly string[];
+}
+
+export interface BoundExprTermBuilder<S, C, G> {
+  (spec: BoundExprTermSpec & { readonly provenance: ProvenanceTier }): EnergyTerm<S, C, G>;
+  (spec: BoundExprTermSpec & { readonly provenance?: undefined }): TierlessEnergyTerm<S, C, G>;
+}
+
+export interface ExprEnvAdapter<S, C, G, Env extends ExprEvalEnv> {
+  readonly createEnv: (
+    tape: Tape,
+    state: S,
+    ctx: C,
+    constants: Readonly<Record<string, number>>,
+  ) => Env;
+  readonly scatterGrad: (tape: Tape, env: Env, out: G) => void;
+}
+
+/**
+ * Create a model-specific {@link EnergyTerm} binder whose `formula` is a pure mathematical
+ * expression string parsed into an {@link Expr} AST. One source yields `eval()`, exact `grad()`
+ * via `Tape.backward()`, audited `dof` from used constants, and auto-generated Unicode/LaTeX/MathML.
+ */
+export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
+  adapter: ExprEnvAdapter<S, C, G, Env>,
+): BoundExprTermBuilder<S, C, G> {
+  return ((spec: BoundExprTermSpec): TierlessEnergyTerm<S, C, G> => {
+    const ast = simplifyExpr(parseExpr(spec.formula));
+    const constants = spec.constants ? { ...spec.constants } : {};
+    const audit = extractUsedConstants(ast, constants);
+    if (audit.unused.length > 0) {
+      throw new Error(
+        `Energy term "${spec.id}" declared unused constant(s): [${audit.unused.join(", ")}].`,
+      );
+    }
+    const constKeys = Object.keys(audit.used);
+    const dof = spec.dof ?? audit.dof;
+
+    const equation = formatUnicode(ast, spec.format).full;
+    const equationLatex = formatLatex(ast, spec.format).full;
+    const mml = formatMathML(ast, spec.format);
+    const equationWhereMathML =
+      mml.where.length > 0 ? mml.where.map((w) => ({ name: w.name, mathml: w.mathml })) : undefined;
+
+    return {
+      id: spec.id,
+      label: spec.label,
+      ...(spec.provenance !== undefined ? { provenance: spec.provenance } : {}),
+      dof,
+      ...(constKeys.length > 0 ? { constants: audit.used } : {}),
+      equation,
+      equationLatex,
+      equationMathML: mml.main,
+      ...(equationWhereMathML !== undefined ? { equationWhereMathML } : {}),
+      exactGrad: true,
+      ...(spec.codeRef !== undefined ? { codeRef: spec.codeRef } : {}),
+      ...(spec.notes !== undefined ? { notes: spec.notes } : {}),
+      ...(spec.phenomena !== undefined ? { phenomena: spec.phenomena } : {}),
+      eval(state: S, ctx: C): number {
+        const tape = new Tape();
+        const env = adapter.createEnv(tape, state, ctx, audit.used);
+        return evalExprOnTape(ast, tape, env).value;
+      },
+      grad(state: S, ctx: C, out: G): void {
+        const tape = new Tape();
+        const env = adapter.createEnv(tape, state, ctx, audit.used);
+        const root = evalExprOnTape(ast, tape, env);
+        tape.backward(root);
+        adapter.scatterGrad(tape, env, out);
+      },
+    };
+  }) as BoundExprTermBuilder<S, C, G>;
 }
 

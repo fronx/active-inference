@@ -142,6 +142,11 @@ export function toUiTermBreakdown<G = Float64Array>(
       id: entry.id,
       label: entry.label,
       equation: entry.equation,
+      ...(entry.equationLatex !== undefined ? { equationLatex: entry.equationLatex } : {}),
+      ...(entry.equationMathML !== undefined ? { equationMathML: entry.equationMathML } : {}),
+      ...(entry.equationWhereMathML !== undefined
+        ? { equationWhereMathML: entry.equationWhereMathML }
+        : {}),
       provenance: entry.provenance,
       dof: entry.dof,
       ...(entry.constants !== undefined ? { constants: entry.constants } : {}),

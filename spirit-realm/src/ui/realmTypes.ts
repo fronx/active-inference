@@ -128,17 +128,11 @@ export interface RealmErrorItem {
   readonly val: number;
 }
 
-export interface RealmResourceSite {
-  readonly id: number;
-  readonly x: number;
-  readonly y: number;
-  readonly radius: number;
-  readonly threshold: number;
-  readonly energy: number;
-  readonly maxEnergy: number;
-  readonly kind: 0 | 1;
-  readonly harvestRate: number;
-  readonly lastYield: number;
+export interface RealmResourceGrid {
+  readonly dim: number;
+  readonly halfExtent: number;
+  readonly density: Float32Array;
+  readonly yieldGrid: Float32Array;
 }
 
 export interface RealmSnapshot {
@@ -149,7 +143,7 @@ export interface RealmSnapshot {
   readonly commCut: boolean;
   readonly binaryActive: boolean;
   readonly needsEnabled?: boolean;
-  readonly resourceSites?: readonly RealmResourceSite[];
+  readonly resourceGrid?: RealmResourceGrid;
   readonly agents: readonly RealmAgent[];
   readonly clusters: readonly RealmCluster[];
   readonly edges: readonly RealmEdge[];

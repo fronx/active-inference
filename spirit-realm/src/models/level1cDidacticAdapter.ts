@@ -30,6 +30,7 @@ import {
   createWorldFrameSoA,
   type MutableWorldFrameSoA,
 } from "../../../packages/aif-ts/src/runtime/session.js";
+import { SOFT_SITE_THRESHOLD, STUBBORN_SITE_THRESHOLD } from "./level1cNeeds.js";
 import { beliefVecColor, certaintyWord, clamp } from "../ui/colorMap.js";
 import type {
   RealmAgent,
@@ -497,34 +498,42 @@ export function describeLevel1cHover(
   }
 
   if (target.kind === "site") {
-    const site = snapshot.resourceSites?.find((s) => s.id === target.id);
-    if (!site) return null;
-    const isStubborn = site.kind === 1;
+    const rg = snapshot.resourceGrid;
+    if (!rg) return null;
+    const dVal = rg.density[target.id] ?? 0;
+    if (Math.abs(dVal) <= 0.01) return null;
+    const yVal = rg.yieldGrid[target.id] ?? 0;
+    const isStubborn = dVal < 0;
     const color = isStubborn ? "#f59e0b" : "#34d399";
-    const pctEnergy = Math.round((site.energy / Math.max(0.1, site.maxEnergy)) * 100);
-    const pctYield = Math.round(site.lastYield * 100);
+    const pctDensity = Math.round(clamp(Math.abs(dVal), 0, 1) * 100);
+    const pctYield = Math.round(clamp(yVal, 0, 1) * 100);
+    const thresh = isStubborn ? STUBBORN_SITE_THRESHOLD : SOFT_SITE_THRESHOLD;
+    const gx = target.id % rg.dim;
+    const gy = Math.floor(target.id / rg.dim);
     return {
       composite: [
         { type: "dot", fill: color, stroke: "#ffffff" },
         { type: "ring", color, dash: isStubborn ? "4 3" : undefined, width: 1.5 },
       ],
-      title: isStubborn ? `Stubborn Team Site #${site.id + 1}` : `Soft Solo Site #${site.id + 1}`,
-      sub: `Energy ${pctEnergy}% · Threshold K=${site.threshold.toFixed(2)} · Yield ${pctYield}%`,
+      title: isStubborn
+        ? `Stubborn Collective Pixel (${gx}, ${gy})`
+        : `Soft Resource Pixel (${gx}, ${gy})`,
+      sub: `Density ${pctDensity}% · Threshold K=${thresh.toFixed(2)} · Yield ${pctYield}%`,
       layers: [
         {
           icon: { type: "dot", fill: color, stroke: "#ffffff" },
-          name: isStubborn ? "Collective work lock" : "Single-agent affordance",
+          name: isStubborn ? "Cooperative work seam" : "Beak-contact grazing",
           text: isStubborn
-            ? "Too hard for one individual (<25% yield alone). Needs 6–8+ aligned agents teaming up with Shapeable world."
-            : "Yields readily (~85%) to even a single active agent searching and opening its sensory gate.",
+            ? "Too tough for one agent alone (<25% yield). Needs a group gathered along the seam + Shapeable world."
+            : "Bitten away pixel-by-pixel whenever an agent touches it, leaving visible ragged outlines.",
         },
         {
           icon: { type: "ring", color, width: 1.5 },
-          name: "Relocation on depletion",
-          text: "Once harvested down, the site shifts elsewhere in the arena so agents keep adapting.",
+          name: "Natural steady regrowth",
+          text: "Untouched fertile pixels regrow organically over time without spawning sudden deposits.",
         },
       ],
-      hint: "Raise Shapeable world (η_W) to soften resistance across both solo and collective sites.",
+      hint: "Raise Shapeable world (η_W) to soften resistance across both soft meadows and stubborn veins.",
     };
   }
 
@@ -1461,8 +1470,13 @@ export class Level1cDidacticController {
       commCut: P.commCut,
       binaryActive: P.gBinary > 0.35,
       needsEnabled: Boolean(P.needsEnabled),
-      resourceSites: P.needsEnabled
-        ? st.resourceSites.map((s) => ({ ...s }))
+      resourceGrid: P.needsEnabled
+        ? {
+            dim: st.resourceGrid.dim,
+            halfExtent: st.resourceGrid.halfExtent,
+            density: new Float32Array(st.resourceGrid.density),
+            yieldGrid: new Float32Array(st.resourceGrid.yieldGrid),
+          }
         : undefined,
       agents,
       clusters,
@@ -1762,8 +1776,13 @@ export class Level1cDidacticController {
       commCut: P.commCut,
       binaryActive: P.gBinary > 0.35,
       needsEnabled: Boolean(P.needsEnabled),
-      resourceSites: P.needsEnabled
-        ? st.resourceSites.map((s) => ({ ...s }))
+      resourceGrid: P.needsEnabled
+        ? {
+            dim: st.resourceGrid.dim,
+            halfExtent: st.resourceGrid.halfExtent,
+            density: new Float32Array(st.resourceGrid.density),
+            yieldGrid: new Float32Array(st.resourceGrid.yieldGrid),
+          }
         : undefined,
       agents,
       clusters: [],

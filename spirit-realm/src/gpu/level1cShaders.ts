@@ -28,6 +28,11 @@ import {
 import { collectFreeSymbols } from "../../../packages/aif-ts/src/math/expr.js";
 import { LEVEL1C_TERMS } from "../models/level1cModel.js";
 import {
+  MAX_LOCAL_RESOURCE_PIXELS,
+  RESOURCE_GRID_DIM,
+  RESOURCE_GRID_VEC4S,
+} from "../models/level1cNeeds.js";
+import {
   emitWgslBodyPairBlocks,
   emitWgslLocalBlocks,
   emitWgslPeerBlocks,
@@ -80,31 +85,114 @@ export const SIM_FLAG_ERRORS_ON = 1 << 9;
 export const SIM_FLAG_NEEDS_ENABLED = 1 << 10;
 
 export const WGSL_NEEDS_UNIFORMS = /* wgsl */ `
-struct ResourceSiteGpu {
-  posRadThresh: vec4<f32>, // x, y, radius, threshold
-  energyMeta: vec4<f32>,   // energy, maxEnergy, lastYield, kind (0=soft, 1=stubborn)
-};
-
 struct NeedsUniforms {
-  header: vec4<f32>,       // enabled (>0.5), siteCount (0..6), etaWorld, popNorm
-  sites: array<ResourceSiteGpu, 6>,
+  header: vec4<f32>, // enabled (>0.5), dim, halfExtent, etaWorld
+  density: array<vec4<f32>, ${RESOURCE_GRID_VEC4S}>,
+  yieldGrid: array<vec4<f32>, ${RESOURCE_GRID_VEC4S}>,
 };
 `;
 
+export const WGSL_NEEDS_GRID_READERS = /* wgsl */ `
+fn readNeedsDensity(idx: u32) -> f32 {
+  return needs.density[idx >> 2u][idx & 3u];
+}
+
+fn readNeedsYield(idx: u32) -> f32 {
+  return needs.yieldGrid[idx >> 2u][idx & 3u];
+}
+`;
+
 export const WGSL_NEEDS_STEP_HELPERS = /* wgsl */ `
-struct NeedsStepPrep {
+struct NeedsStepMeta {
   cDist: f32,
   kappaNeed: f32,
   kappaGNeed: f32,
   siteCount: u32,
   intake: f32,
-  siteX: array<f32, 6>,
-  siteY: array<f32, 6>,
-  siteReward: array<f32, 6>,
+  seeking: f32,
 };
 
+fn computeNeedsCellWeight(cellSize: f32, cDist: f32) -> f32 {
+  let h = cellSize * cDist;
+  return (h * h) * 0.15915494;
+}
+
+fn computeNeedsPixelReward(dVal: f32, yVal: f32, socialResp: f32) -> f32 {
+  let mag = clamp(abs(dVal), 0.0, 1.0);
+  if (mag <= 0.01) {
+    return 0.0;
+  }
+  let isStubborn = dVal < 0.0;
+  let feas = select(
+    1.05,
+    0.04 + 1.35 * clamp(yVal, 0.0, 1.0) + NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0.0, 1.0),
+    isStubborn,
+  );
+  return select(1.0, 1.35, isStubborn) * mag * feas;
+}
+
+fn computeNeedsLocalCue(arenaR: f32, x: f32, y: f32) -> f32 {
+  let dim = RESOURCE_GRID_DIM;
+  let dimI = i32(dim);
+  let halfExt = max(0.25, needs.header.z);
+  let cellSize = (2.0 * halfExt) / f32(dim);
+  let gxC = clamp(i32(floor((x + halfExt) / cellSize)), 0, dimI - 1);
+  let gyC = clamp(i32(floor((y + halfExt) / cellSize)), 0, dimI - 1);
+
+  let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
+  let halfC2 = 0.5 * cDist * cDist;
+  let cellW = computeNeedsCellWeight(cellSize, cDist);
+
+  let sten = i32(RESOURCE_STENCIL_HALF);
+  let minY = max(0, gyC - sten);
+  let maxY = min(dimI - 1, gyC + sten);
+  let minX = max(0, gxC - sten);
+  let maxX = min(dimI - 1, gxC + sten);
+
+  var cueSum: f32 = 0.0;
+  for (var gy: i32 = minY; gy <= maxY; gy = gy + 1) {
+    let cy = -halfExt + (f32(gy) + 0.5) * cellSize;
+    let dy = y - cy;
+    let rowOff = u32(gy) * dim;
+    for (var gx: i32 = minX; gx <= maxX; gx = gx + 1) {
+      let cellIdx = rowOff + u32(gx);
+      let dVal = readNeedsDensity(cellIdx);
+      if (abs(dVal) <= 0.01) {
+        continue;
+      }
+      let cx = -halfExt + (f32(gx) + 0.5) * cellSize;
+      let dx = x - cx;
+      let yVal = readNeedsYield(cellIdx);
+      let reward = computeNeedsPixelReward(dVal, yVal, 0.0);
+      cueSum = cueSum + cellW * reward * exp(-halfC2 * (dx * dx + dy * dy));
+    }
+  }
+  return clamp(cueSum, 0.0, 1.0);
+}
+
+fn computeNeedsTargetSpeed(
+  baseVPref: f32,
+  cruiseScaled: f32,
+  urgency: f32,
+  localCue: f32,
+  needsEnabled: bool,
+) -> f32 {
+  if (!needsEnabled) {
+    return baseVPref;
+  }
+  let u = clamp(urgency, 0.0, 1.0);
+  let cue = clamp(localCue, 0.0, 1.0);
+  let seeking = u * (1.0 - cue);
+  let seekingSpeed = select(
+    0.0,
+    cruiseScaled * (0.45 + 0.85 * seeking) * min(1.0, seeking * 3.0),
+    seeking > 0.02,
+  );
+  let consummatoryCalm = 1.0 - 0.58 * cue * min(1.0, u * 2.2);
+  return max(baseVPref * consummatoryCalm, seekingSpeed);
+}
+
 fn prepareNeedsStep(
-  needsData: NeedsUniforms,
   arenaR: f32,
   urgency: f32,
   x: f32,
@@ -112,41 +200,75 @@ fn prepareNeedsStep(
   gate: f32,
   actionAim: f32,
   socialResp: f32,
-) -> NeedsStepPrep {
-  var out: NeedsStepPrep;
+  siteX: ptr<function, array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>>,
+  siteY: ptr<function, array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>>,
+  siteReward: ptr<function, array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>>,
+) -> NeedsStepMeta {
+  var out: NeedsStepMeta;
+  let u = clamp(urgency, 0.0, 1.0);
   out.cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
-  out.kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / out.cDist;
-  out.kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * urgency * urgency;
-  out.siteCount = min(6u, u32(round(max(0.0, needsData.header.y))));
+  out.kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * u) / out.cDist;
+  out.kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u * u;
+  out.siteCount = 0u;
   out.intake = 0.0;
-  for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
-    if (sIdx >= out.siteCount) {
-      break;
-    }
-    let prt = needsData.sites[sIdx].posRadThresh;
-    let em = needsData.sites[sIdx].energyMeta;
-    let sRad = max(0.05, prt.z);
-    let dxS = x - prt.x;
-    let dyS = y - prt.y;
-    let dS = sqrt(dxS * dxS + dyS * dyS);
-    let eFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
-    let lastYield = clamp(em.z, 0.0, 1.0);
-    let isStubborn = em.w >= 0.5;
-    let feas = select(
-      1.05,
-      0.25 + 1.25 * lastYield + NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0.0, 1.0),
-      isStubborn,
-    );
-    out.siteX[sIdx] = prt.x;
-    out.siteY[sIdx] = prt.y;
-    out.siteReward[sIdx] = select(1.0, 1.35, isStubborn) * eFrac * feas;
-    if (dS < sRad && em.x > 0.02) {
-      let falloff = 1.0 - dS / sRad;
-      let gainRate = select(0.34, 0.46, isStubborn);
-      let siteWork = (0.35 + 0.65 * gate) * (0.4 + 0.6 * actionAim);
-      out.intake = out.intake + gainRate * lastYield * (0.55 + 0.45 * falloff) * siteWork;
+  out.seeking = u;
+
+  let dim = RESOURCE_GRID_DIM;
+  let dimI = i32(dim);
+  let halfExt = max(0.25, needs.header.z);
+  let cellSize = (2.0 * halfExt) / f32(dim);
+  let halfC2 = 0.5 * out.cDist * out.cDist;
+  let cellW = computeNeedsCellWeight(cellSize, out.cDist);
+  let gxC = clamp(i32(floor((x + halfExt) / cellSize)), 0, dimI - 1);
+  let gyC = clamp(i32(floor((y + halfExt) / cellSize)), 0, dimI - 1);
+  let sten = i32(RESOURCE_STENCIL_HALF);
+  let minY = max(0, gyC - sten);
+  let maxY = min(dimI - 1, gyC + sten);
+  let minX = max(0, gxC - sten);
+  let maxX = min(dimI - 1, gxC + sten);
+  let contactR = 1.35 * cellSize;
+  let siteWork = (0.35 + 0.65 * clamp(gate, 0.0, 1.0)) * (0.4 + 0.6 * clamp(actionAim, 0.0, 1.0));
+
+  var intake: f32 = 0.0;
+  var cueSum: f32 = 0.0;
+
+  for (var gy: i32 = minY; gy <= maxY; gy = gy + 1) {
+    let cy = -halfExt + (f32(gy) + 0.5) * cellSize;
+    let dy = y - cy;
+    let rowOff = u32(gy) * dim;
+    for (var gx: i32 = minX; gx <= maxX; gx = gx + 1) {
+      let cellIdx = rowOff + u32(gx);
+      let dVal = readNeedsDensity(cellIdx);
+      if (abs(dVal) <= 0.01) {
+        continue;
+      }
+      let cx = -halfExt + (f32(gx) + 0.5) * cellSize;
+      let dx = x - cx;
+      let d2 = dx * dx + dy * dy;
+      let yVal = readNeedsYield(cellIdx);
+
+      if (out.siteCount < MAX_LOCAL_RESOURCE_PIXELS) {
+        (*siteX)[out.siteCount] = cx;
+        (*siteY)[out.siteCount] = cy;
+        (*siteReward)[out.siteCount] = cellW * computeNeedsPixelReward(dVal, yVal, socialResp);
+        out.siteCount = out.siteCount + 1u;
+      }
+
+      let cueR = computeNeedsPixelReward(dVal, yVal, 0.0);
+      cueSum = cueSum + cellW * cueR * exp(-halfC2 * d2);
+
+      let dist = sqrt(d2);
+      if (dist < contactR) {
+        let isStubborn = dVal < 0.0;
+        let falloff = 1.0 - dist / contactR;
+        let gainRate = select(0.44, 0.52, isStubborn);
+        intake = intake + gainRate * yVal * min(1.0, abs(dVal) * 1.4) * (0.25 + 0.75 * falloff) * siteWork;
+      }
     }
   }
+
+  out.intake = min(0.65, intake);
+  out.seeking = u * (1.0 - clamp(cueSum, 0.0, 1.0));
   return out;
 }
 
@@ -890,7 +1012,6 @@ ${WGSL_COMMON_STRUCTS}
 ${WGSL_NEEDS_UNIFORMS}
 
 ${WGSL_LEVEL1C_CONSTANTS}
-${WGSL_NEEDS_STEP_HELPERS}
 const MAX_NEIGHBORS: u32 = ${MAX_NEIGHBORS}u;
 
 var<private> RAY_UX: array<f32, 8> = array<f32, 8>(
@@ -908,6 +1029,9 @@ var<private> RAY_UY: array<f32, 8> = array<f32, 8>(
 @group(0) @binding(5) var<storage, read> fieldState: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> fieldGridC: array<f32>;
 @group(0) @binding(7) var<uniform> needs: NeedsUniforms;
+
+${WGSL_NEEDS_GRID_READERS}
+${WGSL_NEEDS_STEP_HELPERS}
 
 struct FieldSample {
   zx: f32,
@@ -1333,8 +1457,14 @@ ${SPARSE_GPU_RSOC_WGSL}
   let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
   let needsEnabled = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
   let urgency = select(0.0, clamp(0.65 - 0.35 * clamp(a.stateTag.x, 0.0, 1.0), 0.25, 0.70), needsEnabled);
-  let vPrefMob = select(0.0, sim.f8.z * velScale * actionAim * (0.28 + 0.72 * urgency), needsEnabled);
-  let vPref = max(sim.f8.z * velScale * actionAim * authJacobian, vPrefMob);
+  let localCue = select(0.0, computeNeedsLocalCue(arenaR, x, y), needsEnabled);
+  let vPref = computeNeedsTargetSpeed(
+    sim.f8.z * velScale * actionAim * authJacobian,
+    sim.f8.z * velScale,
+    urgency,
+    localCue,
+    needsEnabled,
+  );
 
   // 7. Kinetic self-propulsion speed well (auto-derived from LEVEL1C_TERMS)
 ${SPARSE_GPU_LOCAL_SPEED_WGSL}
@@ -1405,16 +1535,29 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
 
   // 10b. Opt-in Needs foraging layer (auto-derived from LEVEL1C_TERMS, scope: "sites")
   var needsIntake: f32 = 0.0;
+  var needsSeeking: f32 = 0.0;
   if (needsEnabled) {
-    let prep = prepareNeedsStep(needs, arenaR, urgency, x, y, gate, actionAim, rSocSum);
+    var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
+    var siteY: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
+    var siteReward: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
+    let prep = prepareNeedsStep(
+      arenaR,
+      urgency,
+      x,
+      y,
+      gate,
+      actionAim,
+      rSocSum,
+      &siteX,
+      &siteY,
+      &siteReward,
+    );
     let cDist = prep.cDist;
     let kappaNeed = prep.kappaNeed;
     let kappaGNeed = prep.kappaGNeed;
     let siteCount = prep.siteCount;
-    var siteX = prep.siteX;
-    var siteY = prep.siteY;
-    var siteReward = prep.siteReward;
     needsIntake = prep.intake;
+    needsSeeking = prep.seeking;
 ${SPARSE_GPU_SITE_TERMS_WGSL}
   }
 
@@ -1457,8 +1600,9 @@ ${SPARSE_GPU_SITE_TERMS_WGSL}
   let gateLogitNext = clamp(gateLogit + dq, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
 
   // Spatial + velocity action
-  var ax = -sim.f9.x * dFdx * velScale - 1.15 * dFdvx * velScale + nX1 * sim.f9.y * 4.0 * velScale;
-  var ay = -sim.f9.x * dFdy * velScale - 1.15 * dFdvy * velScale + nX2 * sim.f9.y * 4.0 * velScale;
+  let effNoiseX = select(0.0, sim.f9.y + select(0.0, NEEDS_SEEKING_NOISE * needsSeeking, needsEnabled), sim.f9.y > 0.0);
+  var ax = -sim.f9.x * dFdx * velScale - 1.15 * dFdvx * velScale + nX1 * effNoiseX * 4.0 * velScale;
+  var ay = -sim.f9.x * dFdy * velScale - 1.15 * dFdvy * velScale + nX2 * effNoiseX * 4.0 * velScale;
   let maxAcc = 9.0 * velScale;
   let aM = length(vec2<f32>(ax, ay));
   if (aM > maxAcc) {
@@ -1577,6 +1721,7 @@ struct RenderUniforms {
 // ---------------------------------------------------------------------------
 export const RENDER_FIELD_WGSL = /* wgsl */ `
 const FIELD_DIM: u32 = ${FIELD_DIM}u;
+const RESOURCE_GRID_DIM: u32 = ${RESOURCE_GRID_DIM}u;
 ${WGSL_RENDER_UNIFORMS}
 ${WGSL_NEEDS_UNIFORMS}
 ${WGSL_COLOR_HELPERS}
@@ -1584,6 +1729,8 @@ ${WGSL_COLOR_HELPERS}
 @group(0) @binding(0) var<uniform> ren: RenderUniforms;
 @group(0) @binding(1) var<storage, read> fieldState: array<vec4<f32>>;
 @group(0) @binding(2) var<uniform> needs: NeedsUniforms;
+
+${WGSL_NEEDS_GRID_READERS}
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -1763,50 +1910,34 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       col = mix(col, vec3<f32>(0.973, 0.980, 0.988), borderA);
     }
 
-    // Opt-in Needs layer: World Resource Deposits (area ~ energy, depth ~ energy & active yield)
+    // Opt-in Needs layer: 40x40 Resource Pixel Grid (emerald soft + amber stubborn)
     if (needs.header.x > 0.5) {
-      let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
-      for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
-        if (sIdx >= siteCount) {
-          break;
-        }
-        let prt = needs.sites[sIdx].posRadThresh;
-        let em = needs.sites[sIdx].energyMeta;
-        let sPos = prt.xy;
-        let sRad = max(0.05, prt.z);
-        let energyFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
-        let yieldFrac = clamp(em.z, 0.0, 1.0);
-        let isStubborn = em.w >= 0.5;
-
-        let sCol = select(
-          vec3<f32>(0.204, 0.827, 0.600), // #34d399 emerald soft site
-          vec3<f32>(0.961, 0.620, 0.043), // #f59e0b amber stubborn site
-          isStubborn
-        );
-
-        let dSitePx = length(vec2<f32>(wx, wy) - sPos) * worldScale;
-        let rPx = max(12.0, sRad * worldScale);
-        if (dSitePx < rPx + 6.0) {
-          let sAng = atan2(wy - sPos.y, wx - sPos.x);
-          let dash = select(1.0, step(0.0, sin(sAng * 12.0)), isStubborn);
-          let ringA = (1.0 - smoothstep(0.0, 1.6, abs(dSitePx - rPx))) * dash * (0.16 + 0.18 * energyFrac);
-          col = mix(col, sCol, ringA);
-
-          let poolR = max(3.0, rPx * sqrt(energyFrac));
-          let inPool = 1.0 - smoothstep(poolR - 1.6, poolR + 1.2, dSitePx);
-          let h = clamp(1.0 - dSitePx / max(poolR, 1.0), 0.0, 1.0);
-          let mound = h * h * (3.0 - 2.0 * h);
-          let activeLift = select(1.0 + 0.28 * yieldFrac, 0.48 + 0.72 * yieldFrac, isStubborn);
-          let depthAlpha = inPool * (0.14 + 0.54 * energyFrac) * (0.35 + 0.65 * mound) * clamp(activeLift, 0.4, 1.25);
-          let coreTint = mix(
-            sCol,
-            vec3<f32>(0.92, 0.99, 0.96),
-            0.35 * mound * mound * energyFrac * clamp(activeLift, 0.5, 1.2)
+      let rHalfExt = max(0.25, needs.header.z);
+      let spanInv = 1.0 / (2.0 * rHalfExt);
+      let uCell = (wx + rHalfExt) * spanInv * f32(RESOURCE_GRID_DIM);
+      let vCell = (wy + rHalfExt) * spanInv * f32(RESOURCE_GRID_DIM);
+      if (uCell >= 0.0 && uCell < f32(RESOURCE_GRID_DIM) && vCell >= 0.0 && vCell < f32(RESOURCE_GRID_DIM)) {
+        let gx = u32(floor(uCell));
+        let gy = u32(floor(vCell));
+        let cellIdx = gy * RESOURCE_GRID_DIM + gx;
+        let dVal = readNeedsDensity(cellIdx);
+        if (abs(dVal) > 0.01) {
+          let isStubborn = dVal < 0.0;
+          let mag = clamp(abs(dVal), 0.0, 1.0);
+          let yVal = clamp(readNeedsYield(cellIdx), 0.0, 1.0);
+          let sCol = select(
+            vec3<f32>(0.204, 0.827, 0.600),
+            vec3<f32>(0.961, 0.620, 0.043),
+            isStubborn
           );
-          col = mix(col, coreTint, clamp(depthAlpha, 0.0, 0.88));
-
-          let poolRim = (1.0 - smoothstep(0.0, 1.5, abs(dSitePx - poolR))) * (0.28 + 0.48 * energyFrac) * clamp(activeLift, 0.5, 1.15);
-          col = mix(col, sCol, clamp(poolRim, 0.0, 0.9));
+          let fx = fract(uCell);
+          let fy = fract(vCell);
+          let edge = min(min(fx, 1.0 - fx), min(fy, 1.0 - fy));
+          let activeLift = select(1.0 + 0.25 * yVal, 0.45 + 0.75 * yVal, isStubborn);
+          let alpha = clamp((0.18 + 0.68 * mag) * activeLift, 0.10, 0.90);
+          let tileCol = mix(sCol, vec3<f32>(0.94, 0.99, 0.96), 0.22 * mag * yVal);
+          let framedCol = select(tileCol, tileCol * 0.68, edge < 0.08);
+          col = mix(col, framedCol, alpha);
         }
       }
     }

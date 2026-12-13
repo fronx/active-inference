@@ -13,7 +13,7 @@ import { wendlandC2Kernel } from "../../../../packages/aif-ts/src/spatial/kernel
 import { SparseCouplingChannel } from "../../../../packages/aif-ts/src/spatial/sparseChannel.js";
 import { SpatialIndex2D } from "../../../../packages/aif-ts/src/spatial/spatialHash.js";
 import {
-  createInitialResourceSites,
+  createInitialResourceGrid,
   DEFAULT_INITIAL_VITALITY,
   SOLO_INITIAL_VITALITY,
 } from "../level1cNeeds.js";
@@ -162,7 +162,7 @@ export function createLevel1cState(
     grainPhase1,
     grainPhase2,
     grainPhase3,
-    resourceSites: createInitialResourceSites(finalParams.arenaRadius),
+    resourceGrid: createInitialResourceGrid(finalParams.arenaRadius),
     time: 0,
     stepCount: 0,
   };
@@ -253,7 +253,7 @@ export function applyParamsInPlace(
     Boolean(patch.needsEnabled) !== Boolean(prev.needsEnabled)
   ) {
     if (next.needsEnabled) {
-      state.resourceSites = createInitialResourceSites(next.arenaRadius);
+      state.resourceGrid = createInitialResourceGrid(next.arenaRadius);
       const initVit =
         state.agents.length === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
       for (const a of state.agents) {
@@ -261,7 +261,7 @@ export function applyParamsInPlace(
       }
     }
   } else if (patch.arenaRadius !== undefined && next.needsEnabled) {
-    state.resourceSites = createInitialResourceSites(next.arenaRadius);
+    state.resourceGrid = createInitialResourceGrid(next.arenaRadius);
   }
 
   runtime.updateGeometryAndFieldState();

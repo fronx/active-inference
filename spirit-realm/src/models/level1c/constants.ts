@@ -19,7 +19,7 @@ import type { CompactKernel2D, KernelEvalOut } from "../../../../packages/aif-ts
 import type { SparseCouplingChannel } from "../../../../packages/aif-ts/src/spatial/sparseChannel.js";
 import type { SpatialIndex2D } from "../../../../packages/aif-ts/src/spatial/spatialHash.js";
 import type { MilestoneRecord } from "../../../../packages/aif-ts/src/workbench/ledger.js";
-import type { ResourceSite } from "../level1cNeeds.js";
+import type { ResourceGrid } from "../level1cNeeds.js";
 
 // ---------------------------------------------------------------------------
 // Constants (Matched 1:1 with Verified Level 1c Pass 1)
@@ -537,7 +537,7 @@ export interface Level1cState {
   grainPhase1: number;
   grainPhase2: number;
   grainPhase3: number;
-  resourceSites: ResourceSite[];
+  resourceGrid: ResourceGrid;
   time: number;
   stepCount: number;
 }

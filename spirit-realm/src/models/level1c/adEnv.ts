@@ -26,9 +26,10 @@ import {
   type Level1cState,
 } from "./constants.js";
 import {
-  MAX_RESOURCE_SITES,
+  RESOURCE_STENCIL_HALF,
+  computeNeedsCellWeight,
   computeNeedsKappa,
-  computeNeedsSiteReward,
+  computeNeedsPixelReward,
 } from "../level1cNeeds.js";
 import { infoGainPriorLogit } from "./topology.js";
 import { effectiveSpaceRadius, level1cCellAreaWeight, level1cKalmanGain } from "./worldField.js";
@@ -242,7 +243,7 @@ export function createLevel1cExprEnv(
     };
 
     const g0i = clamp(a.g0, 0.04, 0.96);
-    const needsActive = Boolean(P.needsEnabled) && state.resourceSites.length > 0;
+    const needsActive = Boolean(P.needsEnabled) && state.resourceGrid.dim > 0;
     const urgency = needsActive ? clamp(1 - a.vitality, 0, 1) : 0;
     const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, P.arenaRadius);
 
@@ -427,14 +428,32 @@ export function createLevel1cExprEnv(
         sites: () => {
           if (!needsActive) return [];
           const out: ExprEvalEnv[] = [];
-          const count = Math.min(MAX_RESOURCE_SITES, state.resourceSites.length);
-          for (let sIdx = 0; sIdx < count; sIdx++) {
-            const s = state.resourceSites[sIdx]!;
-            const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
-            out.push({
-              scalars: { R_s: computeNeedsSiteReward(s.kind, eFrac, s.lastYield, a.socialResp) },
-              vectors: { x_s: { x: s.x, y: s.y } },
-            });
+          const grid = state.resourceGrid;
+          const dim = grid.dim;
+          const halfExt = Math.max(0.25, grid.halfExtent);
+          const cellSize = (2 * halfExt) / dim;
+          const cellW = computeNeedsCellWeight(cellSize, cDist);
+          const gxC = clamp(Math.floor((a.x + halfExt) / cellSize), 0, dim - 1);
+          const gyC = clamp(Math.floor((a.y + halfExt) / cellSize), 0, dim - 1);
+          const minY = Math.max(0, gyC - RESOURCE_STENCIL_HALF);
+          const maxY = Math.min(dim - 1, gyC + RESOURCE_STENCIL_HALF);
+          const minX = Math.max(0, gxC - RESOURCE_STENCIL_HALF);
+          const maxX = Math.min(dim - 1, gxC + RESOURCE_STENCIL_HALF);
+          for (let gy = minY; gy <= maxY; gy++) {
+            const cy = -halfExt + (gy + 0.5) * cellSize;
+            const rowOff = gy * dim;
+            for (let gx = minX; gx <= maxX; gx++) {
+              const cellIdx = rowOff + gx;
+              const d = grid.density[cellIdx]!;
+              if (Math.abs(d) <= 0.01) continue;
+              const cx = -halfExt + (gx + 0.5) * cellSize;
+              out.push({
+                scalars: {
+                  R_s: cellW * computeNeedsPixelReward(d, grid.yieldGrid[cellIdx]!, a.socialResp),
+                },
+                vectors: { x_s: { x: cx, y: cy } },
+              });
+            }
           }
           return out;
         },

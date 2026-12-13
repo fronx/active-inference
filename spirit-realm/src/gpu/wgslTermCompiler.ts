@@ -17,6 +17,7 @@ import {
 } from "../../../packages/aif-ts/src/math/compileExpr.js";
 import { bin, type Expr } from "../../../packages/aif-ts/src/math/expr.js";
 import { LEVEL1C_TERMS } from "../models/level1cModel.js";
+import { MAX_LOCAL_RESOURCE_PIXELS } from "../models/level1cNeeds.js";
 import { SIM_UNIFORM_WGSL } from "./simUniforms.js";
 
 const U = SIM_UNIFORM_WGSL;
@@ -344,7 +345,7 @@ export function emitWgslSiteBlocks(spec: {
           target: "wgsl",
           itemCountExpr: "siteCount",
           indexVar: "sIdx",
-          maxItems: 6,
+          maxItems: MAX_LOCAL_RESOURCE_PIXELS,
           includeEnergy: spec.includeEnergy,
           constants: omitMappedConstants(t.constants, WGSL_SITE_SYMBOL_MAP),
           vectors: WGSL_SITE_VECTORS,

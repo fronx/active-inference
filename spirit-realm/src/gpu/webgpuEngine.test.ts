@@ -33,10 +33,12 @@ import {
   WGSL_LEVEL1C_CONSTANTS,
 } from "./simUniforms.js";
 import {
-  createInitialResourceSites,
+  createInitialResourceGrid,
+  MAX_LOCAL_RESOURCE_PIXELS,
   NEEDS_UNIFORM_BYTES,
   NEEDS_UNIFORM_FLOATS,
   packNeedsUniforms,
+  RESOURCE_GRID_DIM,
 } from "../models/level1cNeeds.js";
 import {
   DENSE_WG_SIZE,
@@ -181,7 +183,7 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
       target: "wgsl",
       itemCountExpr: "siteCount",
       indexVar: "sIdx",
-      maxItems: 6,
+      maxItems: MAX_LOCAL_RESOURCE_PIXELS,
       constants: LEVEL1C_TERMS.needs_foraging.constants,
       vectors: { x_i: { x: "x", y: "y" }, x_s: { x: "xs", y: "ys" } },
       wrt: ["x", "y", "g_i"],
@@ -202,7 +204,7 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
       context: "webgpuEngine.test.ts :: sites/needs_foraging",
     });
     expect(dynamicSiteWgsl).not.toMatch(/\bpow\(/);
-    expect(dynamicSiteWgsl).toContain("array<f32, 6>");
+    expect(dynamicSiteWgsl).toContain("for (var sIdx");
     expect(dynamicSiteWgsl).toContain("dFdg = dFdg +");
 
     // Declarative SimUniforms & single-source constants from constants.ts
@@ -597,16 +599,16 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(ren[27]).toBe(0);
   });
 
-  it("packs NeedsUniforms cleanly as a 208-byte 16-byte-aligned buffer", () => {
-    expect(NEEDS_UNIFORM_BYTES).toBe(208);
+  it("packs NeedsUniforms cleanly as a 12816-byte 16-byte-aligned buffer", () => {
+    expect(NEEDS_UNIFORM_BYTES).toBe(12816);
     expect(NEEDS_UNIFORM_BYTES % 16).toBe(0);
-    const sites = createInitialResourceSites(0.92);
+    const grid = createInitialResourceGrid(0.92);
     const buf = new Float32Array(NEEDS_UNIFORM_FLOATS);
-    packNeedsUniforms(buf, true, sites, 0.72, 1);
+    packNeedsUniforms(buf, true, grid, 0.72);
     expect(buf[0]).toBe(1);
-    expect(buf[1]).toBe(6);
-    expect(buf[2]).toBeCloseTo(0.72, 5);
-    expect(buf[3]).toBe(1);
+    expect(buf[1]).toBe(RESOURCE_GRID_DIM);
+    expect(buf[2]).toBeGreaterThan(0.5);
+    expect(buf[3]).toBeCloseTo(0.72, 5);
     for (let i = 0; i < buf.length; i++) {
       expect(Number.isFinite(buf[i]!)).toBe(true);
     }

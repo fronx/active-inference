@@ -33,6 +33,7 @@ import {
   partitionLevel1cWgslTerms,
 } from "./wgslTermCompiler.js";
 import { SIM_UNIFORM_WGSL, WGSL_LEVEL1C_CONSTANTS } from "./simUniforms.js";
+import { MAX_LOCAL_RESOURCE_PIXELS } from "../models/level1cNeeds.js";
 import {
   AGENT_STRIDE_BYTES,
   FIELD_CELLS,
@@ -50,6 +51,7 @@ import {
   SIM_FLAG_RECORD_TRAIL,
   WGSL_COLOR_HELPERS,
   WGSL_COMMON_STRUCTS,
+  WGSL_NEEDS_GRID_READERS,
   WGSL_NEEDS_STEP_HELPERS,
   WGSL_NEEDS_UNIFORMS,
 } from "./level1cShaders.js";
@@ -960,7 +962,6 @@ ${WGSL_EXACT_STRUCTS}
 ${WGSL_NEEDS_UNIFORMS}
 
 ${WGSL_LEVEL1C_CONSTANTS}
-${WGSL_NEEDS_STEP_HELPERS}
 const PI_VAL: f32 = 3.14159265359;
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
@@ -973,6 +974,9 @@ const PI_VAL: f32 = 3.14159265359;
 @group(0) @binding(7) var<storage, read> fieldState: array<vec4<f32>>;
 @group(0) @binding(8) var<storage, read> hashBuf: array<u32>;
 @group(0) @binding(9) var<uniform> needs: NeedsUniforms;
+
+${WGSL_NEEDS_GRID_READERS}
+${WGSL_NEEDS_STEP_HELPERS}
 
 fn readPre(idx: u32) -> AgentPre {
   let base = idx * ${EXACT_PRETELEM_VEC4S_PRE}u;
@@ -1406,8 +1410,14 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dGeomExpDy = pre.p0.z;
   let totalBeliefPrec = pre.p0.w;
   let actionAim = pre.p1.y;
-  let vPrefMob = select(0.0, sim.f8.z * velScale * actionAim * (0.28 + 0.72 * urgency), needsEnabled);
-  let vPref = max(pre.p1.x, vPrefMob);
+  let localCue = select(0.0, computeNeedsLocalCue(arenaR, x, y), needsEnabled);
+  let vPref = computeNeedsTargetSpeed(
+    pre.p1.x,
+    sim.f8.z * velScale,
+    urgency,
+    localCue,
+    needsEnabled,
+  );
   let baseCi = pre.p1.z;
   let effExposure = geomExp * gate;
 
@@ -1596,16 +1606,29 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
   // 10b. Opt-in Needs layer (auto-derived from LEVEL1C_TERMS.needs_foraging)
   var vitalityOut: f32 = 0.0;
   var needsIntake: f32 = 0.0;
+  var needsSeeking: f32 = 0.0;
   if (needsEnabled) {
-    let prep = prepareNeedsStep(needs, arenaR, urgency, x, y, gate, actionAim, socialResp);
+    var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
+    var siteY: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
+    var siteReward: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
+    let prep = prepareNeedsStep(
+      arenaR,
+      urgency,
+      x,
+      y,
+      gate,
+      actionAim,
+      socialResp,
+      &siteX,
+      &siteY,
+      &siteReward,
+    );
     let cDist = prep.cDist;
     let kappaNeed = prep.kappaNeed;
     let kappaGNeed = prep.kappaGNeed;
     let siteCount = prep.siteCount;
-    var siteX = prep.siteX;
-    var siteY = prep.siteY;
-    var siteReward = prep.siteReward;
     needsIntake = prep.intake;
+    needsSeeking = prep.seeking;
 
 ${EXACT_DENSE_SITE_TERMS_WGSL}
 
@@ -1668,8 +1691,9 @@ ${EXACT_DENSE_SITE_TERMS_WGSL}
   let dq = clamp(-dt * sim.f8.y * dFdg, -0.35, 0.35);
   let gateLogitNext = clamp(gateLogit + dq, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
 
-  var ax = -sim.f9.x * acc.dFdx * velScale - 1.15 * acc.dFdvx * velScale + nX1 * sim.f9.y * 4.0 * velScale;
-  var ay = -sim.f9.x * acc.dFdy * velScale - 1.15 * acc.dFdvy * velScale + nX2 * sim.f9.y * 4.0 * velScale;
+  let effNoiseX = select(0.0, sim.f9.y + select(0.0, NEEDS_SEEKING_NOISE * needsSeeking, needsEnabled), sim.f9.y > 0.0);
+  var ax = -sim.f9.x * acc.dFdx * velScale - 1.15 * acc.dFdvx * velScale + nX1 * effNoiseX * 4.0 * velScale;
+  var ay = -sim.f9.x * acc.dFdy * velScale - 1.15 * acc.dFdvy * velScale + nX2 * effNoiseX * 4.0 * velScale;
   let maxAcc = 9.0 * velScale;
   let aM = length(vec2<f32>(ax, ay));
   if (aM > maxAcc) {

@@ -3,18 +3,24 @@
  *
  * Designed as a clean, zero-graft-debt extension (off by default):
  * - Individuals share the same single need: metabolic Vitality [0..1].
- * - World Resource Sites sit at fixed capacities across the arena:
- *   - Soft sites (kind = 0, emerald): threshold K = 0.42 — one active agent can
- *     harvest high yield (~85%) via Shapeable world (etaWorld).
- *   - Stubborn sites (kind = 1, amber): threshold K = 2.60 — a lone agent
- *     yields < 25%, requiring 6–8+ aligned agents teaming up with Shapeable world.
- * - Depleted sites deterministically relocate via golden-angle stepping so even
- *   a solitary agent (N = 1) stays in an active sense-act foraging loop.
+ * - World Resources live on a crisp 40x40 organic pixel grid (`ResourceGrid`)
+ *   initialized naturally across the arena via multi-octave deterministic noise:
+ *   - Soft meadow pixels (density > 0, emerald): threshold K = 0.42 — a single
+ *     active agent biting a pixel yields ~85% and carves visible bite marks.
+ *   - Stubborn vein pixels (density < 0, amber): threshold K = 2.60 — a lone
+ *     agent yields < 25%, requiring 6–8+ aligned agents teaming up along the seam.
+ * - No pop-up patches: depleted pixels regrow steadily at `NEEDS_REGROW_RATE`
+ *   up to each fertile pixel's natural carrying `capacity`.
  */
 
-export const MAX_RESOURCE_SITES = 6;
-export const NEEDS_UNIFORM_FLOATS = 52; // 4 header floats + 6 * 8 site floats
-export const NEEDS_UNIFORM_BYTES = NEEDS_UNIFORM_FLOATS * 4; // 208 bytes (multiple of 16)
+export const RESOURCE_GRID_DIM = 40;
+export const RESOURCE_GRID_CELLS = RESOURCE_GRID_DIM * RESOURCE_GRID_DIM; // 1600
+export const RESOURCE_GRID_VEC4S = RESOURCE_GRID_CELLS / 4; // 400
+export const RESOURCE_STENCIL_HALF = 3; // 7x7 local myopic stencil
+export const MAX_LOCAL_RESOURCE_PIXELS = (RESOURCE_STENCIL_HALF * 2 + 1) ** 2; // 49
+
+export const NEEDS_UNIFORM_FLOATS = 4 + RESOURCE_GRID_CELLS * 2; // 3204
+export const NEEDS_UNIFORM_BYTES = NEEDS_UNIFORM_FLOATS * 4; // 12816 (16-byte aligned)
 
 export const DEFAULT_INITIAL_VITALITY = 0.78;
 export const SOLO_INITIAL_VITALITY = 0.62;
@@ -23,41 +29,100 @@ export const SOFT_SITE_THRESHOLD = 0.42;
 export const STUBBORN_SITE_THRESHOLD = 2.60;
 export const HILL_EXPONENT = 2.4;
 
-export const NEEDS_BETA = 4.5;
-export const NEEDS_FORAGE_HORIZON_FRAC = 0.36;
+export const NEEDS_FORAGE_HORIZON_FRAC = 0.08;
 export const NEEDS_DIST_WEIGHT = 1 / NEEDS_FORAGE_HORIZON_FRAC;
 export const NEEDS_PULL_BASE = 0.0;
-export const NEEDS_PULL_URGENCY = 5.4;
+export const NEEDS_PULL_URGENCY = 8.5;
 export const NEEDS_GATE_BASE = 0.0;
 export const NEEDS_GATE_URGENCY = 1.6;
-export const NEEDS_STUBBORN_SOCIAL_COEF = 0.65;
+export const NEEDS_STUBBORN_SOCIAL_COEF = 0.75;
 export const NEEDS_INTEROCEPTIVE_ERR = 1.8;
 export const NEEDS_HARVEST_PREC = 6.0;
+export const NEEDS_SEEKING_NOISE = 0.14;
+export const NEEDS_REGROW_RATE = 0.008;
 
 export type ResourceSiteKind = 0 | 1; // 0 = soft (solo), 1 = stubborn (team)
 
-/**
- * Expected utility / reward for a resource site, interlocking social responsiveness
- * with stubborn collective thresholds so coordinated hierarchies mobilize toward
- * stubborn sites while solo agents prefer soft emerald sites.
- */
-export function computeNeedsSiteReward(
-  kind: ResourceSiteKind,
-  energyFrac: number,
-  lastYield: number,
-  socialResp: number,
-): number {
-  const feas =
-    kind === 0
-      ? 1.05
-      : 0.25 +
-        1.25 * clamp(lastYield, 0, 1) +
-        NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0, 1);
-  return (kind === 0 ? 1.0 : 1.35) * clamp(energyFrac, 0, 1) * feas;
+export interface ResourceGrid {
+  readonly dim: number;
+  halfExtent: number;
+  /** Signed carrying capacity per pixel: >0 soft fertile, <0 stubborn vein, 0 barren */
+  readonly capacity: Float32Array;
+  /** Current resource density: >0 soft emerald (0..1), <0 stubborn amber (-1..0), 0 empty */
+  readonly density: Float32Array;
+  /** 0..1 active Hill harvest yield at each pixel */
+  readonly yieldGrid: Float32Array;
+  /** Cumulative resource mass drained */
+  harvestWork: number;
+}
+
+export interface SiteGatherSample {
+  /** World-space position of agent */
+  x: number;
+  y: number;
+  /** Agent agency / work contribution scalar (0.2..1.5) */
+  work: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function hash2D(ix: number, iy: number, seed: number): number {
+  const s = Math.sin(ix * 127.1 + iy * 311.7 + seed * 74.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function smoothNoise2D(x: number, y: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hash2D(ix, iy, seed);
+  const b = hash2D(ix + 1, iy, seed);
+  const c = hash2D(ix, iy + 1, seed);
+  const d = hash2D(ix + 1, iy + 1, seed);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
+function fbm2D(x: number, y: number, seed: number): number {
+  return 0.68 * smoothNoise2D(x, y, seed) + 0.32 * smoothNoise2D(x * 2.1, y * 2.1, seed + 37);
 }
 
 /**
- * Agent effective work contribution at a resource site, coupling world-openness
+ * Expected utility / reward for an individual resource pixel, interlocking social
+ * responsiveness with stubborn collective thresholds so coordinated hierarchies
+ * mobilize along stubborn seams while solo agents feed on soft emerald pixels.
+ */
+export function computeNeedsPixelReward(
+  density: number,
+  yieldVal: number,
+  socialResp: number,
+): number {
+  const mag = clamp(Math.abs(density), 0, 1);
+  if (mag <= 0.01) return 0;
+  const isStubborn = density < 0;
+  const feas = isStubborn
+    ? 0.04 +
+      1.35 * clamp(yieldVal, 0, 1) +
+      NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0, 1)
+    : 1.05;
+  return (isStubborn ? 1.35 : 1.0) * mag * feas;
+}
+
+/**
+ * Exact 2D Gaussian integral cell normalization `(dx * cDist)^2 / (2 * pi)` so
+ * edge pull & `localCue` remain invariant to grid resolution, arenaRadius, and myopia.
+ */
+export function computeNeedsCellWeight(cellSize: number, cDist: number): number {
+  const h = cellSize * cDist;
+  return (h * h) / (2 * Math.PI);
+}
+
+/**
+ * Agent effective work contribution at a resource pixel, coupling world-openness
  * (sensory gate `g_i`) with epistemic/empowerment aim (`actionAim`).
  */
 export function computeNeedsAgentWork(actionAim: number, gate: number): number {
@@ -65,8 +130,8 @@ export function computeNeedsAgentWork(actionAim: number, gate: number): number {
 }
 
 /**
- * Compute distance decay `c_dist` and urgency-scaled EFE weights `kappa_need` /
- * `kappa_g_need` for `LEVEL1C_TERMS.needs_foraging`.
+ * Derives scaled spatial horizon precision `c_dist`, hunger-hinged pull `kappa_need`,
+ * and quadratically hinged epistemic gate drive `kappa_g_need` for `needs_foraging`.
  */
 export function computeNeedsKappa(
   urgency: number,
@@ -82,9 +147,80 @@ export function computeNeedsKappa(
 }
 
 /**
- * Compute pure-AIF interoceptive surprisal volume (`NEEDS_INTEROCEPTIVE_ERR * (1 - V)^3`)
- * and pragmatic harvest confirmation precision (`NEEDS_HARVEST_PREC * intake`) for Laplace
- * Empirical-Bayes posterior variance (`sigma_i^2`). Zero effect when Needs is OFF.
+ * Computes local resource density/yield scent `[0..1]` inside agent `(x, y)`'s
+ * finite `7x7` myopic stencil on `grid`.
+ */
+export function computeNeedsLocalCue(
+  x: number,
+  y: number,
+  grid: ResourceGrid,
+  arenaRadius: number,
+): number {
+  const dim = grid.dim;
+  const halfExt = Math.max(0.25, grid.halfExtent);
+  const cellSize = (2 * halfExt) / dim;
+  const gxC = clamp(Math.floor((x + halfExt) / cellSize), 0, dim - 1);
+  const gyC = clamp(Math.floor((y + halfExt) / cellSize), 0, dim - 1);
+
+  const cDist = NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius);
+  const halfC2 = 0.5 * cDist * cDist;
+  const cellW = computeNeedsCellWeight(cellSize, cDist);
+
+  let cueSum = 0;
+  const minY = Math.max(0, gyC - RESOURCE_STENCIL_HALF);
+  const maxY = Math.min(dim - 1, gyC + RESOURCE_STENCIL_HALF);
+  const minX = Math.max(0, gxC - RESOURCE_STENCIL_HALF);
+  const maxX = Math.min(dim - 1, gxC + RESOURCE_STENCIL_HALF);
+
+  for (let gy = minY; gy <= maxY; gy++) {
+    const cy = -halfExt + (gy + 0.5) * cellSize;
+    const dy = y - cy;
+    const rowOff = gy * dim;
+    for (let gx = minX; gx <= maxX; gx++) {
+      const idx = rowOff + gx;
+      const d = grid.density[idx]!;
+      if (Math.abs(d) <= 0.01) continue;
+      const cx = -halfExt + (gx + 0.5) * cellSize;
+      const dx = x - cx;
+      const reward = computeNeedsPixelReward(d, grid.yieldGrid[idx]!, 0);
+      cueSum += cellW * reward * Math.exp(-halfC2 * (dx * dx + dy * dy));
+    }
+  }
+  return clamp(cueSum, 0, 1);
+}
+
+/**
+ * Mark Solms's SEEKING drive: unmet metabolic need (`urgency`) amplified when
+ * the local environment offers little resolution (`1 - localCue`).
+ */
+export function computeNeedsSeeking(urgency: number, localCue: number): number {
+  return clamp(urgency, 0, 1) * (1 - clamp(localCue, 0, 1));
+}
+
+/**
+ * Computes preferred speed blending exploratory SEEKING sweep in barren terrain
+ * (`localCue ~ 0`) with consummatory calming on contact (`localCue -> 1`).
+ */
+export function computeNeedsTargetSpeed(
+  baseVPref: number,
+  cruiseSpeed: number,
+  urgency: number,
+  localCue: number,
+): number {
+  const u = clamp(urgency, 0, 1);
+  const cue = clamp(localCue, 0, 1);
+  const seeking = u * (1 - cue);
+  const seekingSpeed =
+    seeking > 0.02
+      ? cruiseSpeed * (0.45 + 0.85 * seeking) * Math.min(1, seeking * 3.0)
+      : 0;
+  const consummatoryCalm = 1 - 0.58 * cue * Math.min(1, u * 2.2);
+  return Math.max(baseVPref * consummatoryCalm, seekingSpeed);
+}
+
+/**
+ * Derives interoceptive Laplace variance terms from urgency (`errVol ~ u^3`)
+ * and active resource harvest (`harvestPrec ~ intake`). Zero extra parameters.
  */
 export function computeNeedsLaplaceTerms(
   urgency: number,
@@ -95,32 +231,6 @@ export function computeNeedsLaplaceTerms(
     errVol: NEEDS_INTEROCEPTIVE_ERR * u * u * u,
     harvestPrec: NEEDS_HARVEST_PREC * Math.max(0, intake),
   };
-}
-
-export interface ResourceSite {
-  id: number;
-  x: number;
-  y: number;
-  radius: number;
-  threshold: number;
-  energy: number;
-  maxEnergy: number;
-  kind: ResourceSiteKind;
-  harvestRate: number;
-  lastYield: number;
-  relocations: number;
-}
-
-export interface SiteGatherSample {
-  /** World-space position of agent */
-  x: number;
-  y: number;
-  /** Agent agency / work contribution scalar (0.2..1.5) */
-  work: number;
-}
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
 }
 
 /**
@@ -143,142 +253,229 @@ export function evalSiteYield(
 }
 
 /**
- * Creates 6 deterministic arena resource sites (3 soft solo emerald + 3
- * stubborn collective amber sites) scaled cleanly to arenaRadius.
+ * Stamps an organic, irregular resource pixel patch into `grid` (updating both
+ * fertile carrying `capacity` and current `density`) without overwriting opposite-kind
+ * existing pixels. Useful for constructing controlled headless/unit test landscapes.
  */
-export function createInitialResourceSites(arenaRadius = 0.92): ResourceSite[] {
-  const rScale = Math.max(0.5, arenaRadius);
-  const radius = clamp(0.145 * Math.pow(rScale / 0.92, 0.35), 0.125, 0.24);
-  const layout: readonly [number, number, ResourceSiteKind][] = [
-    [0.42, 0.36, 0],
-    [1.65, 0.66, 1],
-    [2.58, 0.58, 0],
-    [3.82, 0.64, 1],
-    [4.62, 0.54, 0],
-    [5.55, 0.68, 1],
-  ];
-  const sites: ResourceSite[] = [];
-  for (let i = 0; i < MAX_RESOURCE_SITES; i++) {
-    const [angle, radialFrac, kind] = layout[i]!;
-    const radial = radialFrac * rScale;
-    const maxEnergy = kind === 0 ? 1.0 : 1.65;
-    sites.push({
-      id: i,
-      x: Math.cos(angle) * radial,
-      y: Math.sin(angle) * radial,
-      radius,
-      threshold: kind === 0 ? SOFT_SITE_THRESHOLD : STUBBORN_SITE_THRESHOLD,
-      energy: maxEnergy,
-      maxEnergy,
-      kind,
-      harvestRate: 0,
-      lastYield: 0,
-      relocations: 0,
-    });
-  }
-  return sites;
-}
+export function stampOrganicPatch(
+  grid: ResourceGrid,
+  cx: number,
+  cy: number,
+  baseR: number,
+  kind: ResourceSiteKind,
+  seed: number,
+): void {
+  const dim = grid.dim;
+  const halfExt = grid.halfExtent;
+  const cellSize = (2 * halfExt) / dim;
+  const maxR = baseR * 1.25;
+  const minX = clamp(Math.floor((cx - maxR + halfExt) / cellSize), 0, dim - 1);
+  const maxX = clamp(Math.floor((cx + maxR + halfExt) / cellSize), 0, dim - 1);
+  const minY = clamp(Math.floor((cy - maxR + halfExt) / cellSize), 0, dim - 1);
+  const maxY = clamp(Math.floor((cy + maxR + halfExt) / cellSize), 0, dim - 1);
 
-function relocateSite(site: ResourceSite, arenaRadius: number): void {
-  const nextStep = site.relocations + 1;
-  site.relocations = nextStep;
-  const seed = site.id * 17.31 + nextStep * 2.399963229728653;
-  const angle = seed % (Math.PI * 2);
-  const band = 0.38 + 0.38 * ((Math.sin(seed * 1.73 + 0.5) * 0.5 + 0.5));
-  const dist = band * Math.max(0.5, arenaRadius);
-  site.x = Math.cos(angle) * dist;
-  site.y = Math.sin(angle) * dist;
-  site.energy = site.maxEnergy;
-  site.harvestRate = 0;
-  site.lastYield = 0;
+  const wantSoft = kind === 0;
+  for (let gy = minY; gy <= maxY; gy++) {
+    const py = -halfExt + (gy + 0.5) * cellSize;
+    const dy = py - cy;
+    const rowOff = gy * dim;
+    for (let gx = minX; gx <= maxX; gx++) {
+      const idx = rowOff + gx;
+      const cur = grid.capacity[idx]!;
+      if (cur !== 0 && (cur > 0) !== wantSoft) continue;
+
+      const px = -halfExt + (gx + 0.5) * cellSize;
+      const dx = px - cx;
+      const d = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx);
+      const rOrg =
+        baseR *
+        (0.82 + 0.22 * Math.sin(3 * ang + seed) + 0.14 * Math.cos(5 * ang - 1.7 * seed));
+      if (d <= rOrg) {
+        const mag = clamp(0.55 + 0.45 * (1 - d / Math.max(1e-4, rOrg)), 0, 1);
+        const curMag = Math.abs(cur);
+        if (mag > curMag) {
+          const signed = wantSoft ? mag : -mag;
+          grid.capacity[idx] = signed;
+          grid.density[idx] = signed;
+        }
+      }
+    }
+  }
 }
 
 /**
- * Advances resource site energy, Hill yields, and relocations on depletion.
- * Normalizes agent work density via popNorm = min(1, 24 / N) so 1k+ crowds do
- * not drain a site in a single frame while preserving N <= 24 (incl. N = 1).
+ * Creates a deterministic 40x40 scattered resource landscape using multi-octave
+ * value noise across the arena (irregular soft emerald meadows + stubborn amber
+ * veins separated by open barren ground for SEEKING exploration).
  */
-export function stepResourceSites(
-  sites: ResourceSite[],
+export function createInitialResourceGrid(arenaRadius = 0.92, seed = 42): ResourceGrid {
+  const rScale = Math.max(0.5, arenaRadius);
+  const halfExtent = rScale * 1.1;
+  const grid: ResourceGrid = {
+    dim: RESOURCE_GRID_DIM,
+    halfExtent,
+    capacity: new Float32Array(RESOURCE_GRID_CELLS),
+    density: new Float32Array(RESOURCE_GRID_CELLS),
+    yieldGrid: new Float32Array(RESOURCE_GRID_CELLS),
+    harvestWork: 0,
+  };
+
+  const cellSize = (2 * halfExtent) / RESOURCE_GRID_DIM;
+  const freq = 0.24 * (rScale / 0.92);
+  const maxR = 0.88 * rScale;
+
+  for (let gy = 0; gy < RESOURCE_GRID_DIM; gy++) {
+    const py = -halfExtent + (gy + 0.5) * cellSize;
+    const rowOff = gy * RESOURCE_GRID_DIM;
+    for (let gx = 0; gx < RESOURCE_GRID_DIM; gx++) {
+      const px = -halfExtent + (gx + 0.5) * cellSize;
+      if (Math.hypot(px, py) > maxR) continue;
+
+      const idx = rowOff + gx;
+      const u = px / freq;
+      const v = py / freq;
+      const nSoft = fbm2D(u + 11.3, v - 7.1, seed);
+      const nStub = fbm2D(u - 19.7, v + 23.4, seed + 101);
+
+      if (nSoft > 0.56) {
+        const cap = clamp(0.45 + 0.55 * ((nSoft - 0.56) / 0.44), 0.45, 1.0);
+        grid.capacity[idx] = cap;
+        grid.density[idx] = cap;
+      } else if (nStub > 0.61) {
+        const cap = clamp(0.55 + 0.45 * ((nStub - 0.61) / 0.39), 0.55, 1.0);
+        grid.capacity[idx] = -cap;
+        grid.density[idx] = -cap;
+      }
+    }
+  }
+  return grid;
+}
+
+const cellWorkScratch = new Float32Array(RESOURCE_GRID_CELLS);
+
+/**
+ * Advances uneven pixel-by-pixel consumption and steady natural regrowth across `grid`:
+ * - Soft emerald pixels are bitten only on direct beak contact (`1.25 * cellSize`).
+ * - Stubborn amber pixels accumulate team work across a local cooperative radius.
+ * - Untouched fertile pixels (`capacity != 0`, `rawW <= 1e-4`) gently regrow toward
+ *   `capacity` at `NEEDS_REGROW_RATE` instead of spawning pop-up patches out of nowhere.
+ */
+export function stepResourceGrid(
+  grid: ResourceGrid,
   agents: readonly SiteGatherSample[],
   dt: number,
   etaWorld: number,
   arenaRadius: number,
 ): void {
   const n = agents.length;
-  if (sites.length === 0 || dt <= 0) return;
+  if (dt <= 0) return;
+  cellWorkScratch.fill(0);
+
+  const dim = grid.dim;
+  const halfExt = Math.max(0.25, grid.halfExtent);
+  const cellSize = (2 * halfExt) / dim;
   const popNorm = n > 24 ? Math.min(1, 24 / n) : 1;
 
-  for (let sIdx = 0; sIdx < sites.length; sIdx++) {
-    const site = sites[sIdx];
-    const r = site.radius;
-    const r2 = r * r;
-    let rawWork = 0;
-    for (let i = 0; i < n; i++) {
-      const a = agents[i];
-      const dx = a.x - site.x;
-      const dy = a.y - site.y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < r2) {
-        const falloff = 1 - Math.sqrt(d2) / r;
-        rawWork += a.work * (0.55 + 0.45 * falloff);
+  const beakR = 1.25 * cellSize;
+  const coopR = Math.max(3.0 * cellSize, 0.16 * (Math.max(0.5, arenaRadius) / 0.92));
+  const coopSpan = Math.min(6, Math.ceil(coopR / cellSize));
+
+  for (let i = 0; i < n; i++) {
+    const a = agents[i]!;
+    if (a.work <= 1e-5) continue;
+    const gxC = clamp(Math.floor((a.x + halfExt) / cellSize), 0, dim - 1);
+    const gyC = clamp(Math.floor((a.y + halfExt) / cellSize), 0, dim - 1);
+
+    const minY = Math.max(0, gyC - coopSpan);
+    const maxY = Math.min(dim - 1, gyC + coopSpan);
+    const minX = Math.max(0, gxC - coopSpan);
+    const maxX = Math.min(dim - 1, gxC + coopSpan);
+
+    for (let gy = minY; gy <= maxY; gy++) {
+      const cy = -halfExt + (gy + 0.5) * cellSize;
+      const dy = a.y - cy;
+      const rowOff = gy * dim;
+      for (let gx = minX; gx <= maxX; gx++) {
+        const idx = rowOff + gx;
+        const dVal = grid.density[idx]!;
+        if (Math.abs(dVal) <= 0.01) continue;
+        const cx = -halfExt + (gx + 0.5) * cellSize;
+        const dx = a.x - cx;
+        const dist = Math.hypot(dx, dy);
+        if (dVal > 0) {
+          if (dist < beakR) {
+            cellWorkScratch[idx]! += a.work * (0.25 + 0.75 * (1 - dist / beakR));
+          }
+        } else if (dist < coopR) {
+          cellWorkScratch[idx]! += a.work * (0.30 + 0.70 * (1 - dist / coopR));
+        }
       }
     }
+  }
 
-    const effectiveGroupWork = rawWork * popNorm;
-    const yieldFrac =
-      rawWork > 1e-4 ? evalSiteYield(effectiveGroupWork, site.threshold, etaWorld) : 0;
-    site.lastYield = yieldFrac;
+  for (let idx = 0; idx < RESOURCE_GRID_CELLS; idx++) {
+    const capVal = grid.capacity[idx]!;
+    if (Math.abs(capVal) <= 0.01) {
+      grid.yieldGrid[idx] = 0;
+      continue;
+    }
+    const isStubborn = capVal < 0;
+    const capMag = Math.abs(capVal);
+    const mag = Math.abs(grid.density[idx]!);
+    const rawW = cellWorkScratch[idx]!;
 
-    const drain =
-      rawWork > 1e-4
-        ? (site.kind === 0 ? 0.16 : 0.13) * yieldFrac * Math.min(2.6, effectiveGroupWork) * dt
-        : 0;
-    const regen = rawWork < 1e-4 ? 0.035 * dt : 0.008 * dt;
-
-    site.harvestRate = drain / Math.max(1e-4, dt);
-    site.energy = clamp(site.energy - drain + regen, 0, site.maxEnergy);
-
-    if (site.energy <= 0.05) {
-      relocateSite(site, arenaRadius);
+    if (mag > 0.01 && rawW > 1e-4) {
+      const effW = rawW * popNorm;
+      const yFrac = evalSiteYield(
+        effW,
+        isStubborn ? STUBBORN_SITE_THRESHOLD : SOFT_SITE_THRESHOLD,
+        etaWorld,
+      );
+      grid.yieldGrid[idx] = yFrac;
+      const drain = (isStubborn ? 0.30 : 0.45) * yFrac * Math.min(2.2, effW) * dt;
+      grid.harvestWork += Math.min(mag, drain);
+      const nextMag = mag - drain;
+      if (nextMag <= 0.02) {
+        grid.density[idx] = 0;
+        grid.yieldGrid[idx] = 0;
+      } else {
+        grid.density[idx] = isStubborn ? -nextMag : nextMag;
+      }
+    } else {
+      grid.yieldGrid[idx] = 0;
+      if (mag < capMag) {
+        const nextMag = Math.min(capMag, mag + NEEDS_REGROW_RATE * dt);
+        grid.density[idx] = isStubborn ? -nextMag : nextMag;
+      }
     }
   }
 }
 
 /**
- * Packs Needs uniforms into a Float32Array(52) (208 bytes) for GPU upload.
+ * Packs `NeedsUniforms` into a `Float32Array(3204)` (12,816 bytes) for GPU upload:
+ * header `(enabled, dim, halfExtent, etaWorld)` + `density[1600]` + `yieldGrid[1600]`.
  */
 export function packNeedsUniforms(
   out: Float32Array,
   enabled: boolean,
-  sites: readonly ResourceSite[],
+  grid: ResourceGrid | null,
   etaWorld: number,
-  agentCount: number,
 ): Float32Array {
   if (out.length < NEEDS_UNIFORM_FLOATS) {
     throw new RangeError(
       `packNeedsUniforms requires at least ${NEEDS_UNIFORM_FLOATS} floats (got ${out.length})`,
     );
   }
-  out.fill(0);
-  const count = enabled ? Math.min(MAX_RESOURCE_SITES, sites.length) : 0;
-  const popNorm = agentCount > 24 ? Math.min(1, 24 / agentCount) : 1;
-  out[0] = enabled ? 1 : 0;
-  out[1] = count;
-  out[2] = etaWorld;
-  out[3] = popNorm;
-
-  for (let i = 0; i < count; i++) {
-    const s = sites[i];
-    const base = 4 + i * 8;
-    out[base + 0] = s.x;
-    out[base + 1] = s.y;
-    out[base + 2] = s.radius;
-    out[base + 3] = s.threshold;
-    out[base + 4] = s.energy;
-    out[base + 5] = s.maxEnergy;
-    out[base + 6] = s.lastYield;
-    out[base + 7] = s.kind;
+  out[0] = enabled && grid ? 1 : 0;
+  out[1] = grid ? grid.dim : RESOURCE_GRID_DIM;
+  out[2] = grid ? grid.halfExtent : 1.012;
+  out[3] = etaWorld;
+  if (enabled && grid) {
+    out.set(grid.density, 4);
+    out.set(grid.yieldGrid, 4 + RESOURCE_GRID_CELLS);
+  } else {
+    out.fill(0, 4);
   }
   return out;
 }

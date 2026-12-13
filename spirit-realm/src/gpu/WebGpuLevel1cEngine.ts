@@ -24,14 +24,14 @@ import {
 import { getAgentArchetype } from "../models/level1cLayoutLoader.js";
 import {
   computeNeedsAgentWork,
-  createInitialResourceSites,
+  createInitialResourceGrid,
   DEFAULT_INITIAL_VITALITY,
   NEEDS_UNIFORM_BYTES,
   NEEDS_UNIFORM_FLOATS,
   packNeedsUniforms,
   SOLO_INITIAL_VITALITY,
-  stepResourceSites,
-  type ResourceSite,
+  stepResourceGrid,
+  type ResourceGrid,
   type SiteGatherSample,
 } from "../models/level1cNeeds.js";
 import {
@@ -52,6 +52,7 @@ import type {
   RealmEdge,
   RealmErrorItem,
   RealmForceItem,
+  RealmResourceGrid,
   RealmSnapshot,
 } from "../ui/realmTypes.js";
 import {
@@ -194,7 +195,7 @@ export interface GpuExternalFrameInput {
   };
   readonly time: number;
   readonly needsEnabled?: boolean;
-  readonly resourceSites?: readonly ResourceSite[];
+  readonly resourceGrid?: RealmResourceGrid;
 }
 
 export interface ExactGpuGeometry extends GpuScaleGeometry {
@@ -1055,7 +1056,7 @@ export class WebGpuLevel1cEngine {
   private readonly renderUniformF32 = new Float32Array(RENDER_UNIFORM_FLOATS);
   private readonly needsUniformF32 = new Float32Array(NEEDS_UNIFORM_FLOATS);
   private readonly extFieldScratch = new Float32Array(FIELD_CELLS * 4);
-  private exactResourceSites: ResourceSite[] = [];
+  private exactResourceGrid: ResourceGrid | null = null;
   private exactSiteSamples: SiteGatherSample[] = [];
 
   private count: number;
@@ -1277,7 +1278,7 @@ export class WebGpuLevel1cEngine {
       size: NEEDS_UNIFORM_BYTES,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
     });
-    packNeedsUniforms(this.needsUniformF32, false, [], initialParams.etaW, initialCount);
+    packNeedsUniforms(this.needsUniformF32, false, null, initialParams.etaW);
     device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
     const hashBytes = HASH_CELLS * 4;
     this.cellCountsBuf = device.createBuffer({
@@ -2029,15 +2030,14 @@ export class WebGpuLevel1cEngine {
 
   private uploadNeedsUniforms(): void {
     const enabled = Boolean(this.params.needsEnabled);
-    if (enabled && this.exactResourceSites.length === 0) {
-      this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+    if (enabled && !this.exactResourceGrid) {
+      this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
     }
     packNeedsUniforms(
       this.needsUniformF32,
       enabled,
-      this.exactResourceSites,
+      this.exactResourceGrid,
       this.params.etaW,
-      this.count,
     );
     this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
   }
@@ -2053,7 +2053,7 @@ export class WebGpuLevel1cEngine {
     this.loopEnabled = loopEnabled;
     if (nowNeeds !== wasNeeds) {
       if (nowNeeds) {
-        this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+        this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
         if (this.computeMode === "exact") {
           const initVit = this.count === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
           for (let i = 0; i < this.count; i++) {
@@ -2649,10 +2649,17 @@ export class WebGpuLevel1cEngine {
     this.device.queue.writeBuffer(this.denseTrailsBuf!, 0, trailsUpload);
     this.device.queue.writeBuffer(this.denseSelMaskBuf!, 0, this.exactSelMaskCpu, 0, n);
 
-    this.exactResourceSites =
-      st.resourceSites.length > 0
-        ? st.resourceSites.map((s) => ({ ...s }))
-        : createInitialResourceSites(this.geom.arenaRadius);
+    this.exactResourceGrid =
+      st.resourceGrid.dim > 0
+        ? {
+            dim: st.resourceGrid.dim,
+            halfExtent: st.resourceGrid.halfExtent,
+            capacity: new Float32Array(st.resourceGrid.capacity),
+            density: new Float32Array(st.resourceGrid.density),
+            yieldGrid: new Float32Array(st.resourceGrid.yieldGrid),
+            harvestWork: st.resourceGrid.harvestWork,
+          }
+        : createInitialResourceGrid(this.geom.arenaRadius);
     this.uploadNeedsUniforms();
     this.seedExactTelemFromCpu(
       ellUpload,
@@ -2769,7 +2776,7 @@ export class WebGpuLevel1cEngine {
     this.device.queue.writeBuffer(this.denseTrailsBuf!, 0, trailsUpload);
     this.device.queue.writeBuffer(this.denseSelMaskBuf!, 0, this.exactSelMaskCpu, 0, n);
 
-    this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+    this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
     this.uploadNeedsUniforms();
     this.seedExactTelemFromCpu(n <= 256 ? ellUpload : null, ellStride);
     this.resetExactCpuTrails();
@@ -3316,8 +3323,8 @@ export class WebGpuLevel1cEngine {
     this.frameCounter += 1;
 
     if (this.params.needsEnabled && safeDt > 0) {
-      if (this.exactResourceSites.length === 0) {
-        this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+      if (!this.exactResourceGrid) {
+        this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
       }
       if (this.subsampleValid) {
         const subN = SUBSAMPLE_COUNT;
@@ -3340,8 +3347,8 @@ export class WebGpuLevel1cEngine {
       } else {
         this.exactSiteSamples.length = 0;
       }
-      stepResourceSites(
-        this.exactResourceSites,
+      stepResourceGrid(
+        this.exactResourceGrid,
         this.exactSiteSamples,
         safeDt,
         this.params.etaW,
@@ -3497,8 +3504,8 @@ export class WebGpuLevel1cEngine {
     this.frameCounter += 1;
 
     if (this.params.needsEnabled && safeDt > 0) {
-      if (this.exactResourceSites.length === 0) {
-        this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+      if (!this.exactResourceGrid) {
+        this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
       }
       const n = this.count;
       while (this.exactSiteSamples.length < n) {
@@ -3517,8 +3524,8 @@ export class WebGpuLevel1cEngine {
         s.y = aBuf[aOff + 1] ?? 0;
         s.work = computeNeedsAgentWork(actionAim, gate);
       }
-      stepResourceSites(
-        this.exactResourceSites,
+      stepResourceGrid(
+        this.exactResourceGrid,
         this.exactSiteSamples,
         safeDt,
         this.params.etaW,
@@ -3981,17 +3988,23 @@ export class WebGpuLevel1cEngine {
       this.device.queue.writeBuffer(this.extFieldBuf, 0, dst);
     }
 
-    if (input.needsEnabled && input.resourceSites) {
+    if (input.needsEnabled && input.resourceGrid) {
       packNeedsUniforms(
         this.needsUniformF32,
         true,
-        input.resourceSites.map((s) => ({ ...s, relocations: 0 })),
+        {
+          dim: input.resourceGrid.dim,
+          halfExtent: input.resourceGrid.halfExtent,
+          capacity: input.resourceGrid.density,
+          density: input.resourceGrid.density,
+          yieldGrid: input.resourceGrid.yieldGrid,
+          harvestWork: 0,
+        },
         this.params.etaW,
-        n,
       );
       this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
     } else if (this.needsUniformF32[0] !== 0) {
-      packNeedsUniforms(this.needsUniformF32, false, [], this.params.etaW, n);
+      packNeedsUniforms(this.needsUniformF32, false, null, this.params.etaW);
       this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
     }
 
@@ -4756,7 +4769,15 @@ export class WebGpuLevel1cEngine {
       commCut: P.commCut,
       binaryActive: P.gBinary > 0.35,
       needsEnabled: Boolean(P.needsEnabled),
-      resourceSites: P.needsEnabled ? this.exactResourceSites.map((s) => ({ ...s })) : undefined,
+      resourceGrid:
+        P.needsEnabled && this.exactResourceGrid
+          ? {
+              dim: this.exactResourceGrid.dim,
+              halfExtent: this.exactResourceGrid.halfExtent,
+              density: new Float32Array(this.exactResourceGrid.density),
+              yieldGrid: new Float32Array(this.exactResourceGrid.yieldGrid),
+            }
+          : undefined,
       agents,
       clusters,
       edges,
@@ -4962,7 +4983,15 @@ export class WebGpuLevel1cEngine {
       commCut: P.commCut,
       binaryActive: P.gBinary > 0.35,
       needsEnabled: Boolean(P.needsEnabled),
-      resourceSites: P.needsEnabled ? this.exactResourceSites.map((s) => ({ ...s })) : undefined,
+      resourceGrid:
+        P.needsEnabled && this.exactResourceGrid
+          ? {
+              dim: this.exactResourceGrid.dim,
+              halfExtent: this.exactResourceGrid.halfExtent,
+              density: new Float32Array(this.exactResourceGrid.density),
+              yieldGrid: new Float32Array(this.exactResourceGrid.yieldGrid),
+            }
+          : undefined,
       agents,
       clusters: [],
       edges: [],

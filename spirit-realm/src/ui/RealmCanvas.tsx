@@ -1171,43 +1171,42 @@ export function RealmCanvas({
       ctx.restore();
     }
 
-    // 5b. Opt-in Needs Resource Deposits (Canvas 2D fallback when GPU field shader is inactive)
-    if (snap.needsEnabled && snap.resourceSites && curProj === "space" && !useDirectExactGpu && !useExternalGpu) {
-      for (const s of snap.resourceSites) {
-        const [sxPos, syPos] = toScreen(s.x, s.y, vp);
-        const rPx = Math.max(12, s.radius * vp.scale);
-        const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
-        const yieldFrac = clamp(s.lastYield, 0, 1);
-        const activeLift = s.kind === 1 ? 0.48 + 0.72 * yieldFrac : 1.0 + 0.28 * yieldFrac;
-        const poolR = Math.max(3, rPx * Math.sqrt(eFrac));
-        const rgb = s.kind === 1 ? "245, 158, 11" : "52, 211, 153";
-        ctx.save();
-        if (s.kind === 1) ctx.setLineDash([4, 4]);
-        ctx.strokeStyle = `rgba(${rgb}, ${(0.16 + 0.18 * eFrac).toFixed(3)})`;
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(sxPos, syPos, rPx, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        const grad = ctx.createRadialGradient(sxPos, syPos, 0, sxPos, syPos, poolR);
-        const centerA = clamp((0.2 + 0.55 * eFrac) * activeLift, 0.08, 0.82);
-        const edgeA = clamp((0.06 + 0.2 * eFrac) * activeLift, 0.03, 0.38);
-        grad.addColorStop(0, `rgba(${rgb}, ${centerA.toFixed(3)})`);
-        grad.addColorStop(1, `rgba(${rgb}, ${edgeA.toFixed(3)})`);
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(sxPos, syPos, poolR, 0, Math.PI * 2);
-        ctx.fill();
-
-        const rimA = clamp((0.28 + 0.48 * eFrac) * clamp(activeLift, 0.5, 1.15), 0.14, 0.9);
-        ctx.strokeStyle = `rgba(${rgb}, ${rimA.toFixed(3)})`;
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(sxPos, syPos, poolR, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+    // 5b. Opt-in Needs Resource Pixel Grid (Canvas 2D fallback when GPU field shader is inactive)
+    if (snap.needsEnabled && snap.resourceGrid && curProj === "space" && !useDirectExactGpu && !useExternalGpu) {
+      const rg = snap.resourceGrid;
+      const dim = rg.dim;
+      const halfExt = Math.max(0.25, rg.halfExtent);
+      const cellSize = (2 * halfExt) / dim;
+      const cellPx = Math.max(2, cellSize * vp.scale);
+      ctx.save();
+      for (let gy = 0; gy < dim; gy++) {
+        const wyTop = -halfExt + gy * cellSize;
+        const rowOff = gy * dim;
+        for (let gx = 0; gx < dim; gx++) {
+          const cellIdx = rowOff + gx;
+          const dVal = rg.density[cellIdx] ?? 0;
+          if (Math.abs(dVal) <= 0.01) continue;
+          const isStubborn = dVal < 0;
+          const mag = clamp(Math.abs(dVal), 0, 1);
+          const yVal = clamp(rg.yieldGrid[cellIdx] ?? 0, 0, 1);
+          const activeLift = isStubborn ? 0.45 + 0.75 * yVal : 1.0 + 0.25 * yVal;
+          const alpha = clamp((0.18 + 0.68 * mag) * activeLift, 0.1, 0.9);
+          const rgb = isStubborn ? "245, 158, 11" : "52, 211, 153";
+          const wxLeft = -halfExt + gx * cellSize;
+          const [rx0, ry0] = toScreen(wxLeft, wyTop, vp);
+          const [rx1, ry1] = toScreen(wxLeft + cellSize, wyTop + cellSize, vp);
+          const left = Math.min(rx0, rx1);
+          const top = Math.min(ry0, ry1);
+          const wPx = Math.max(cellPx, Math.abs(rx1 - rx0));
+          const hPx = Math.max(cellPx, Math.abs(ry1 - ry0));
+          ctx.fillStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`;
+          ctx.fillRect(left, top, wPx, hPx);
+          ctx.strokeStyle = `rgba(15, 23, 42, ${(alpha * 0.4).toFixed(3)})`;
+          ctx.lineWidth = 0.6;
+          ctx.strokeRect(left, top, wPx, hPx);
+        }
       }
+      ctx.restore();
     }
 
     // 6 & 7. Unified WebGPU Render (edges + trails + morphing minds) OR Canvas 2D fallback
@@ -1397,7 +1396,7 @@ export function RealmCanvas({
         grid: snap.grid,
         time: snap.t,
         needsEnabled: snap.needsEnabled,
-        resourceSites: snap.resourceSites?.map((s) => ({ ...s, relocations: 0 })),
+        resourceGrid: snap.resourceGrid,
       });
       }
 
@@ -1765,19 +1764,20 @@ export function RealmCanvas({
     }
     if (bestId >= 0) return { kind: "agent", id: bestId };
 
-    if (snap.needsEnabled && snap.resourceSites && uiRef.current.projection === "space") {
-      let bestSiteId = -1;
-      let bestSiteD = Infinity;
-      for (const s of snap.resourceSites) {
-        const [rx, ry] = toScreen(s.x, s.y, vp);
-        const hitR = Math.max(18, Math.min(36, s.radius * vp.scale * 0.55));
-        const d = Math.hypot(sx - rx, sy - ry);
-        if (d <= hitR && d < bestSiteD) {
-          bestSiteD = d;
-          bestSiteId = s.id;
+    if (snap.needsEnabled && snap.resourceGrid && uiRef.current.projection === "space") {
+      const rg = snap.resourceGrid;
+      const halfExt = Math.max(0.25, rg.halfExtent);
+      const [wx, wy] = toWorld(sx, sy, vp);
+      const cellSize = (2 * halfExt) / rg.dim;
+      const gx = Math.floor((wx + halfExt) / cellSize);
+      const gy = Math.floor((wy + halfExt) / cellSize);
+      if (gx >= 0 && gx < rg.dim && gy >= 0 && gy < rg.dim) {
+        const cellIdx = gy * rg.dim + gx;
+        const dVal = rg.density[cellIdx] ?? 0;
+        if (Math.abs(dVal) > 0.01) {
+          return { kind: "site", id: cellIdx };
         }
       }
-      if (bestSiteId >= 0) return { kind: "site", id: bestSiteId };
     }
 
     if (!snap.commCut) {

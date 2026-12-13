@@ -44,9 +44,15 @@ import {
 } from "./level1cModel.js";
 import {
   computeNeedsKappa,
+  computeNeedsLocalCue,
+  computeNeedsSeeking,
+  computeNeedsTargetSpeed,
   evalSiteYield,
+  NEEDS_FORAGE_HORIZON_FRAC,
+  RESOURCE_GRID_DIM,
   SOFT_SITE_THRESHOLD,
   STUBBORN_SITE_THRESHOLD,
+  stampOrganicPatch,
 } from "./level1cNeeds.js";
 
 const MODELS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -479,7 +485,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(model.scoreProvenance(repAdded.maxAbsErr).graftDebtScore).toBe(0);
   });
 
-  it("Solo Quest (N = 1, Needs ON): lone agent actively forages, sustains Vitality, and harvests soft sites", () => {
+  it("Solo Quest (N = 1, Needs ON): lone agent actively forages, sustains Vitality, and harvests soft pixels", () => {
     const model = new Level1cModel({
       nAgents: 1,
       needsEnabled: true,
@@ -488,7 +494,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       presetLayout: "default",
     });
     expect(model.state.agents.length).toBe(1);
-    expect(model.state.resourceSites.length).toBe(6);
+    expect(model.state.resourceGrid.dim).toBe(RESOURCE_GRID_DIM);
 
     const a0 = model.state.agents[0]!;
     const startX = a0.x;
@@ -512,12 +518,11 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       if (cur.vitality > maxVit) maxVit = cur.vitality;
     }
 
-    const totalRelocations = model.state.resourceSites.reduce((acc, s) => acc + s.relocations, 0);
     expect(totalMoveDist).toBeGreaterThan(1.0);
     expect(model.state.agents[0]!.vitality).toBeGreaterThan(0.35);
     expect(minVit).toBeGreaterThan(0.2);
     expect(maxVit).toBeGreaterThan(0.62);
-    expect(totalRelocations).toBeGreaterThanOrEqual(0);
+    expect(model.state.resourceGrid.harvestWork).toBeGreaterThan(0.2);
   });
 
   it("Collective threshold: stubborn site yields <25% alone vs >65% for an 8-agent team", () => {
@@ -621,8 +626,9 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
         m.state.agents[1]!.pos.set(m.state.agents[0]!.x + 0.04, m.state.agents[0]!.y);
         m.state.agents[0]!.vx = 0.25;
         m.state.agents[1]!.vx = -0.15;
-        m.updateGeometryAndFieldState();
         m.setParamsInPlace({ noiseX: 0, noiseB: 0 });
+        m.step(1e-6);
+        m.updateGeometryAndFieldState();
       }
       mExtra.energy.addTerm(peerExtra);
       mExtra.energy.addTerm(bodyExtra);
@@ -679,6 +685,14 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       { nAgents: LEVEL1C_SPARSE_THRESHOLD + 5, needsEnabled: true },
     ]) {
       const m = new Level1cModel(cfg, 19);
+      stampOrganicPatch(
+        m.state.resourceGrid,
+        m.state.agents[0]!.x + 0.04,
+        m.state.agents[0]!.y,
+        0.14,
+        0,
+        2.0,
+      );
       for (let k = 0; k < 5; k++) m.step(0.025);
 
       const rep = m.verifyAgentGradients(0, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
@@ -722,42 +736,35 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
 
     let hierSpeedSum = 0;
     let cultSpeedSum = 0;
-    let hierHarvestWork = 0;
-    let cultHarvestWork = 0;
     for (let s = 0; s < 260; s++) {
       hier.step(0.025);
       cult.step(0.025);
       hierSpeedSum += meanSpeed(hier);
       cultSpeedSum += meanSpeed(cult);
-      for (const site of hier.state.resourceSites) hierHarvestWork += site.harvestRate * 0.025;
-      for (const site of cult.state.resourceSites) cultHarvestWork += site.harvestRate * 0.025;
     }
 
-    const hierRelocs = hier.state.resourceSites.reduce((acc, s) => acc + s.relocations, 0);
-    const cultRelocs = cult.state.resourceSites.reduce((acc, s) => acc + s.relocations, 0);
-
     expect(hierSpeedSum / 260).toBeGreaterThan((cultSpeedSum / 260) * 1.2);
-    expect(hierHarvestWork + hierRelocs).toBeGreaterThan(cultHarvestWork + cultRelocs);
+    expect(hier.state.resourceGrid.harvestWork).toBeGreaterThan(cult.state.resourceGrid.harvestWork);
     expect(meanVitality(hier)).toBeGreaterThan(meanVitality(cult));
   });
 
   it("Interoceptive Laplace variance: harvesting scout earns sharper precision and authority over a hungry core", () => {
     const hierSpec = DIDACTIC_PRESETS.find((p) => p.id === "hierarchy")!;
     const m = new Level1cModel({ ...hierSpec.params, nAgents: 10, needsEnabled: true }, 7);
-    const softSite = m.state.resourceSites.find((s) => s.kind === 0)!;
-    m.configureAgent(0, { x: 0, y: 0, vx: 0, vy: 0, sigma2: 0.04, vitality: 0.22 });
-    m.configureAgent(1, {
-      x: softSite.x * 0.65,
-      y: softSite.y * 0.65,
-      vx: 0,
-      vy: 0,
-      sigma2: 0.30,
-      vitality: 0.85,
-    });
-    softSite.x = m.state.agents[1]!.x;
-    softSite.y = m.state.agents[1]!.y;
+    const grid = m.state.resourceGrid;
+    grid.capacity.fill(0);
+    grid.density.fill(0);
+    grid.yieldGrid.fill(0);
+    stampOrganicPatch(grid, 0.36, 0, 0.16, 0, 1.0);
+
+    m.configureAgent(0, { x: -0.32, y: 0, vx: 0, vy: 0, sigma2: 0.04, vitality: 0.22 });
+    m.configureAgent(1, { x: 0.36, y: 0, vx: 0, vy: 0, sigma2: 0.30, vitality: 0.85 });
     for (let k = 2; k < 10; k++) {
-      m.configureAgent(k, { x: 0.1 * Math.cos(k), y: 0.1 * Math.sin(k), vitality: 0.35 });
+      m.configureAgent(k, {
+        x: -0.32 + 0.08 * Math.cos(k),
+        y: 0.08 * Math.sin(k),
+        vitality: 0.35,
+      });
     }
     m.reinitTrustFromState();
     m.updateGeometryAndFieldState();
@@ -816,12 +823,10 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       m.step(0.025);
       for (let i = 0; i < n; i++) {
         const a = m.state.agents[i]!;
-        const insideAny = m.state.resourceSites.some(
-          (site) => site.energy > 0.02 && Math.hypot(a.x - site.x, a.y - site.y) < site.radius,
-        );
-        if (insideAny && a.vitality < 0.85) {
+        const cue = computeNeedsLocalCue(a.x, a.y, m.state.resourceGrid, m.state.params.arenaRadius);
+        if (cue > 0.45 && a.vitality < 0.85) {
           hungryEntry[i] = true;
-        } else if (!insideAny && hungryEntry[i] && a.vitality > 0.85) {
+        } else if (cue < 0.15 && hungryEntry[i] && a.vitality > 0.85) {
           exitedSatiated.add(i);
           hungryEntry[i] = false;
         }
@@ -831,31 +836,77 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(exitedSatiated.size).toBeGreaterThanOrEqual(6);
   });
 
-  it("Finite foraging horizon: agents sense nearby deposits strongly but have no god's-eye GPS across the arena", () => {
+  it("Finite foraging horizon: agents sense nearby pixels strongly but have zero god's-eye GPS across the arena", () => {
     const m = new Level1cModel({ nAgents: 1, needsEnabled: true, arenaRadius: 0.92 }, 19);
-    const site0 = m.state.resourceSites[0]!;
-    site0.kind = 0;
-    site0.threshold = SOFT_SITE_THRESHOLD;
-    site0.x = 0.55;
-    site0.y = 0;
-    site0.energy = 1.0;
-    site0.maxEnergy = 1.0;
-    for (let sIdx = 1; sIdx < m.state.resourceSites.length; sIdx++) {
-      m.state.resourceSites[sIdx]!.energy = 0;
-    }
+    const grid = m.state.resourceGrid;
+    grid.capacity.fill(0);
+    grid.density.fill(0);
+    grid.yieldGrid.fill(0);
+    stampOrganicPatch(grid, 0.55, 0, 0.14, 0, 1.0);
 
-    m.configureAgent(0, { x: 0.22, y: 0, vitality: 0.25 });
+    const nearX = 0.55 - Math.max(0.08, NEEDS_FORAGE_HORIZON_FRAC * 0.92);
+    m.configureAgent(0, { x: nearX, y: 0, vitality: 0.25 });
     m.updateGeometryAndFieldState();
     const nearGrad = m.evalTermBreakdown(0).terms.find((t) => t.id === "needs_foraging")!.grad!;
     const nearPull = -nearGrad.dFdx;
-    expect(nearPull).toBeGreaterThan(0.5);
+    expect(nearPull).toBeGreaterThan(0.3);
 
     m.configureAgent(0, { x: -0.55, y: 0, vitality: 0.25 });
     m.updateGeometryAndFieldState();
     const farGrad = m.evalTermBreakdown(0).terms.find((t) => t.id === "needs_foraging")!.grad!;
     const farPull = Math.hypot(farGrad.dFdx, farGrad.dFdy);
-    expect(farPull).toBeLessThan(0.05);
-    expect(farPull).toBeLessThan(nearPull * 0.05);
+    expect(farPull).toBe(0);
+  });
+
+  it("Uneven pixel consumption & slow steady regrowth: bites erode touched pixels while untouched edge stays intact", () => {
+    const m = new Level1cModel({ nAgents: 1, needsEnabled: true, arenaRadius: 0.92 }, 19);
+    const grid = m.state.resourceGrid;
+    grid.capacity.fill(0);
+    grid.density.fill(0);
+    grid.yieldGrid.fill(0);
+    stampOrganicPatch(grid, 0, 0, 0.18, 0, 1.0);
+
+    const cellIdxAt = (wx: number, wy: number) => {
+      const cellSize = (2 * grid.halfExtent) / grid.dim;
+      const gx = Math.min(grid.dim - 1, Math.max(0, Math.floor((wx + grid.halfExtent) / cellSize)));
+      const gy = Math.min(grid.dim - 1, Math.max(0, Math.floor((wy + grid.halfExtent) / cellSize)));
+      return gy * grid.dim + gx;
+    };
+
+    const touchedIdx = cellIdxAt(0.1, 0);
+    const untouchedIdx = cellIdxAt(-0.1, 0);
+    const touchedBefore = grid.density[touchedIdx]!;
+    const untouchedBefore = grid.density[untouchedIdx]!;
+    const capBefore = grid.capacity[touchedIdx]!;
+    expect(touchedBefore).toBeGreaterThan(0.4);
+    expect(untouchedBefore).toBeGreaterThan(0.4);
+
+    for (let s = 0; s < 80; s++) {
+      m.configureAgent(0, { x: 0.1, y: 0, vx: 0, vy: 0, vitality: 0.25 });
+      m.step(0.025);
+    }
+
+    const touchedAfterBite = grid.density[touchedIdx]!;
+    const untouchedAfterBite = grid.density[untouchedIdx]!;
+    expect(touchedAfterBite).toBeLessThan(touchedBefore * 0.7);
+    expect(untouchedAfterBite).toBe(untouchedBefore);
+
+    for (let s = 0; s < 80; s++) {
+      m.configureAgent(0, { x: 0.85, y: 0.85, vx: 0, vy: 0, vitality: 0.9 });
+      m.step(0.025);
+    }
+
+    expect(grid.density[touchedIdx]!).toBeGreaterThan(touchedAfterBite);
+    expect(grid.density[touchedIdx]!).toBeLessThan(touchedBefore);
+    expect(grid.capacity[touchedIdx]!).toBe(capBefore);
+  });
+
+  it("Solms SEEKING vs. Consummatory drive: barren hunger boosts speed & SEEKING, food contact calms", () => {
+    expect(computeNeedsSeeking(0.7, 0.0)).toBeGreaterThan(0.65);
+    expect(computeNeedsSeeking(0.7, 0.9)).toBeLessThan(0.1);
+    expect(computeNeedsTargetSpeed(0.4, 0.4, 0.7, 0.0)).toBeGreaterThan(
+      computeNeedsTargetSpeed(0.4, 0.4, 0.7, 0.9),
+    );
   });
 
   it("rejects unbound symbols at exprTerm definition time and unwired non-local terms in Level1cRuntime", () => {

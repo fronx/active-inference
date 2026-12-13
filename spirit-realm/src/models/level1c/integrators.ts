@@ -30,13 +30,20 @@ import {
 } from "../../../../packages/aif-ts/src/math/kalman.js";
 import { exactBernoulliKLLogitGradW } from "../../../../packages/aif-ts/src/spatial/sparseChannel.js";
 import {
-  MAX_RESOURCE_SITES,
+  MAX_LOCAL_RESOURCE_PIXELS,
+  NEEDS_SEEKING_NOISE,
+  RESOURCE_STENCIL_HALF,
   computeNeedsAgentWork,
+  computeNeedsCellWeight,
   computeNeedsKappa,
   computeNeedsLaplaceTerms,
-  computeNeedsSiteReward,
-  createInitialResourceSites,
-  stepResourceSites,
+  computeNeedsLocalCue,
+  computeNeedsPixelReward,
+  computeNeedsSeeking,
+  computeNeedsTargetSpeed,
+  createInitialResourceGrid,
+  stepResourceGrid,
+  type ResourceGrid,
   type SiteGatherSample,
 } from "../level1cNeeds.js";
 import {
@@ -116,11 +123,16 @@ function compileDualDomainJS<TFn extends (...args: never[]) => void>(
 }
 
 /** Shared helper computing target speed with optional Needs hunger mobilization lift. */
-export function computeAgentTargetSpeed(a: Level1cAgentState, P: Level1cParams): number {
-  const needsActive = Boolean(P.needsEnabled);
-  const urgency = needsActive ? clamp(1 - a.vitality, 0, 1) : 0;
-  const mobLift = needsActive ? P.cruiseSpeed * a.actionAim * (0.28 + 0.72 * urgency) : 0;
-  return Math.max(P.cruiseSpeed * a.actionAim * a.authJacobian, mobLift);
+export function computeAgentTargetSpeed(
+  a: Level1cAgentState,
+  P: Level1cParams,
+  grid?: ResourceGrid,
+): number {
+  const baseVPref = P.cruiseSpeed * a.actionAim * a.authJacobian;
+  if (!P.needsEnabled || !grid) return baseVPref;
+  const urgency = clamp(1 - a.vitality, 0, 1);
+  const localCue = computeNeedsLocalCue(a.x, a.y, grid, P.arenaRadius);
+  return computeNeedsTargetSpeed(baseVPref, P.cruiseSpeed, urgency, localCue);
 }
 
 /**
@@ -159,9 +171,9 @@ export class Level1cRuntime {
   private readonly energy: CompositeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad>;
   private readonly rng: () => number;
   private siteSamples: SiteGatherSample[] = [];
-  private readonly siteX = new Float64Array(MAX_RESOURCE_SITES);
-  private readonly siteY = new Float64Array(MAX_RESOURCE_SITES);
-  private readonly siteReward = new Float64Array(MAX_RESOURCE_SITES);
+  private readonly siteX = new Float64Array(MAX_LOCAL_RESOURCE_PIXELS);
+  private readonly siteY = new Float64Array(MAX_LOCAL_RESOURCE_PIXELS);
+  private readonly siteReward = new Float64Array(MAX_LOCAL_RESOURCE_PIXELS);
   private readonly needsStepScratch = {
     totalF: 0,
     dFdbx: 0,
@@ -174,6 +186,7 @@ export class Level1cRuntime {
     dFdy: 0,
     dFdg: 0,
     intake: 0,
+    seeking: 0,
     urgency: 0,
     vitality: 0.78,
   };
@@ -1084,7 +1097,7 @@ export class Level1cRuntime {
       );
       const speechPrec = a.piAuth + (a.piConformity * INV_Z0) * sumKW;
       a.authJacobian = speechPrec > 1e-8 ? a.piAuth / speechPrec : 1.0;
-      a.vPref = computeAgentTargetSpeed(a, P);
+      a.vPref = computeAgentTargetSpeed(a, P, this.state.resourceGrid);
     }
 
     fld.gridC.fill(0);
@@ -1237,7 +1250,7 @@ export class Level1cRuntime {
       a.responsiveness = Math.tanh(a.worldResp + P.wSoc * a.socialResp);
       a.empowerment = clamp(a.actionAim * a.responsiveness, 0, 1);
       a.agencyDeficit = Math.max(0, a.ePref - a.empowerment);
-      a.vPref = computeAgentTargetSpeed(a, P);
+      a.vPref = computeAgentTargetSpeed(a, P, this.state.resourceGrid);
     }
   }
 
@@ -1317,10 +1330,10 @@ export class Level1cRuntime {
       sample.y = a.y;
       sample.work = computeNeedsAgentWork(a.actionAim, a.gate);
     }
-    if (this.state.resourceSites.length === 0) {
-      this.state.resourceSites = createInitialResourceSites(P.arenaRadius);
+    if (this.state.resourceGrid.dim === 0) {
+      this.state.resourceGrid = createInitialResourceGrid(P.arenaRadius);
     }
-    stepResourceSites(this.state.resourceSites, this.siteSamples, dt, P.etaW, P.arenaRadius);
+    stepResourceGrid(this.state.resourceGrid, this.siteSamples, dt, P.etaW, P.arenaRadius);
   }
 
   private evalNeedsAgentStep(
@@ -1329,13 +1342,18 @@ export class Level1cRuntime {
     cruiseSpeed: number,
     includeEnergy: boolean,
   ): void {
-    const sites = this.state.resourceSites;
-    const siteCount = Math.min(MAX_RESOURCE_SITES, sites.length);
+    const grid = this.state.resourceGrid;
+    const dim = grid.dim;
+    const halfExt = Math.max(0.25, grid.halfExtent);
+    const cellSize = (2 * halfExt) / dim;
     const urgency = clamp(1 - a.vitality, 0, 1);
     const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, this.state.params.arenaRadius);
+    const halfC2 = 0.5 * cDist * cDist;
+    const cellW = computeNeedsCellWeight(cellSize, cDist);
     const scratch = this.needsStepScratch;
     zeroCoordAcc(scratch);
     scratch.intake = 0;
+    scratch.seeking = 0;
     scratch.urgency = urgency;
 
     const siteKernels = this.siteKernels;
@@ -1347,27 +1365,53 @@ export class Level1cRuntime {
       }
     }
 
+    const gxC = clamp(Math.floor((a.x + halfExt) / cellSize), 0, dim - 1);
+    const gyC = clamp(Math.floor((a.y + halfExt) / cellSize), 0, dim - 1);
+    const minY = Math.max(0, gyC - RESOURCE_STENCIL_HALF);
+    const maxY = Math.min(dim - 1, gyC + RESOURCE_STENCIL_HALF);
+    const minX = Math.max(0, gxC - RESOURCE_STENCIL_HALF);
+    const maxX = Math.min(dim - 1, gxC + RESOURCE_STENCIL_HALF);
+    const contactR = 1.35 * cellSize;
+    const work = computeNeedsAgentWork(a.actionAim, a.gate);
+
+    let siteCount = 0;
     let intake = 0;
-    for (let sIdx = 0; sIdx < siteCount; sIdx++) {
-      const s = sites[sIdx]!;
-      const dx = a.x - s.x;
-      const dy = a.y - s.y;
-      const d = Math.hypot(dx, dy);
+    let cueSum = 0;
 
-      if (anySiteEnabled) {
-        this.siteX[sIdx] = s.x;
-        this.siteY[sIdx] = s.y;
-        const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
-        this.siteReward[sIdx] = computeNeedsSiteReward(s.kind, eFrac, s.lastYield, a.socialResp);
-      }
+    for (let gy = minY; gy <= maxY; gy++) {
+      const cy = -halfExt + (gy + 0.5) * cellSize;
+      const dy = a.y - cy;
+      const rowOff = gy * dim;
+      for (let gx = minX; gx <= maxX; gx++) {
+        const cellIdx = rowOff + gx;
+        const dVal = grid.density[cellIdx]!;
+        if (Math.abs(dVal) <= 0.01) continue;
+        const cx = -halfExt + (gx + 0.5) * cellSize;
+        const dx = a.x - cx;
+        const d2 = dx * dx + dy * dy;
+        const yVal = grid.yieldGrid[cellIdx]!;
 
-      if (d < s.radius && s.energy > 0.02) {
-        const falloff = 1 - d / s.radius;
-        const gainRate = s.kind === 0 ? 0.34 : 0.46;
-        intake +=
-          gainRate * s.lastYield * (0.55 + 0.45 * falloff) * computeNeedsAgentWork(a.actionAim, a.gate);
+        if (anySiteEnabled && siteCount < MAX_LOCAL_RESOURCE_PIXELS) {
+          this.siteX[siteCount] = cx;
+          this.siteY[siteCount] = cy;
+          this.siteReward[siteCount] = cellW * computeNeedsPixelReward(dVal, yVal, a.socialResp);
+          siteCount += 1;
+        }
+
+        const cueR = computeNeedsPixelReward(dVal, yVal, 0);
+        cueSum += cellW * cueR * Math.exp(-halfC2 * d2);
+
+        const dist = Math.sqrt(d2);
+        if (dist < contactR) {
+          const isStubborn = dVal < 0;
+          const falloff = 1 - dist / contactR;
+          const gainRate = isStubborn ? 0.52 : 0.44;
+          intake +=
+            gainRate * yVal * Math.min(1, Math.abs(dVal) * 1.4) * (0.25 + 0.75 * falloff) * work;
+        }
       }
     }
+    intake = Math.min(0.65, intake);
 
     if (anySiteEnabled) {
       const P = this.state.params;
@@ -1408,6 +1452,7 @@ export class Level1cRuntime {
     }
 
     scratch.intake = intake;
+    scratch.seeking = computeNeedsSeeking(urgency, clamp(cueSum, 0, 1));
     const speedFrac = a.vel.norm() / Math.max(0.08, cruiseSpeed);
     const drain = 0.02 + 0.014 * Math.min(2.0, speedFrac);
     scratch.vitality = clamp(a.vitality + dt * (intake - drain), 0.04, 1.0);
@@ -1762,9 +1807,13 @@ export class Level1cRuntime {
 
       let ax = -P.mobilityX * dFdx - 1.15 * dFdvx;
       let ay = -P.mobilityX * dFdy - 1.15 * dFdvy;
-      if (P.noiseX > 0) {
-        ax += (this.rng() - 0.5) * 2 * P.noiseX * 4;
-        ay += (this.rng() - 0.5) * 2 * P.noiseX * 4;
+      const effNoiseX =
+        P.noiseX > 0
+          ? P.noiseX + (P.needsEnabled ? NEEDS_SEEKING_NOISE * this.needsStepScratch.seeking : 0)
+          : 0;
+      if (effNoiseX > 0) {
+        ax += (this.rng() - 0.5) * 2 * effNoiseX * 4;
+        ay += (this.rng() - 0.5) * 2 * effNoiseX * 4;
       }
       const aM = Math.hypot(ax, ay);
       if (aM > 9.0) {
@@ -2259,9 +2308,13 @@ export class Level1cRuntime {
 
       let ax = -P.mobilityX * dFdx - 1.15 * dFdvx;
       let ay = -P.mobilityX * dFdy - 1.15 * dFdvy;
-      if (P.noiseX > 0) {
-        ax += (this.rng() - 0.5) * 2 * P.noiseX * 4;
-        ay += (this.rng() - 0.5) * 2 * P.noiseX * 4;
+      const effNoiseX =
+        P.noiseX > 0
+          ? P.noiseX + (P.needsEnabled ? NEEDS_SEEKING_NOISE * this.needsStepScratch.seeking : 0)
+          : 0;
+      if (effNoiseX > 0) {
+        ax += (this.rng() - 0.5) * 2 * effNoiseX * 4;
+        ay += (this.rng() - 0.5) * 2 * effNoiseX * 4;
       }
       const aM = Math.hypot(ax, ay);
       if (aM > 9.0) {

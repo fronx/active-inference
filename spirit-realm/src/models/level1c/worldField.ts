@@ -100,6 +100,24 @@ export function level1cEnvBaselineAt(
   return [params.envAmp * Math.cos(angle), params.envAmp * Math.sin(angle)] as const;
 }
 
+export interface OccRayAcc {
+  tau: number;
+  dTauDx: number;
+  dTauDy: number;
+  dTauDK: number;
+}
+
+export type OccRayKernel = (
+  dx: number,
+  dy: number,
+  ux: number,
+  uy: number,
+  kOcc: number,
+  acc: OccRayAcc,
+) => void;
+
+const _occRayAcc: OccRayAcc = { tau: 0, dTauDx: 0, dTauDy: 0, dTauDK: 0 };
+
 /**
  * Differentiable C^3 8-ray forward-hemisphere Beer-Lambert horizon transmittance `e_geom(x_i)`
  * and optional exact spatial derivatives `(dGeomExpDx, dGeomExpDy)`.
@@ -108,6 +126,7 @@ export function evalHorizonTransmittance(
   state: Level1cState,
   i: number,
   computeGrad: boolean,
+  occRayKernel?: OccRayKernel,
 ): { readonly geomExp: number; readonly dGeomExpDx: number; readonly dGeomExpDy: number } {
   const tauRay = state.tauRay;
   const dTauDx = state.dTauRayDx;
@@ -119,6 +138,30 @@ export function evalHorizonTransmittance(
   }
 
   forEachOcclusionNeighbor(state, i, (disp, d2, kOcc, dKOccFactor) => {
+    if (occRayKernel) {
+      if (computeGrad) {
+        const dKOccDx = dKOccFactor * disp.x;
+        const dKOccDy = dKOccFactor * disp.y;
+        for (let m = 0; m < OCC_RAYS; m++) {
+          _occRayAcc.tau = 0;
+          _occRayAcc.dTauDx = 0;
+          _occRayAcc.dTauDy = 0;
+          _occRayAcc.dTauDK = 0;
+          occRayKernel(disp.x, disp.y, RAY_UX[m]!, RAY_UY[m]!, kOcc, _occRayAcc);
+          tauRay[m] = tauRay[m]! + _occRayAcc.tau;
+          dTauDx[m] = dTauDx[m]! + _occRayAcc.dTauDK * dKOccDx + _occRayAcc.dTauDx;
+          dTauDy[m] = dTauDy[m]! + _occRayAcc.dTauDK * dKOccDy + _occRayAcc.dTauDy;
+        }
+      } else {
+        for (let m = 0; m < OCC_RAYS; m++) {
+          _occRayAcc.tau = 0;
+          occRayKernel(disp.x, disp.y, RAY_UX[m]!, RAY_UY[m]!, kOcc, _occRayAcc);
+          tauRay[m] = tauRay[m]! + _occRayAcc.tau;
+        }
+      }
+      return;
+    }
+
     const invREps = 1 / Math.sqrt(d2 + OCC_EPS_D2);
     const dxHat = disp.x * invREps;
     const dyHat = disp.y * invREps;

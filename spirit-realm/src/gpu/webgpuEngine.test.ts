@@ -146,10 +146,18 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain(`const MAX_NEIGHBORS: u32 = ${MAX_NEIGHBORS}u;`);
     expect(LEVEL1C_WGSL_SHADERS.renderField).toContain(`const FIELD_DIM: u32 = ${FIELD_DIM}u;`);
 
-    // Auto-derived closed-form local VFE terms are spliced into both exact-dense & 1M-scale kernels
-    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_LOCAL_TERMS");
-    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_LOCAL_TERMS");
+    // Auto-derived 11/11 VFE terms are spliced into exact-dense & 1M-scale compute kernels
+    expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).toContain("Auto-derived from LEVEL1C_TERMS.world_likelihood");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS via compileExpr.ts");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.social_belief_bms");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.body_space_arena");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.agency_empowerment");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS via compileExpr.ts");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.world_likelihood");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.body_space_arena");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.agency_empowerment");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("fn bernoulliKLGrad(");
+    expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).not.toMatch(/\bpow\(/);
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).not.toMatch(/\bpow\(/);
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).not.toMatch(/\bpow\(/);
 

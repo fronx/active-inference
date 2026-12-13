@@ -9,14 +9,19 @@
  */
 
 import type { CompositeFreeEnergy } from "../../../../packages/aif-ts/src/dsl/energy.js";
-import { compileClosedFormJS } from "../../../../packages/aif-ts/src/math/compileExpr.js";
+import {
+  compileClosedFormJS,
+  extractAggSummand,
+  extractLetBinding,
+  extractLetBody,
+  extractNonAggResidual,
+  findAggBody,
+  unwrapLet,
+} from "../../../../packages/aif-ts/src/math/compileExpr.js";
 import {
   bayesianInfoGain,
-  bernoulliKL,
-  bernoulliKLGrad,
   clamp,
   sigmoid,
-  welschWeight,
 } from "../../../../packages/aif-ts/src/math/kalman.js";
 import { exactBernoulliKLLogitGradW } from "../../../../packages/aif-ts/src/spatial/sparseChannel.js";
 import {
@@ -25,9 +30,6 @@ import {
   type SiteGatherSample,
 } from "../level1cNeeds.js";
 import {
-  ARENA_K,
-  BELIEF_BOUND_K,
-  BELIEF_BOUND_R,
   BODY_K,
   GATE_LOGIT_MAX,
   GATE_LOGIT_MIN,
@@ -36,7 +38,6 @@ import {
   LEVEL1C_MIN_SIG2,
   PRIOR_LOGIT_BIAS,
   SIGMA_REF2,
-  SPACE_K,
   SPARSE_SLOT_CAPACITY,
   Z0,
   createLevel1cGrad,
@@ -53,6 +54,7 @@ import {
   level1cCellAreaWeight,
   level1cKalmanGain,
   syncFieldEnvOnly,
+  type OccRayKernel,
 } from "./worldField.js";
 
 /** Shared helper computing target speed with optional Needs hunger mobilization lift. */
@@ -111,6 +113,24 @@ export class Level1cRuntime {
     dFdvy: 0,
     dFdg: 0,
   };
+  private readonly pairAcc = {
+    totalF: 0,
+    dFdbx: 0,
+    dFdby: 0,
+    dFdsx: 0,
+    dFdsy: 0,
+    dFdvx: 0,
+    dFdvy: 0,
+    dFdK: 0,
+    dFdW: 0,
+  };
+  private readonly bodyPairAcc = { totalF: 0, dFdx: 0, dFdy: 0 };
+  private readonly boundsAcc = { totalF: 0, dFdx: 0, dFdy: 0, dFdbx: 0, dFdby: 0 };
+  private readonly patchAcc = { energy: 0, dFdx: 0, dFdy: 0, dFdbx: 0, dFdby: 0 };
+  private readonly worldOuterAcc = { totalF: 0, dFdGeom: 0, dFdg: 0, dFdEw: 0 };
+  private readonly workCellAcc = { rWorldAdd: 0, dfDcW: 0 };
+  private readonly rSocAcc = { h: 0, dhDk: 0 };
+  private readonly agencyAcc = { totalF: 0, dFdRw: 0, dFdRsoc: 0 };
 
   private readonly kIdFull: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
   private readonly kIdGrad: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
@@ -124,6 +144,130 @@ export class Level1cRuntime {
   private readonly kSpeedGrad: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
   private readonly kGateFull: (gVal: number, ellG0: number, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
   private readonly kGateGrad: (gVal: number, ellG0: number, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
+
+  private readonly kBmsFull: (
+    a: Level1cAgentState,
+    b: Level1cAgentState,
+    P: Level1cParams,
+    K: number,
+    w: number,
+    ellPrior: number,
+    acc: Level1cRuntime["pairAcc"],
+  ) => void;
+  private readonly kBmsGrad: (
+    a: Level1cAgentState,
+    b: Level1cAgentState,
+    P: Level1cParams,
+    K: number,
+    w: number,
+    ellPrior: number,
+    acc: Level1cRuntime["pairAcc"],
+  ) => void;
+  private readonly kConfFull: (
+    a: Level1cAgentState,
+    b: Level1cAgentState,
+    K: number,
+    w: number,
+    acc: Level1cRuntime["pairAcc"],
+  ) => void;
+  private readonly kConfGrad: (
+    a: Level1cAgentState,
+    b: Level1cAgentState,
+    K: number,
+    w: number,
+    acc: Level1cRuntime["pairAcc"],
+  ) => void;
+  private readonly kBodyPairFull: (
+    dx: number,
+    dy: number,
+    spaceR: number,
+    bodyR: number,
+    acc: Level1cRuntime["bodyPairAcc"],
+  ) => void;
+  private readonly kBodyPairGrad: (
+    dx: number,
+    dy: number,
+    spaceR: number,
+    bodyR: number,
+    acc: Level1cRuntime["bodyPairAcc"],
+  ) => void;
+  private readonly kBoundsFull: (
+    a: Level1cAgentState,
+    P: Level1cParams,
+    acc: Level1cRuntime["boundsAcc"],
+  ) => void;
+  private readonly kBoundsGrad: (
+    a: Level1cAgentState,
+    P: Level1cParams,
+    acc: Level1cRuntime["boundsAcc"],
+  ) => void;
+  private readonly kPatchFull: (
+    a: Level1cAgentState,
+    P: Level1cParams,
+    rPatch: number,
+    acc: Level1cRuntime["patchAcc"],
+  ) => void;
+  private readonly kWorldOuterFull: (
+    P: Level1cParams,
+    geomExp: number,
+    gVal: number,
+    worldErr: number,
+    acc: Level1cRuntime["worldOuterAcc"],
+  ) => void;
+  private readonly kWorldOuterGrad: (
+    P: Level1cParams,
+    geomExp: number,
+    gVal: number,
+    worldErr: number,
+    acc: Level1cRuntime["worldOuterAcc"],
+  ) => void;
+  private readonly kOccRay: OccRayKernel;
+  private readonly kWorkCell: (
+    wA: number,
+    cig: number,
+    cOther: number,
+    lam: number,
+    denOther: number,
+    alphaOther: number,
+    acc: Level1cRuntime["workCellAcc"],
+  ) => void;
+  private readonly kWorkCellEnergy: (
+    wA: number,
+    cig: number,
+    cOther: number,
+    lam: number,
+    denOther: number,
+    alphaOther: number,
+    acc: Level1cRuntime["workCellAcc"],
+  ) => void;
+  private readonly kRSocPeer: (
+    K: number,
+    b: Level1cAgentState,
+    wji: number,
+    gainJI: number,
+    acc: Level1cRuntime["rSocAcc"],
+  ) => void;
+  private readonly kRSocEnergy: (
+    K: number,
+    b: Level1cAgentState,
+    wji: number,
+    gainJI: number,
+    acc: Level1cRuntime["rSocAcc"],
+  ) => void;
+  private readonly kAgencyFull: (
+    a: Level1cAgentState,
+    P: Level1cParams,
+    rw: number,
+    rsoc: number,
+    acc: Level1cRuntime["agencyAcc"],
+  ) => void;
+  private readonly kAgencyGrad: (
+    a: Level1cAgentState,
+    P: Level1cParams,
+    rw: number,
+    rsoc: number,
+    acc: Level1cRuntime["agencyAcc"],
+  ) => void;
 
   constructor(
     state: Level1cState,
@@ -272,6 +416,306 @@ export class Level1cRuntime {
       gradTargets,
     });
 
+    // Pairwise & field terms compiled from the same declarative `Expr` specs
+    const bmsSpec = reqExpr("social_belief_bms");
+    const bmsExpr = extractAggSummand(bmsSpec.expr, "peers");
+    const bmsSymMap = {
+      bx: "a.bx",
+      by: "a.by",
+      sjx: "b.sx",
+      sjy: "b.sy",
+      vx: "a.vx",
+      vy: "a.vy",
+      vjx: "b.vx",
+      vjy: "b.vy",
+      K_ij: "K",
+      W_ij: "w",
+      ell_ij: "ellPrior",
+      pi_bms: "a.piBms",
+      vel_align: "P.velAlign",
+      c_0: "a.c0",
+      E_out: "a.eOut",
+    };
+    const bmsVectors = {
+      b_i: { x: "bx", y: "by" },
+      s_j: { x: "sjx", y: "sjy" },
+      v_i: { x: "vx", y: "vy" },
+      v_j: { x: "vjx", y: "vjy" },
+    };
+    const bmsGradTargets = {
+      bx: "acc.dFdbx",
+      by: "acc.dFdby",
+      vx: "acc.dFdvx",
+      vy: "acc.dFdvy",
+      K_ij: "acc.dFdK",
+      W_ij: "acc.dFdW",
+    };
+    this.kBmsFull = compileClosedFormJS({
+      argNames: ["a", "b", "P", "K", "w", "ellPrior", "acc"],
+      expr: bmsExpr,
+      constants: bmsSpec.constants,
+      vectors: bmsVectors,
+      wrt: ["bx", "by", "vx", "vy", "K_ij", "W_ij"],
+      symbolMap: bmsSymMap,
+      energyTarget: "acc.totalF",
+      gradTargets: bmsGradTargets,
+    });
+    this.kBmsGrad = compileClosedFormJS({
+      argNames: ["a", "b", "P", "K", "w", "ellPrior", "acc"],
+      expr: bmsExpr,
+      constants: bmsSpec.constants,
+      vectors: bmsVectors,
+      wrt: ["bx", "by", "vx", "vy", "K_ij", "W_ij"],
+      symbolMap: bmsSymMap,
+      includeEnergy: false,
+      gradTargets: bmsGradTargets,
+    });
+
+    const confSpec = reqExpr("social_conformity");
+    const confExpr = extractAggSummand(confSpec.expr, "peers");
+    const confConstants = { Z_0: Z0, ...confSpec.constants };
+    const confVectors = { s_i: { x: "sx", y: "sy" }, s_j: { x: "sjx", y: "sjy" } };
+    const confSymMap = {
+      pi_c: "a.piConformity",
+      sx: "a.sx",
+      sy: "a.sy",
+      sjx: "b.sx",
+      sjy: "b.sy",
+      K_ij: "K",
+      W_ij: "w",
+    };
+    const confGradTargets = {
+      sx: "acc.dFdsx",
+      sy: "acc.dFdsy",
+      K_ij: "acc.dFdK",
+      W_ij: "acc.dFdW",
+    };
+    this.kConfFull = compileClosedFormJS({
+      argNames: ["a", "b", "K", "w", "acc"],
+      expr: confExpr,
+      constants: confConstants,
+      vectors: confVectors,
+      wrt: ["sx", "sy", "K_ij", "W_ij"],
+      symbolMap: confSymMap,
+      energyTarget: "acc.totalF",
+      gradTargets: confGradTargets,
+    });
+    this.kConfGrad = compileClosedFormJS({
+      argNames: ["a", "b", "K", "w", "acc"],
+      expr: confExpr,
+      constants: confConstants,
+      vectors: confVectors,
+      wrt: ["sx", "sy", "K_ij", "W_ij"],
+      symbolMap: confSymMap,
+      includeEnergy: false,
+      gradTargets: confGradTargets,
+    });
+
+    const boundsSpec = reqExpr("body_space_arena");
+    const bodyPairExpr = extractAggSummand(boundsSpec.expr, "nearbyBodies");
+    const bodyPairConstants = { ...boundsSpec.constants, xj: 0, yj: 0 };
+    const bodyPairVectors = { x_i: { x: "dx", y: "dy" }, x_j: { x: "xj", y: "yj" } };
+    const bodyPairSymMap = { dx: "dx", dy: "dy", r_space: "spaceR", r_body: "bodyR" };
+    this.kBodyPairFull = compileClosedFormJS({
+      argNames: ["dx", "dy", "spaceR", "bodyR", "acc"],
+      expr: bodyPairExpr,
+      constants: bodyPairConstants,
+      vectors: bodyPairVectors,
+      wrt: ["dx", "dy"],
+      symbolMap: bodyPairSymMap,
+      energyTarget: "acc.totalF",
+      gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
+    });
+    this.kBodyPairGrad = compileClosedFormJS({
+      argNames: ["dx", "dy", "spaceR", "bodyR", "acc"],
+      expr: bodyPairExpr,
+      constants: bodyPairConstants,
+      vectors: bodyPairVectors,
+      wrt: ["dx", "dy"],
+      symbolMap: bodyPairSymMap,
+      includeEnergy: false,
+      gradTargets: { dx: "acc.dFdx", dy: "acc.dFdy" },
+    });
+
+    const boundsLocalExpr = extractNonAggResidual(boundsSpec.expr);
+    const boundsVectors = { x_i: { x: "x", y: "y" }, b_i: { x: "bx", y: "by" } };
+    const boundsSymMap = { x: "a.x", y: "a.y", bx: "a.bx", by: "a.by", R_arena: "P.arenaRadius" };
+    const boundsGradTargets = { x: "acc.dFdx", y: "acc.dFdy", bx: "acc.dFdbx", by: "acc.dFdby" };
+    this.kBoundsFull = compileClosedFormJS({
+      argNames: ["a", "P", "acc"],
+      expr: boundsLocalExpr,
+      constants: boundsSpec.constants,
+      vectors: boundsVectors,
+      wrt: ["x", "y", "bx", "by"],
+      symbolMap: boundsSymMap,
+      energyTarget: "acc.totalF",
+      gradTargets: boundsGradTargets,
+    });
+    this.kBoundsGrad = compileClosedFormJS({
+      argNames: ["a", "P", "acc"],
+      expr: boundsLocalExpr,
+      constants: boundsSpec.constants,
+      vectors: boundsVectors,
+      wrt: ["x", "y", "bx", "by"],
+      symbolMap: boundsSymMap,
+      includeEnergy: false,
+      gradTargets: boundsGradTargets,
+    });
+
+    const worldSpec = reqExpr("world_likelihood");
+    const ePatchExpr = extractLetBinding(worldSpec.expr, "E_patch");
+    this.kPatchFull = compileClosedFormJS({
+      argNames: ["a", "P", "rPatch", "acc"],
+      expr: ePatchExpr,
+      constants: worldSpec.constants,
+      vectors: {
+        x_i: { x: "x", y: "y" },
+        x_p: { x: "xp", y: "yp" },
+        b_i: { x: "bx", y: "by" },
+        b_p: { x: "bxp", y: "byp" },
+      },
+      wrt: ["x", "y", "bx", "by"],
+      symbolMap: {
+        x: "a.x",
+        y: "a.y",
+        xp: "P.patchX",
+        yp: "P.patchY",
+        bx: "a.bx",
+        by: "a.by",
+        bxp: "P.patchBx",
+        byp: "P.patchBy",
+        pi_patch: "P.patchStrength",
+        r_p: "rPatch",
+      },
+      energyTarget: "acc.energy",
+      gradTargets: { x: "acc.dFdx", y: "acc.dFdy", bx: "acc.dFdbx", by: "acc.dFdby" },
+    });
+
+    const worldOuterExpr = extractLetBody(worldSpec.expr);
+    const worldOuterSymMap = { pi_w: "P.piWorld", e_geom: "geomExp", g_c: "gVal", E_w: "worldErr" };
+    const worldOuterGradTargets = { e_geom: "acc.dFdGeom", g_c: "acc.dFdg", E_w: "acc.dFdEw" };
+    this.kWorldOuterFull = compileClosedFormJS({
+      argNames: ["P", "geomExp", "gVal", "worldErr", "acc"],
+      expr: worldOuterExpr,
+      constants: { ...worldSpec.constants, E_patch: 0 },
+      wrt: ["e_geom", "g_c", "E_w"],
+      symbolMap: worldOuterSymMap,
+      energyTarget: "acc.totalF",
+      gradTargets: worldOuterGradTargets,
+    });
+    this.kWorldOuterGrad = compileClosedFormJS({
+      argNames: ["P", "geomExp", "gVal", "worldErr", "acc"],
+      expr: worldOuterExpr,
+      constants: { ...worldSpec.constants, E_patch: 0 },
+      wrt: ["e_geom", "g_c", "E_w"],
+      symbolMap: worldOuterSymMap,
+      includeEnergy: false,
+      gradTargets: worldOuterGradTargets,
+    });
+
+    const occRayExpr = findAggBody(extractLetBinding(worldSpec.expr, "e_geom"), "occPeers");
+    this.kOccRay = compileClosedFormJS({
+      argNames: ["dx", "dy", "ux", "uy", "kOcc", "acc"],
+      expr: occRayExpr,
+      constants: { ...worldSpec.constants, xj: 0, yj: 0 },
+      vectors: { x_i: { x: "dx", y: "dy" }, x_j: { x: "xj", y: "yj" }, u_m: { x: "ux", y: "uy" } },
+      wrt: ["dx", "dy", "K_occ"],
+      symbolMap: { dx: "dx", dy: "dy", ux: "ux", uy: "uy", K_occ: "kOcc" },
+      energyTarget: "acc.tau",
+      gradTargets: { dx: "acc.dTauDx", dy: "acc.dTauDy", K_occ: "acc.dTauDK" },
+      guard: "-(dx * ux + dy * uy) > 0",
+    });
+
+    const agencySpec = reqExpr("agency_empowerment");
+    const workCellExpr = unwrapLet(
+      extractAggSummand(extractLetBinding(agencySpec.expr, "R_w"), "workCells"),
+      "c_ig",
+    );
+    const workSymMap = {
+      w_A: "wA",
+      c_ig: "cig",
+      c_other: "cOther",
+      lam_g: "lam",
+      den_other: "denOther",
+      alpha_other: "alphaOther",
+    };
+    this.kWorkCell = compileClosedFormJS({
+      argNames: ["wA", "cig", "cOther", "lam", "denOther", "alphaOther", "acc"],
+      expr: workCellExpr,
+      constants: agencySpec.constants,
+      wrt: ["c_ig"],
+      symbolMap: workSymMap,
+      energyTarget: "acc.rWorldAdd",
+      gradTargets: { c_ig: "acc.dfDcW" },
+    });
+    this.kWorkCellEnergy = compileClosedFormJS({
+      argNames: ["wA", "cig", "cOther", "lam", "denOther", "alphaOther", "acc"],
+      expr: workCellExpr,
+      constants: agencySpec.constants,
+      wrt: [],
+      symbolMap: workSymMap,
+      energyTarget: "acc.rWorldAdd",
+      gradTargets: {},
+    });
+
+    const rSocExpr = extractAggSummand(extractLetBinding(agencySpec.expr, "R_soc"), "influencedPeers");
+    const rSocConstants = { Z_0: Z0, ...agencySpec.constants };
+    const rSocSymMap = {
+      K_ij: "K",
+      pi_j: "b.piBms",
+      w_ji: "wji",
+      gain_ji: "gainJI",
+      P_bel_j: "b.totalBeliefPrec",
+    };
+    this.kRSocPeer = compileClosedFormJS({
+      argNames: ["K", "b", "wji", "gainJI", "acc"],
+      expr: rSocExpr,
+      constants: rSocConstants,
+      wrt: ["K_ij"],
+      symbolMap: rSocSymMap,
+      energyTarget: "acc.h",
+      gradTargets: { K_ij: "acc.dhDk" },
+    });
+    this.kRSocEnergy = compileClosedFormJS({
+      argNames: ["K", "b", "wji", "gainJI", "acc"],
+      expr: rSocExpr,
+      constants: rSocConstants,
+      wrt: [],
+      symbolMap: rSocSymMap,
+      energyTarget: "acc.h",
+      gradTargets: {},
+    });
+
+    const agencyOuterExpr = extractLetBody(agencySpec.expr);
+    const agencySymMap = {
+      kappa_E: "P.kappaE",
+      E_pref: "a.ePref",
+      A_aim: "a.actionAim",
+      gamma_w: "P.gammaW",
+      w_soc: "P.wSoc",
+      R_w: "rw",
+      R_soc: "rsoc",
+    };
+    const agencyGradTargets = { R_w: "acc.dFdRw", R_soc: "acc.dFdRsoc" };
+    this.kAgencyFull = compileClosedFormJS({
+      argNames: ["a", "P", "rw", "rsoc", "acc"],
+      expr: agencyOuterExpr,
+      constants: agencySpec.constants,
+      wrt: ["R_w", "R_soc"],
+      symbolMap: agencySymMap,
+      energyTarget: "acc.totalF",
+      gradTargets: agencyGradTargets,
+    });
+    this.kAgencyGrad = compileClosedFormJS({
+      argNames: ["a", "P", "rw", "rsoc", "acc"],
+      expr: agencyOuterExpr,
+      constants: agencySpec.constants,
+      wrt: ["R_w", "R_soc"],
+      symbolMap: agencySymMap,
+      includeEnergy: false,
+      gradTargets: agencyGradTargets,
+    });
+
     const n = state.agents.length;
     const fld = state.field;
     this.nBx = new Float64Array(n);
@@ -358,7 +802,12 @@ export class Level1cRuntime {
 
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
-      const { geomExp, dGeomExpDx, dGeomExpDy } = evalHorizonTransmittance(this.state, i, true);
+      const { geomExp, dGeomExpDx, dGeomExpDy } = evalHorizonTransmittance(
+        this.state,
+        i,
+        true,
+        this.kOccRay,
+      );
       this.dGeomDx[i] = dGeomExpDx;
       this.dGeomDy[i] = dGeomExpDy;
       let sumKW = 0;
@@ -467,24 +916,23 @@ export class Level1cRuntime {
       let rwSum = 0;
 
       if (!this.state.sparseMode) {
+        const wkAcc = this.workCellAcc;
         for (let g = 0; g < nCells; g++) {
           const dx = a.x - fld.cellX[g]!;
           const dy = a.y - fld.cellY[g]!;
           const kw = Math.exp(-(dx * dx + dy * dy) * inv2rw2);
           const cig = baseCi * kw;
           const cOther = Math.max(0, fld.gridC[g]! - cig);
-          const cg = cOther + cig;
           const lam = fld.lambda[g]!;
-          const denAll = lam + cg;
           const denOther = lam + cOther;
-          if (denAll > 1e-12 && denOther > 1e-12) {
-            const alphaAll = cg / denAll;
-            const alphaOther = cOther / denOther;
-            const dPhi = ((lam * lam * cig) / (denAll * denOther)) * (alphaAll + alphaOther);
-            rwSum += wA * dPhi;
+          if (lam + cOther + cig > 1e-12 && denOther > 1e-12) {
+            wkAcc.rWorldAdd = 0;
+            this.kWorkCellEnergy(wA, cig, cOther, lam, denOther, cOther / denOther, wkAcc);
+            rwSum += wkAcc.rWorldAdd;
           }
         }
       } else {
+        const wkAcc = this.workCellAcc;
         const cxIdx = Math.floor((a.x + halfExt) * invDelta);
         const cyIdx = Math.floor((a.y + halfExt) * invDelta);
         const x0 = Math.max(0, cxIdx - stencilCells);
@@ -500,15 +948,12 @@ export class Level1cRuntime {
             const kw = Math.exp(-(dx * dx + dy * dy) * inv2rw2);
             const cig = baseCi * kw;
             const cOther = Math.max(0, fld.gridC[g]! - cig);
-            const cg = cOther + cig;
             const lam = fld.lambda[g]!;
-            const denAll = lam + cg;
             const denOther = lam + cOther;
-            if (denAll > 1e-12 && denOther > 1e-12) {
-              const alphaAll = cg / denAll;
-              const alphaOther = cOther / denOther;
-              const dPhi = ((lam * lam * cig) / (denAll * denOther)) * (alphaAll + alphaOther);
-              rwSum += wA * dPhi;
+            if (lam + cOther + cig > 1e-12 && denOther > 1e-12) {
+              wkAcc.rWorldAdd = 0;
+              this.kWorkCellEnergy(wA, cig, cOther, lam, denOther, cOther / denOther, wkAcc);
+              rwSum += wkAcc.rWorldAdd;
             }
           }
         }
@@ -517,6 +962,7 @@ export class Level1cRuntime {
 
       let rsSum = 0;
       if (!P.commCut) {
+        const rsAcc = this.rSocAcc;
         if (!this.state.sparseMode) {
           const ch = this.state.channel!;
           const pk = this.pairK!;
@@ -526,7 +972,9 @@ export class Level1cRuntime {
             const K = pk[i * n + j]!;
             const wji = ch.weights[j * n + i]!;
             const respJI = level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2);
-            rsSum += ((b.piBms * INV_Z0) * K * wji * respJI) / b.totalBeliefPrec;
+            rsAcc.h = 0;
+            this.kRSocEnergy(K, b, wji, respJI, rsAcc);
+            rsSum += rsAcc.h;
           }
         } else {
           const idx = this.state.spatialIndex!;
@@ -539,7 +987,9 @@ export class Level1cRuntime {
             if (wji <= 0) return;
             const b = agents[j]!;
             const respJI = level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2);
-            rsSum += ((b.piBms * INV_Z0) * K * wji * respJI) / b.totalBeliefPrec;
+            rsAcc.h = 0;
+            this.kRSocEnergy(K, b, wji, respJI, rsAcc);
+            rsSum += rsAcc.h;
           });
         }
       }
@@ -739,6 +1189,14 @@ export class Level1cRuntime {
     const dFdW = this.gradBuf.dFdW;
 
     const lAcc = this.localAcc;
+    const pAcc = this.pairAcc;
+    const bAcc = this.bodyPairAcc;
+    const bdAcc = this.boundsAcc;
+    const ptAcc = this.patchAcc;
+    const woAcc = this.worldOuterAcc;
+    const wkAcc = this.workCellAcc;
+    const rsAcc = this.rSocAcc;
+    const agAcc = this.agencyAcc;
 
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
@@ -805,23 +1263,21 @@ export class Level1cRuntime {
         }
         const cig = baseCi * kw;
         const cOther = Math.max(0, gridC[gIdx]! - cig);
-        const cg = cOther + cig;
         const lam = gridLam[gIdx]!;
-        const denAll = lam + cg;
+        const denAll = lam + cOther + cig;
         const denOther = lam + cOther;
         if (denAll > 1e-12 && denOther > 1e-12) {
-          const invDenAll = 1 / denAll;
-          const alphaAll = cg * invDenAll;
-          const alphaOther = cOther / denOther;
-          const dPhi = ((lam * lam * cig * invDenAll) / denOther) * (alphaAll + alphaOther);
-          rWorldSum += wA * dPhi;
+          wkAcc.rWorldAdd = 0;
+          wkAcc.dfDcW = 0;
+          this.kWorkCell(wA, cig, cOther, lam, denOther, cOther / denOther, wkAcc);
+          rWorldSum += wkAcc.rWorldAdd;
           if (useAgency) {
-            const dfDc = 2 * lam * lam * cg * invDenAll * invDenAll * invDenAll;
-            dRWorldSumDg += wA * dfDc * (rwPrefactor * geomExp * kw);
+            const dfDcW = wkAcc.dfDcW;
+            dRWorldSumDg += dfDcW * (rwPrefactor * geomExp * kw);
             dRWorldSumDx +=
-              wA * dfDc * (rwPrefactor * gVal * kw * (dGeomExpDx - geomExp * dx * invRw2));
+              dfDcW * (rwPrefactor * gVal * kw * (dGeomExpDx - geomExp * dx * invRw2));
             dRWorldSumDy +=
-              wA * dfDc * (rwPrefactor * gVal * kw * (dGeomExpDy - geomExp * dy * invRw2));
+              dfDcW * (rwPrefactor * gVal * kw * (dGeomExpDy - geomExp * dy * invRw2));
           }
         }
       }
@@ -829,34 +1285,34 @@ export class Level1cRuntime {
 
       let patchSurprise = 0;
       if (P.patchActive) {
-        const dxP = a.x - P.patchX;
-        const dyP = a.y - P.patchY;
-        const d2P = dxP * dxP + dyP * dyP;
-        const invRp2 = 1 / (P.patchRadius * P.patchRadius);
-        const kP = Math.exp(-0.5 * d2P * invRp2);
-        const piP = P.patchStrength * kP;
-        const dbxP = a.bx - P.patchBx;
-        const dbyP = a.by - P.patchBy;
-        const errSqP = dbxP * dbxP + dbyP * dbyP;
-        patchSurprise = piP * errSqP;
+        ptAcc.energy = 0;
+        ptAcc.dFdx = 0;
+        ptAcc.dFdy = 0;
+        ptAcc.dFdbx = 0;
+        ptAcc.dFdby = 0;
+        this.kPatchFull(a, P, Math.max(1e-6, P.patchRadius), ptAcc);
+        patchSurprise = 2 * ptAcc.energy;
         if (useWorld) {
-          const errP = 0.5 * errSqP;
-          totalF += piP * errP;
-          dFdbx += piP * dbxP;
-          dFdby += piP * dbyP;
-          dFdx += -piP * errP * dxP * invRp2;
-          dFdy += -piP * errP * dyP * invRp2;
+          totalF += ptAcc.energy;
+          dFdbx += ptAcc.dFdbx;
+          dFdby += ptAcc.dFdby;
+          dFdx += ptAcc.dFdx;
+          dFdy += ptAcc.dFdy;
         }
       }
 
       if (useWorld) {
-        const piWorldEff = P.piWorld * geomExp * gVal;
-        totalF += 0.5 * piWorldEff * worldErr;
-        dFdbx += piWorldEff * wGradBx;
-        dFdby += piWorldEff * wGradBy;
-        dFdx += -0.5 * piWorldEff * invRw2 * wGradX + 0.5 * P.piWorld * gVal * worldErr * dGeomExpDx;
-        dFdy += -0.5 * piWorldEff * invRw2 * wGradY + 0.5 * P.piWorld * gVal * worldErr * dGeomExpDy;
-        dFdg += 0.5 * P.piWorld * geomExp * worldErr;
+        woAcc.totalF = 0;
+        woAcc.dFdGeom = 0;
+        woAcc.dFdg = 0;
+        woAcc.dFdEw = 0;
+        this.kWorldOuterFull(P, geomExp, gVal, worldErr, woAcc);
+        totalF += woAcc.totalF;
+        dFdbx += 2 * woAcc.dFdEw * wGradBx;
+        dFdby += 2 * woAcc.dFdEw * wGradBy;
+        dFdx += -woAcc.dFdEw * invRw2 * wGradX + woAcc.dFdGeom * dGeomExpDx;
+        dFdy += -woAcc.dFdEw * invRw2 * wGradY + woAcc.dFdGeom * dGeomExpDy;
+        dFdg += woAcc.dFdg;
       }
 
       const rowOff = i * n;
@@ -881,77 +1337,65 @@ export class Level1cRuntime {
           const db2 = dbx * dbx + dby * dby;
           sumKWSurprise += K * w * db2;
 
+          pAcc.totalF = 0;
+          pAcc.dFdbx = 0;
+          pAcc.dFdby = 0;
+          pAcc.dFdsx = 0;
+          pAcc.dFdsy = 0;
+          pAcc.dFdvx = 0;
+          pAcc.dFdvy = 0;
+          pAcc.dFdK = 0;
+          pAcc.dFdW = 0;
+
           if (useBms) {
-            const dvx = a.vx - b.vx;
-            const dvy = a.vy - b.vy;
-            const errB = 0.5 * a.piBms * db2;
-            const errV = 0.5 * P.velAlign * (dvx * dvx + dvy * dvy);
-            const eIn = errB + errV - a.c0;
-            const expNegErrB = welschWeight(errB);
-            const psi = 1 - expNegErrB;
             const igIJ = bayesianInfoGain(a.sigma2, b.sigma2, a.sigmaSoc2, 2);
             const igJI = bayesianInfoGain(b.sigma2, a.sigma2, a.sigmaSoc2, 2);
             const ellPrior = clamp(PRIOR_LOGIT_BIAS + a.igWeight * (igIJ - igJI), -5.5, 5.5);
-
-            const pairE = w * eIn + (1 - w) * a.eOut * psi;
-            totalF += INV_Z0 * (K * pairE + bernoulliKL(w, ellPrior));
-
-            const bWeight = w + (1 - w) * a.eOut * expNegErrB;
-            dFdbx += INV_Z0 * K * bWeight * a.piBms * dbx;
-            dFdby += INV_Z0 * K * bWeight * a.piBms * dby;
-            dFdvx += INV_Z0 * K * w * P.velAlign * dvx;
-            dFdvy += INV_Z0 * K * w * P.velAlign * dvy;
-
-            const dK = -INV_Z0 * K * invRs2 * pairE;
-            dFdx += dK * dx;
-            dFdy += dK * dy;
-            dW += INV_Z0 * (K * (eIn - a.eOut * psi) + bernoulliKLGrad(w, ellPrior));
+            this.kBmsFull(a, b, P, K, w, ellPrior, pAcc);
+          }
+          if (agentUseConf) {
+            this.kConfFull(a, b, K, w, pAcc);
           }
 
-          if (agentUseConf) {
-            const dsx = a.sx - b.sx;
-            const dsy = a.sy - b.sy;
-            const errS = 0.5 * a.piConformity * (dsx * dsx + dsy * dsy);
-            totalF += INV_Z0 * K * w * errS;
-            dFdsx += INV_Z0 * K * w * a.piConformity * dsx;
-            dFdsy += INV_Z0 * K * w * a.piConformity * dsy;
-            const dK = -INV_Z0 * K * invRs2 * w * errS;
+          if (useBms || agentUseConf) {
+            totalF += pAcc.totalF;
+            dFdbx += pAcc.dFdbx;
+            dFdby += pAcc.dFdby;
+            dFdsx += pAcc.dFdsx;
+            dFdsy += pAcc.dFdsy;
+            dFdvx += pAcc.dFdvx;
+            dFdvy += pAcc.dFdvy;
+            const dK = -K * invRs2 * pAcc.dFdK;
             dFdx += dK * dx;
             dFdy += dK * dy;
-            dW += INV_Z0 * K * errS;
+            dW += pAcc.dFdW;
           }
 
           const wji = ch.weights[j * n + i]!;
           const respJI = level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2);
-          const h = ((b.piBms * INV_Z0) * K * wji * respJI) / b.totalBeliefPrec;
-          rSocSum += h;
+          rsAcc.h = 0;
+          rsAcc.dhDk = 0;
+          this.kRSocPeer(K, b, wji, respJI, rsAcc);
+          rSocSum += rsAcc.h;
           if (useAgency) {
-            dRSocDx += -invRs2 * h * dx;
-            dRSocDy += -invRs2 * h * dy;
+            const dRSocDKFactor = -K * invRs2 * rsAcc.dhDk;
+            dRSocDx += dRSocDKFactor * dx;
+            dRSocDy += dRSocDKFactor * dy;
           }
         }
         dFdW[j] = dW;
 
         if (useBounds) {
           const d2 = dx * dx + dy * dy;
-          if (d2 < spaceR * spaceR) {
-            const d = Math.sqrt(d2);
-            const spPen = spaceR - d;
-            totalF += 0.5 * SPACE_K * spPen * spPen;
-            if (d > 1e-8) {
-              const fs = -(SPACE_K * spPen) / d;
-              dFdx += fs * dx;
-              dFdy += fs * dy;
-            }
-            if (d < P.bodyRadius) {
-              const pen = P.bodyRadius - d;
-              totalF += 0.5 * BODY_K * pen * pen;
-              if (d > 1e-8) {
-                const fb = -(BODY_K * pen) / d;
-                dFdx += fb * dx;
-                dFdy += fb * dy;
-              }
-            }
+          const bodyCutR = Math.max(spaceR, P.bodyRadius);
+          if (d2 < bodyCutR * bodyCutR) {
+            bAcc.totalF = 0;
+            bAcc.dFdx = 0;
+            bAcc.dFdy = 0;
+            this.kBodyPairFull(dx, dy, spaceR, P.bodyRadius, bAcc);
+            totalF += bAcc.totalF;
+            dFdx += bAcc.dFdx;
+            dFdy += bAcc.dFdy;
           }
         }
       }
@@ -963,34 +1407,28 @@ export class Level1cRuntime {
       a.agencyDeficit = Math.max(0, a.ePref - a.empowerment);
 
       if (useAgency) {
-        const rTotal = a.responsiveness;
-        const def = a.agencyDeficit;
-        totalF += 0.5 * P.kappaE * def * def;
-        if (def > 0) {
-          const dFdu = -P.kappaE * def * a.actionAim * (1 - rTotal * rTotal);
-          dFdg += dFdu * (P.gammaW * dRWorldSumDg);
-          dFdx += dFdu * (P.gammaW * dRWorldSumDx + P.wSoc * dRSocDx);
-          dFdy += dFdu * (P.gammaW * dRWorldSumDy + P.wSoc * dRSocDy);
-        }
+        agAcc.totalF = 0;
+        agAcc.dFdRw = 0;
+        agAcc.dFdRsoc = 0;
+        this.kAgencyFull(a, P, rWorldSum, rSocSum, agAcc);
+        totalF += agAcc.totalF;
+        dFdg += agAcc.dFdRw * dRWorldSumDg;
+        dFdx += agAcc.dFdRw * dRWorldSumDx + agAcc.dFdRsoc * dRSocDx;
+        dFdy += agAcc.dFdRw * dRWorldSumDy + agAcc.dFdRsoc * dRSocDy;
       }
 
       if (useBounds) {
-        const rArena = a.pos.norm();
-        if (rArena > P.arenaRadius && rArena > 1e-9) {
-          const ov = rArena - P.arenaRadius;
-          totalF += 0.5 * ARENA_K * ov * ov;
-          const f = (ARENA_K * ov) / rArena;
-          dFdx += f * a.x;
-          dFdy += f * a.y;
-        }
-        const bMag = a.belief.norm();
-        if (bMag > BELIEF_BOUND_R && bMag > 1e-9) {
-          const ov = bMag - BELIEF_BOUND_R;
-          totalF += 0.5 * BELIEF_BOUND_K * ov * ov;
-          const f = (BELIEF_BOUND_K * ov) / bMag;
-          dFdbx += f * a.bx;
-          dFdby += f * a.by;
-        }
+        bdAcc.totalF = 0;
+        bdAcc.dFdx = 0;
+        bdAcc.dFdy = 0;
+        bdAcc.dFdbx = 0;
+        bdAcc.dFdby = 0;
+        this.kBoundsFull(a, P, bdAcc);
+        totalF += bdAcc.totalF;
+        dFdx += bdAcc.dFdx;
+        dFdy += bdAcc.dFdy;
+        dFdbx += bdAcc.dFdbx;
+        dFdby += bdAcc.dFdby;
       }
 
       a.freeEnergy = totalF;
@@ -1178,6 +1616,14 @@ export class Level1cRuntime {
     const needFieldLoop = useWorld || useAgency;
 
     const lAcc = this.localAcc;
+    const pAcc = this.pairAcc;
+    const bAcc = this.bodyPairAcc;
+    const bdAcc = this.boundsAcc;
+    const ptAcc = this.patchAcc;
+    const woAcc = this.worldOuterAcc;
+    const wkAcc = this.workCellAcc;
+    const rsAcc = this.rSocAcc;
+    const agAcc = this.agencyAcc;
 
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
@@ -1264,50 +1710,51 @@ export class Level1cRuntime {
             if (useAgency) {
               const cig = baseCi * kw;
               const cOther = Math.max(0, fldGridC[g]! - cig);
-              const cg = cOther + cig;
               const lam = fldLam[g]!;
-              const denAll = lam + cg;
               const denOther = lam + cOther;
-              if (denAll > 1e-12 && denOther > 1e-12) {
-                const invDenAll = 1 / denAll;
-                const alphaAll = cg * invDenAll;
-                const alphaOther = cOther / denOther;
-                const dPhi = ((lam * lam * cig * invDenAll) / denOther) * (alphaAll + alphaOther);
-                const dfDc = 2 * lam * lam * cg * invDenAll * invDenAll * invDenAll;
-                rWorldSum += wA * dPhi;
-                dRWorldDg += wA * dfDc * (rwPrefactor * geomExp * kw);
+              if (lam + cOther + cig > 1e-12 && denOther > 1e-12) {
+                wkAcc.rWorldAdd = 0;
+                wkAcc.dfDcW = 0;
+                this.kWorkCell(wA, cig, cOther, lam, denOther, cOther / denOther, wkAcc);
+                const dfDcW = wkAcc.dfDcW;
+                rWorldSum += wkAcc.rWorldAdd;
+                dRWorldDg += dfDcW * (rwPrefactor * geomExp * kw);
                 dRWorldDx +=
-                  wA * dfDc * (rwPrefactor * gVal * kw * (dGeomExpDx - geomExp * dx * invRw2));
+                  dfDcW * (rwPrefactor * gVal * kw * (dGeomExpDx - geomExp * dx * invRw2));
                 dRWorldDy +=
-                  wA * dfDc * (rwPrefactor * gVal * kw * (dGeomExpDy - geomExp * dy * invRw2));
+                  dfDcW * (rwPrefactor * gVal * kw * (dGeomExpDy - geomExp * dy * invRw2));
               }
             }
           }
         }
 
         if (useWorld) {
-          const piWorldEff = P.piWorld * geomExp * gVal;
-          dFdbx += piWorldEff * wGradBx;
-          dFdby += piWorldEff * wGradBy;
-          dFdx += -0.5 * piWorldEff * invRw2 * wGradX + 0.5 * P.piWorld * gVal * worldErr * dGeomExpDx;
-          dFdy += -0.5 * piWorldEff * invRw2 * wGradY + 0.5 * P.piWorld * gVal * worldErr * dGeomExpDy;
-          dFdg += 0.5 * P.piWorld * geomExp * worldErr;
+          woAcc.dFdGeom = 0;
+          woAcc.dFdg = 0;
+          woAcc.dFdEw = 0;
+          this.kWorldOuterGrad(P, geomExp, gVal, worldErr, woAcc);
+          dFdbx += 2 * woAcc.dFdEw * wGradBx;
+          dFdby += 2 * woAcc.dFdEw * wGradBy;
+          dFdx += -woAcc.dFdEw * invRw2 * wGradX + woAcc.dFdGeom * dGeomExpDx;
+          dFdy += -woAcc.dFdEw * invRw2 * wGradY + woAcc.dFdGeom * dGeomExpDy;
+          dFdg += woAcc.dFdg;
+        }
+      }
 
-          if (P.patchActive) {
-            const dxP = a.x - P.patchX;
-            const dyP = a.y - P.patchY;
-            const d2P = dxP * dxP + dyP * dyP;
-            const invRp2 = 1 / (P.patchRadius * P.patchRadius);
-            const kP = Math.exp(-0.5 * d2P * invRp2);
-            const piP = P.patchStrength * kP;
-            const dbxP = a.bx - P.patchBx;
-            const dbyP = a.by - P.patchBy;
-            const errP = 0.5 * (dbxP * dbxP + dbyP * dbyP);
-            dFdbx += piP * dbxP;
-            dFdby += piP * dbyP;
-            dFdx += -piP * errP * dxP * invRp2;
-            dFdy += -piP * errP * dyP * invRp2;
-          }
+      let patchSurprise = 0;
+      if (P.patchActive) {
+        ptAcc.energy = 0;
+        ptAcc.dFdx = 0;
+        ptAcc.dFdy = 0;
+        ptAcc.dFdbx = 0;
+        ptAcc.dFdby = 0;
+        this.kPatchFull(a, P, Math.max(1e-6, P.patchRadius), ptAcc);
+        patchSurprise = 2 * ptAcc.energy;
+        if (useWorld) {
+          dFdbx += ptAcc.dFdbx;
+          dFdby += ptAcc.dFdby;
+          dFdx += ptAcc.dFdx;
+          dFdy += ptAcc.dFdy;
         }
       }
 
@@ -1316,7 +1763,8 @@ export class Level1cRuntime {
       let dRSocDy = 0;
       const needSocialAgency = useAgency && !P.commCut;
       if (needSocialAgency || useBounds) {
-        const spaceR2 = spaceR * spaceR;
+        const bodyCutR = Math.max(spaceR, P.bodyRadius);
+        const spaceR2 = bodyCutR * bodyCutR;
         const socialCut2 = socialK.cutoffRadius2;
         idx.forEachNeighbor(i, posX, posY, fusedQueryR, (j, dx, dy, d2) => {
           if (needSocialAgency && d2 < socialCut2) {
@@ -1325,27 +1773,27 @@ export class Level1cRuntime {
               const wji = sp.lookupWeight(j, i, 0);
               if (wji > 0) {
                 const b = agents[j]!;
-                const coeff =
-                  ((b.piBms * INV_Z0) * wji * level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2)) /
-                  b.totalBeliefPrec;
-                rSocSum += coeff * kOut.k;
-                dRSocDx += coeff * kOut.dKFactor * dx;
-                dRSocDy += coeff * kOut.dKFactor * dy;
+                rsAcc.h = 0;
+                rsAcc.dhDk = 0;
+                this.kRSocPeer(
+                  kOut.k,
+                  b,
+                  wji,
+                  level1cKalmanGain(b.sigma2, a.sigma2, b.sigmaSoc2),
+                  rsAcc,
+                );
+                rSocSum += rsAcc.h;
+                dRSocDx += kOut.dKFactor * rsAcc.dhDk * dx;
+                dRSocDy += kOut.dKFactor * rsAcc.dhDk * dy;
               }
             }
           }
           if (useBounds && d2 < spaceR2) {
-            const d = Math.sqrt(d2);
-            if (d > 1e-8) {
-              const fs = -(SPACE_K * (spaceR - d)) / d;
-              dFdx += fs * dx;
-              dFdy += fs * dy;
-              if (d < P.bodyRadius) {
-                const fb = -(BODY_K * (P.bodyRadius - d)) / d;
-                dFdx += fb * dx;
-                dFdy += fb * dy;
-              }
-            }
+            bAcc.dFdx = 0;
+            bAcc.dFdy = 0;
+            this.kBodyPairGrad(dx, dy, spaceR, P.bodyRadius, bAcc);
+            dFdx += bAcc.dFdx;
+            dFdy += bAcc.dFdy;
           }
         });
       }
@@ -1357,11 +1805,12 @@ export class Level1cRuntime {
       a.agencyDeficit = Math.max(0, a.ePref - a.empowerment);
 
       if (useAgency && a.agencyDeficit > 0) {
-        const rTotal = a.responsiveness;
-        const dFdu = -P.kappaE * a.agencyDeficit * a.actionAim * (1 - rTotal * rTotal);
-        dFdg += dFdu * (P.gammaW * dRWorldDg);
-        dFdx += dFdu * (P.gammaW * dRWorldDx + P.wSoc * dRSocDx);
-        dFdy += dFdu * (P.gammaW * dRWorldDy + P.wSoc * dRSocDy);
+        agAcc.dFdRw = 0;
+        agAcc.dFdRsoc = 0;
+        this.kAgencyGrad(a, P, rWorldSum, rSocSum, agAcc);
+        dFdg += agAcc.dFdRw * dRWorldDg;
+        dFdx += agAcc.dFdRw * dRWorldDx + agAcc.dFdRsoc * dRSocDx;
+        dFdy += agAcc.dFdRw * dRWorldDy + agAcc.dFdRsoc * dRSocDy;
       }
 
       let sumKWSurprise = 0;
@@ -1376,18 +1825,10 @@ export class Level1cRuntime {
           if (j === -1) continue;
           const b = agents[j]!;
           const w = weights[slotIdx]!;
-          let dW = 0;
-
-          if (useBms) {
-            const igIJ = bayesianInfoGain(a.sigma2, b.sigma2, a.sigmaSoc2, 2);
-            const igJI = bayesianInfoGain(b.sigma2, a.sigma2, a.sigmaSoc2, 2);
-            const ellPrior = clamp(PRIOR_LOGIT_BIAS + a.igWeight * (igIJ - igJI), -5.5, 5.5);
-            dW += exactBernoulliKLLogitGradW(w, ellPrior);
-          }
-
           const dx = a.x - b.x;
           const dy = a.y - b.y;
           const d2 = dx * dx + dy * dy;
+
           if (d2 < socialK.cutoffRadius2) {
             socialK.evalAndGradFactor(d2, kOut);
             const K = kOut.k;
@@ -1395,36 +1836,42 @@ export class Level1cRuntime {
             const dby = a.by - b.sy;
             sumKWSurprise += K * w * (dbx * dbx + dby * dby);
 
+            pAcc.dFdbx = 0;
+            pAcc.dFdby = 0;
+            pAcc.dFdsx = 0;
+            pAcc.dFdsy = 0;
+            pAcc.dFdvx = 0;
+            pAcc.dFdvy = 0;
+            pAcc.dFdK = 0;
+            pAcc.dFdW = 0;
+
             if (useBms) {
-              const dvx = a.vx - b.vx;
-              const dvy = a.vy - b.vy;
-              const errB = 0.5 * a.piBms * (dbx * dbx + dby * dby);
-              const errV = 0.5 * P.velAlign * (dvx * dvx + dvy * dvy);
-              const eIn = errB + errV - a.c0;
-              const expNegErrB = welschWeight(errB);
-              const psi = 1 - expNegErrB;
-              const bWeight = w + (1 - w) * a.eOut * expNegErrB;
-              dFdbx += INV_Z0 * K * bWeight * a.piBms * dbx;
-              dFdby += INV_Z0 * K * bWeight * a.piBms * dby;
-              dFdvx += INV_Z0 * K * w * P.velAlign * dvx;
-              dFdvy += INV_Z0 * K * w * P.velAlign * dvy;
-              const pairE = w * eIn + (1 - w) * a.eOut * psi;
-              dFdx += INV_Z0 * kOut.dKFactor * pairE * dx;
-              dFdy += INV_Z0 * kOut.dKFactor * pairE * dy;
-              dW += K * (eIn - a.eOut * psi);
+              const igIJ = bayesianInfoGain(a.sigma2, b.sigma2, a.sigmaSoc2, 2);
+              const igJI = bayesianInfoGain(b.sigma2, a.sigma2, a.sigmaSoc2, 2);
+              const ellPrior = clamp(PRIOR_LOGIT_BIAS + a.igWeight * (igIJ - igJI), -5.5, 5.5);
+              this.kBmsGrad(a, b, P, K, w, ellPrior, pAcc);
             }
             if (agentUseConf) {
-              const dsx = a.sx - b.sx;
-              const dsy = a.sy - b.sy;
-              const errS = 0.5 * a.piConformity * (dsx * dsx + dsy * dsy);
-              dFdsx += INV_Z0 * K * w * a.piConformity * dsx;
-              dFdsy += INV_Z0 * K * w * a.piConformity * dsy;
-              dFdx += INV_Z0 * kOut.dKFactor * w * errS * dx;
-              dFdy += INV_Z0 * kOut.dKFactor * w * errS * dy;
-              dW += K * errS;
+              this.kConfGrad(a, b, K, w, pAcc);
             }
+
+            dFdbx += pAcc.dFdbx;
+            dFdby += pAcc.dFdby;
+            dFdsx += pAcc.dFdsx;
+            dFdsy += pAcc.dFdsy;
+            dFdvx += pAcc.dFdvx;
+            dFdvy += pAcc.dFdvy;
+            dFdx += kOut.dKFactor * pAcc.dFdK * dx;
+            dFdy += kOut.dKFactor * pAcc.dFdK * dy;
+            slotGradW[s] = pAcc.dFdW;
+          } else if (useBms) {
+            const igIJ = bayesianInfoGain(a.sigma2, b.sigma2, a.sigmaSoc2, 2);
+            const igJI = bayesianInfoGain(b.sigma2, a.sigma2, a.sigmaSoc2, 2);
+            const ellPrior = clamp(PRIOR_LOGIT_BIAS + a.igWeight * (igIJ - igJI), -5.5, 5.5);
+            slotGradW[s] = INV_Z0 * exactBernoulliKLLogitGradW(w, ellPrior);
+          } else {
+            slotGradW[s] = 0;
           }
-          slotGradW[s] = INV_Z0 * dW;
         }
         sp.stepTrustFromSlotGrad(i, slotGradW, dt, 3.2 * Z0, -6.0, 6.0);
         if ((this.state.stepCount & 7) === 0) {
@@ -1433,18 +1880,15 @@ export class Level1cRuntime {
       }
 
       if (useBounds) {
-        const rArena = a.pos.norm();
-        if (rArena > P.arenaRadius && rArena > 1e-9) {
-          const f = (ARENA_K * (rArena - P.arenaRadius)) / rArena;
-          dFdx += f * a.x;
-          dFdy += f * a.y;
-        }
-        const bMag = a.belief.norm();
-        if (bMag > BELIEF_BOUND_R && bMag > 1e-9) {
-          const f = (BELIEF_BOUND_K * (bMag - BELIEF_BOUND_R)) / bMag;
-          dFdbx += f * a.bx;
-          dFdby += f * a.by;
-        }
+        bdAcc.dFdx = 0;
+        bdAcc.dFdy = 0;
+        bdAcc.dFdbx = 0;
+        bdAcc.dFdby = 0;
+        this.kBoundsGrad(a, P, bdAcc);
+        dFdx += bdAcc.dFdx;
+        dFdy += bdAcc.dFdy;
+        dFdbx += bdAcc.dFdbx;
+        dFdby += bdAcc.dFdby;
       }
 
       a.worldErr = worldErr;
@@ -1508,12 +1952,6 @@ export class Level1cRuntime {
       this.nBx[i] = bxNext;
       this.nBy[i] = byNext;
 
-      let patchSurprise = 0;
-      if (P.patchActive) {
-        const d2P = (a.x - P.patchX) ** 2 + (a.y - P.patchY) ** 2;
-        const kP = Math.exp(-d2P / (2 * P.patchRadius * P.patchRadius));
-        patchSurprise = P.patchStrength * kP * ((a.bx - P.patchBx) ** 2 + (a.by - P.patchBy) ** 2);
-      }
       const piW = P.piWorld * a.effExposure;
       const socEnergy = (a.piBms / Z0) * sumKWSurprise;
       const vol =

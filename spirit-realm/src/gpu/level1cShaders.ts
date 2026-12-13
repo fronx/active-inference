@@ -17,8 +17,16 @@
  * Layer boundary: ZERO imports from `../engine/*`.
  */
 
-import { emitClosedFormBlock } from "../../../packages/aif-ts/src/math/compileExpr.js";
-import { LEVEL1C_LOCAL_TERMS } from "../models/level1cModel.js";
+import {
+  emitClosedFormBlock,
+  extractAggSummand,
+  extractLetBinding,
+  extractLetBody,
+  extractNonAggResidual,
+  findAggBody,
+  unwrapLet,
+} from "../../../packages/aif-ts/src/math/compileExpr.js";
+import { LEVEL1C_TERMS } from "../models/level1cModel.js";
 
 export const HASH_DIM = 128;
 export const HASH_CELLS = HASH_DIM * HASH_DIM; // 16,384
@@ -471,12 +479,12 @@ fn step_world_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 // 6. Level 1c Active Inference Physics Compute Shader (1 Thread per Agent)
 // ---------------------------------------------------------------------------
 
-/** Auto-derived WGSL blocks for the single-agent local terms in the 1M-scale spatial-hash kernel. */
+/** Auto-derived WGSL blocks for all 11 Level 1c terms in the 1M-scale spatial-hash kernel. */
 const SPARSE_GPU_LOCAL_BELIEF_WGSL = [
-  "  // Auto-derived from LEVEL1C_LOCAL_TERMS via compileExpr.ts",
+  "  // Auto-derived from LEVEL1C_TERMS via compileExpr.ts",
   emitClosedFormBlock({
-    expr: LEVEL1C_LOCAL_TERMS.identity_anchor.expr!,
-    constants: LEVEL1C_LOCAL_TERMS.identity_anchor.constants,
+    expr: LEVEL1C_TERMS.identity_anchor.expr!,
+    constants: LEVEL1C_TERMS.identity_anchor.constants,
     vectors: { b_i: { x: "bx", y: "by" }, b0_i: { x: "b0x", y: "b0y" } },
     wrt: ["bx", "by"],
     symbolMap: { pi_self: "ap.piSelf", bx: "bx", by: "by", b0x: "b0x", b0y: "b0y" },
@@ -487,8 +495,8 @@ const SPARSE_GPU_LOCAL_BELIEF_WGSL = [
     tempPrefix: "_id",
   }),
   emitClosedFormBlock({
-    expr: LEVEL1C_LOCAL_TERMS.authenticity_cost.expr!,
-    constants: LEVEL1C_LOCAL_TERMS.authenticity_cost.constants,
+    expr: LEVEL1C_TERMS.authenticity_cost.expr!,
+    constants: LEVEL1C_TERMS.authenticity_cost.constants,
     vectors: { s_i: { x: "sx", y: "sy" }, b_i: { x: "bx", y: "by" } },
     wrt: ["sx", "sy", "bx", "by"],
     symbolMap: { pi_auth: "ap.piAuth", sx: "sx", sy: "sy", bx: "bx", by: "by" },
@@ -500,8 +508,8 @@ const SPARSE_GPU_LOCAL_BELIEF_WGSL = [
   }),
   "  let kRing = sim.f4.y;",
   emitClosedFormBlock({
-    expr: LEVEL1C_LOCAL_TERMS.conviction_ring.expr!,
-    constants: LEVEL1C_LOCAL_TERMS.conviction_ring.constants,
+    expr: LEVEL1C_TERMS.conviction_ring.expr!,
+    constants: LEVEL1C_TERMS.conviction_ring.constants,
     vectors: { b_i: { x: "bx", y: "by" } },
     wrt: ["bx", "by"],
     symbolMap: { k_ring: "kRing", bx: "bx", by: "by" },
@@ -514,8 +522,8 @@ const SPARSE_GPU_LOCAL_BELIEF_WGSL = [
   }),
   "  let gBinary = sim.f4.z;",
   emitClosedFormBlock({
-    expr: LEVEL1C_LOCAL_TERMS.binary_worldview.expr!,
-    constants: LEVEL1C_LOCAL_TERMS.binary_worldview.constants,
+    expr: LEVEL1C_TERMS.binary_worldview.expr!,
+    constants: LEVEL1C_TERMS.binary_worldview.constants,
     vectors: { b_i: { x: "bx", y: "by" } },
     wrt: ["bx", "by"],
     symbolMap: { g_bin: "gBinary", bx: "bx", by: "by" },
@@ -529,8 +537,8 @@ const SPARSE_GPU_LOCAL_BELIEF_WGSL = [
   "  let g0c = clamp(ap.g0, 0.04, 0.96);",
   "  let ellG0 = log(g0c / (1.0 - g0c));",
   emitClosedFormBlock({
-    expr: LEVEL1C_LOCAL_TERMS.sensory_gate_kl.expr!,
-    constants: LEVEL1C_LOCAL_TERMS.sensory_gate_kl.constants,
+    expr: LEVEL1C_TERMS.sensory_gate_kl.expr!,
+    constants: LEVEL1C_TERMS.sensory_gate_kl.constants,
     vectors: {},
     wrt: ["g_i"],
     symbolMap: { kappa_g: "sim.f7.w", g_i: "gate", ell_g0: "ellG0" },
@@ -547,8 +555,8 @@ const SPARSE_GPU_LOCAL_SPEED_WGSL = [
   "  let vyN = vy / velScale;",
   "  let vPrefN = vPref / velScale;",
   emitClosedFormBlock({
-    expr: LEVEL1C_LOCAL_TERMS.kinetic_self_propulsion.expr!,
-    constants: LEVEL1C_LOCAL_TERMS.kinetic_self_propulsion.constants,
+    expr: LEVEL1C_TERMS.kinetic_self_propulsion.expr!,
+    constants: LEVEL1C_TERMS.kinetic_self_propulsion.constants,
     vectors: { v_i: { x: "vx", y: "vy" } },
     wrt: ["vx", "vy"],
     symbolMap: { v_pref: "vPrefN", vx: "vxN", vy: "vyN" },
@@ -557,6 +565,295 @@ const SPARSE_GPU_LOCAL_SPEED_WGSL = [
     gradTargets: { vx: "dFdvx", vy: "dFdvy" },
     indent: "  ",
     tempPrefix: "_sp",
+  }),
+].join("\n");
+
+const SPARSE_GPU_EVAL_DELTA_PHI_BODY_WGSL = emitClosedFormBlock({
+  expr: unwrapLet(
+    extractAggSummand(
+      extractLetBinding(LEVEL1C_TERMS.agency_empowerment.expr!, "R_w"),
+      "workCells",
+    ),
+    "c_ig",
+  ),
+  constants: LEVEL1C_TERMS.agency_empowerment.constants,
+  wrt: [],
+  symbolMap: {
+    w_A: "1.0",
+    c_ig: "cig",
+    c_other: "cOther",
+    lam_g: "lam",
+    den_other: "denOther",
+    alpha_other: "(cOther / denOther)",
+  },
+  target: "wgsl",
+  energyTarget: "out",
+  gradTargets: {},
+  indent: "  ",
+  tempPrefix: "_ep",
+});
+
+const SPARSE_GPU_OCC_RAY_WGSL = [
+  "          // Auto-derived from LEVEL1C_TERMS.world_likelihood (occPeers)",
+  "          var dTauDK: f32 = 0.0;",
+  emitClosedFormBlock({
+    expr: findAggBody(
+      extractLetBinding(LEVEL1C_TERMS.world_likelihood.expr!, "e_geom"),
+      "occPeers",
+    ),
+    constants: { ...LEVEL1C_TERMS.world_likelihood.constants, xj: 0, yj: 0 },
+    vectors: { x_i: { x: "dx", y: "dy" }, x_j: { x: "xj", y: "yj" }, u_m: { x: "ux", y: "uy" } },
+    wrt: ["dx", "dy", "K_occ"],
+    symbolMap: { dx: "dx", dy: "dy", ux: "ux", uy: "uy", K_occ: "kOcc" },
+    target: "wgsl",
+    energyTarget: "tauRay[m]",
+    gradTargets: { dx: "dTauDx[m]", dy: "dTauDy[m]", K_occ: "dTauDK" },
+    guard: "-(dx * ux + dy * uy) > 0.0",
+    indent: "          ",
+    tempPrefix: "_oc",
+  }),
+  "          dTauDx[m] = dTauDx[m] + dTauDK * dKOccDx;",
+  "          dTauDy[m] = dTauDy[m] + dTauDK * dKOccDy;",
+].join("\n");
+
+const SPARSE_GPU_BODY_PAIR_WGSL = [
+  "        // Auto-derived from LEVEL1C_TERMS.body_space_arena (nearbyBodies)",
+  emitClosedFormBlock({
+    expr: extractAggSummand(LEVEL1C_TERMS.body_space_arena.expr!, "nearbyBodies"),
+    constants: { xj: 0, yj: 0 },
+    vectors: { x_i: { x: "dx", y: "dy" }, x_j: { x: "xj", y: "yj" } },
+    wrt: ["dx", "dy"],
+    symbolMap: {
+      dx: "dx",
+      dy: "dy",
+      r_space: "spaceR",
+      r_body: "bodyR",
+      k_space: "(effSpaceK * repDensityW)",
+      k_body: "(effBodyK * repDensityW)",
+    },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { dx: "dFdx", dy: "dFdy" },
+    guard: "d2 < max(spaceR, bodyR) * max(spaceR, bodyR) && d2 > 1e-10",
+    indent: "        ",
+    tempPrefix: "_bp",
+  }),
+].join("\n");
+
+const SPARSE_GPU_BMS_WGSL = emitClosedFormBlock({
+  expr: extractAggSummand(LEVEL1C_TERMS.social_belief_bms.expr!, "peers"),
+  constants: LEVEL1C_TERMS.social_belief_bms.constants,
+  vectors: {
+    b_i: { x: "bx", y: "by" },
+    s_j: { x: "sjx", y: "sjy" },
+    v_i: { x: "vx", y: "vy" },
+    v_j: { x: "vjx", y: "vjy" },
+  },
+  wrt: ["bx", "by", "vx", "vy", "K_ij"],
+  symbolMap: {
+    bx: "bx",
+    by: "by",
+    sjx: "b.beliefSpeech.z",
+    sjy: "b.beliefSpeech.w",
+    vx: "vx",
+    vy: "vy",
+    vjx: "b.posVel.z",
+    vjy: "b.posVel.w",
+    K_ij: "K",
+    W_ij: "w",
+    ell_ij: "ellPrior",
+    pi_bms: "ap.piBms",
+    vel_align: "(velAlign * invVelScale2)",
+    c_0: "ap.c0",
+    E_out: "ap.eOut",
+  },
+  target: "wgsl",
+  includeEnergy: false,
+  gradTargets: {
+    bx: "dFdbx",
+    by: "dFdby",
+    vx: "dFdvx",
+    vy: "dFdvy",
+    K_ij: "dFdK",
+  },
+  indent: "        ",
+  tempPrefix: "_bms",
+});
+
+const SPARSE_GPU_CONF_WGSL = emitClosedFormBlock({
+  expr: extractAggSummand(LEVEL1C_TERMS.social_conformity.expr!, "peers"),
+  constants: { Z_0: 6.0, ...LEVEL1C_TERMS.social_conformity.constants },
+  vectors: { s_i: { x: "sx", y: "sy" }, s_j: { x: "sjx", y: "sjy" } },
+  wrt: ["sx", "sy", "K_ij"],
+  symbolMap: {
+    pi_c: "ap.piConformity",
+    sx: "sx",
+    sy: "sy",
+    sjx: "b.beliefSpeech.z",
+    sjy: "b.beliefSpeech.w",
+    K_ij: "K",
+    W_ij: "w",
+  },
+  target: "wgsl",
+  includeEnergy: false,
+  gradTargets: {
+    sx: "dFdsx",
+    sy: "dFdsy",
+    K_ij: "dFdK",
+  },
+  guard: "ap.piConformity > 0.0",
+  indent: "        ",
+  tempPrefix: "_cnf",
+});
+
+const SPARSE_GPU_RSOC_WGSL = [
+  "        // Auto-derived from LEVEL1C_TERMS.agency_empowerment (R_soc)",
+  "        var hSoc: f32 = 0.0;",
+  "        var dhSocDk: f32 = 0.0;",
+  emitClosedFormBlock({
+    expr: extractAggSummand(
+      extractLetBinding(LEVEL1C_TERMS.agency_empowerment.expr!, "R_soc"),
+      "influencedPeers",
+    ),
+    constants: { Z_0: 6.0, ...LEVEL1C_TERMS.agency_empowerment.constants },
+    wrt: ["K_ij"],
+    symbolMap: {
+      K_ij: "K",
+      pi_j: "bp.piBms",
+      w_ji: "wji",
+      gain_ji: "respJI",
+      P_bel_j: "peerPrec",
+    },
+    target: "wgsl",
+    energyTarget: "hSoc",
+    gradTargets: { K_ij: "dhSocDk" },
+    indent: "        ",
+    tempPrefix: "_rs",
+  }),
+  "        rSocSum = rSocSum + hSoc;",
+  "        dRSocDx = dRSocDx - invRs2 * K * dhSocDk * dx;",
+  "        dRSocDy = dRSocDy - invRs2 * K * dhSocDk * dy;",
+].join("\n");
+
+const SPARSE_GPU_WORLD_OUTER_WGSL = [
+  "  // Auto-derived from LEVEL1C_TERMS.world_likelihood (outer coupling)",
+  "  var dFdGeom: f32 = 0.0;",
+  "  var dFdEw: f32 = 0.0;",
+  emitClosedFormBlock({
+    expr: extractLetBody(LEVEL1C_TERMS.world_likelihood.expr!),
+    constants: { ...LEVEL1C_TERMS.world_likelihood.constants, E_patch: 0 },
+    wrt: ["e_geom", "g_c", "E_w"],
+    symbolMap: {
+      pi_w: "piWorld",
+      e_geom: "geomExp",
+      g_c: "gate",
+      E_w: "worldErr",
+    },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { e_geom: "dFdGeom", g_c: "dFdg", E_w: "dFdEw" },
+    indent: "  ",
+    tempPrefix: "_wo",
+  }),
+  "  dFdbx = dFdbx + 2.0 * dFdEw * exW;",
+  "  dFdby = dFdby + 2.0 * dFdEw * eyW;",
+  "  dFdx = dFdx - 2.0 * dFdEw * (exW * dzxDx + eyW * dzyDx) + dFdGeom * dGeomExpDx;",
+  "  dFdy = dFdy - 2.0 * dFdEw * (exW * dzxDy + eyW * dzyDy) + dFdGeom * dGeomExpDy;",
+].join("\n");
+
+const SPARSE_GPU_WORK_CELL_WGSL = emitClosedFormBlock({
+  expr: unwrapLet(
+    extractAggSummand(
+      extractLetBinding(LEVEL1C_TERMS.agency_empowerment.expr!, "R_w"),
+      "workCells",
+    ),
+    "c_ig",
+  ),
+  constants: LEVEL1C_TERMS.agency_empowerment.constants,
+  wrt: ["c_ig"],
+  symbolMap: {
+    w_A: "1.0",
+    c_ig: "cig",
+    c_other: "cOther",
+    lam_g: "lam",
+    den_other: "denOther",
+    alpha_other: "(cOther / denOther)",
+  },
+  target: "wgsl",
+  energyTarget: "dPhi",
+  gradTargets: { c_ig: "dfDc" },
+  indent: "  ",
+  tempPrefix: "_wk",
+});
+
+const SPARSE_GPU_AGENCY_OUTER_WGSL = emitClosedFormBlock({
+  expr: extractLetBody(LEVEL1C_TERMS.agency_empowerment.expr!),
+  constants: LEVEL1C_TERMS.agency_empowerment.constants,
+  wrt: ["R_w", "R_soc"],
+  symbolMap: {
+    kappa_E: "kappaE",
+    E_pref: "ap.ePref",
+    A_aim: "actionAim",
+    gamma_w: "gammaW",
+    w_soc: "wSoc",
+    R_w: "dPhi",
+    R_soc: "rSocSum",
+  },
+  target: "wgsl",
+  includeEnergy: false,
+  gradTargets: { R_w: "dFdRw", R_soc: "dFdRsoc" },
+  guard: "kappaE > 0.0",
+  indent: "  ",
+  tempPrefix: "_ag",
+});
+
+const SPARSE_GPU_PATCH_WGSL = [
+  "    // Auto-derived from LEVEL1C_TERMS.world_likelihood (E_patch)",
+  "    var patchE: f32 = 0.0;",
+  emitClosedFormBlock({
+    expr: extractLetBinding(LEVEL1C_TERMS.world_likelihood.expr!, "E_patch"),
+    constants: LEVEL1C_TERMS.world_likelihood.constants,
+    vectors: {
+      x_i: { x: "x", y: "y" },
+      x_p: { x: "xp", y: "yp" },
+      b_i: { x: "bx", y: "by" },
+      b_p: { x: "bxp", y: "byp" },
+    },
+    wrt: ["x", "y", "bx", "by"],
+    symbolMap: {
+      x: "x",
+      y: "y",
+      xp: "sim.f10.x",
+      yp: "sim.f10.y",
+      bx: "bx",
+      by: "by",
+      bxp: "sim.f11.x",
+      byp: "sim.f11.y",
+      pi_patch: "sim.f10.w",
+      r_p: "pRad",
+    },
+    target: "wgsl",
+    energyTarget: "patchE",
+    gradTargets: { x: "dFdx", y: "dFdy", bx: "dFdbx", by: "dFdby" },
+    indent: "    ",
+    tempPrefix: "_pt",
+  }),
+  "    patchSurprise = 2.0 * patchE;",
+].join("\n");
+
+const SPARSE_GPU_BOUNDS_LOCAL_WGSL = [
+  "  // Auto-derived from LEVEL1C_TERMS.body_space_arena (local arena + belief bounds)",
+  emitClosedFormBlock({
+    expr: extractNonAggResidual(LEVEL1C_TERMS.body_space_arena.expr!),
+    constants: LEVEL1C_TERMS.body_space_arena.constants,
+    vectors: { x_i: { x: "x", y: "y" }, b_i: { x: "bx", y: "by" } },
+    wrt: ["x", "y", "bx", "by"],
+    symbolMap: { x: "x", y: "y", bx: "bx", by: "by", R_arena: "arenaR" },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { x: "dFdx", y: "dFdy", bx: "dFdbx", by: "dFdby" },
+    indent: "  ",
+    tempPrefix: "_bd",
   }),
 ].join("\n");
 
@@ -659,12 +956,10 @@ fn bernoulliKLGrad(w: f32, ellPrior: f32) -> f32 {
 
 fn evalDeltaPhi(lam: f32, gridC: f32, cig: f32) -> f32 {
   let cOther = max(0.0, gridC - cig);
-  let cg = cOther + cig;
-  let denAll = max(lam + cg, 1e-6);
   let denOther = max(lam + cOther, 1e-6);
-  let alphaAll = cg / denAll;
-  let alphaOther = cOther / denOther;
-  return ((lam * lam * cig) / (denAll * denOther)) * (alphaAll + alphaOther);
+  var out: f32 = 0.0;
+${SPARSE_GPU_EVAL_DELTA_PHI_BODY_WGSL}
+  return out;
 }
 
 fn hashU32(xIn: u32) -> u32 {
@@ -921,40 +1216,16 @@ ${SPARSE_GPU_LOCAL_BELIEF_WGSL}
         // 8-ray horizon transmittance occlusion
         let kOcc = exp(-clamp(d2 * occInv2R2, 0.0, 20.0));
         if (kOcc > 0.01) {
-          let invREps = 1.0 / sqrt(d2 + OCC_EPS_D2);
-          let dxHat = dx * invREps;
-          let dyHat = dy * invREps;
           let dKOccDx = -occInvR2 * kOcc * dx;
           let dKOccDy = -occInvR2 * kOcc * dy;
           for (var m: u32 = 0u; m < 8u; m = m + 1u) {
             let ux = RAY_UX[m];
             let uy = RAY_UY[m];
-            let cm = -(dxHat * ux + dyHat * uy);
-            if (cm > 0.0) {
-              let dCmDx = -(ux + cm * dxHat) * invREps;
-              let dCmDy = -(uy + cm * dyHat) * invREps;
-              let c2 = cm * cm;
-              let wm = c2 * c2;
-              let dWm = 4.0 * c2 * cm;
-              tauRay[m] = tauRay[m] + kOcc * wm;
-              dTauDx[m] = dTauDx[m] + dKOccDx * wm + kOcc * dWm * dCmDx;
-              dTauDy[m] = dTauDy[m] + dKOccDy * wm + kOcc * dWm * dCmDy;
-            }
+${SPARSE_GPU_OCC_RAY_WGSL}
           }
         }
 
-        // Scale-invariant solid-body exclusion + personal spacing weighted by cell density
-        if (d2 < spaceR * spaceR && d2 > 1e-10) {
-          let d = sqrt(d2);
-          let fs = -(effSpaceK * repDensityW * (spaceR - d)) / d;
-          dFdx = dFdx + fs * dx;
-          dFdy = dFdy + fs * dy;
-          if (d < bodyR) {
-            let fb = -(effBodyK * repDensityW * (bodyR - d)) / d;
-            dFdx = dFdx + fb * dx;
-            dFdy = dFdy + fb * dy;
-          }
-        }
+${SPARSE_GPU_BODY_PAIR_WGSL}
 
         if (commCut) {
           continue;
@@ -996,26 +1267,13 @@ ${SPARSE_GPU_LOCAL_BELIEF_WGSL}
         sumKW = sumKW + K * w;
         sumKWSurprise = sumKWSurprise + K * w * db2;
 
-        // social_belief_bms gradients
-        let bWeight = w + (1.0 - w) * ap.eOut * expNegErrB;
-        dFdbx = dFdbx + INV_Z0 * K * bWeight * ap.piBms * dbx;
-        dFdby = dFdby + INV_Z0 * K * bWeight * ap.piBms * dby;
-        dFdvx = dFdvx + INV_Z0 * K * w * velAlign * dvx * velScale * invVelScale2;
-        dFdvy = dFdvy + INV_Z0 * K * w * velAlign * dvy * velScale * invVelScale2;
-
-        let pairE = w * eIn + (1.0 - w) * ap.eOut * psi;
-        let dK = -INV_Z0 * K * invRs2 * pairE;
-        socialDfx = socialDfx + dK * dx;
-        socialDfy = socialDfy + dK * dy;
-
-        // social_conformity gradients
-        if (ap.piConformity > 0.0) {
-          dFdsx = dFdsx + INV_Z0 * K * w * ap.piConformity * dsx;
-          dFdsy = dFdsy + INV_Z0 * K * w * ap.piConformity * dsy;
-          let dKS = -INV_Z0 * K * invRs2 * w * errS;
-          socialDfx = socialDfx + dKS * dx;
-          socialDfy = socialDfy + dKS * dy;
-        }
+        // social_belief_bms + social_conformity gradients (auto-derived from LEVEL1C_TERMS)
+        var dFdK: f32 = 0.0;
+${SPARSE_GPU_BMS_WGSL}
+${SPARSE_GPU_CONF_WGSL}
+        let dKSoc = -K * invRs2 * dFdK;
+        socialDfx = socialDfx + dKSoc * dx;
+        socialDfy = socialDfy + dKSoc * dy;
 
         // Social responsiveness R_soc (how strongly peer j listens to i)
         let bp = resolveAgentParams(b.stateTag.w);
@@ -1029,10 +1287,7 @@ ${SPARSE_GPU_LOCAL_BELIEF_WGSL}
         let wji = sigmoid(clamp(ellPriorJI - K * (errBJI + errV - bp.c0 - bp.eOut * psiJI), -6.0, 6.0));
         let respJI = kalmanGain(sigJ2, sigma2, bp.sigmaSoc2);
         let peerPrec = max(0.25, bp.piSelf + piWorld * clamp(b.stateTag.z, 0.1, 1.0) * sigmoid(b.anchorMeta.w) + bp.piBms * 0.45);
-        let hSoc = ((bp.piBms * INV_Z0) * K * wji * respJI) / peerPrec;
-        rSocSum = rSocSum + hSoc;
-        dRSocDx = dRSocDx - invRs2 * hSoc * dx;
-        dRSocDy = dRSocDy - invRs2 * hSoc * dy;
+${SPARSE_GPU_RSOC_WGSL}
       }
     }
   }
@@ -1066,7 +1321,7 @@ ${SPARSE_GPU_LOCAL_BELIEF_WGSL}
   let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
   let vPref = sim.f8.z * velScale * actionAim * authJacobian;
 
-  // 7. Kinetic self-propulsion speed well (auto-derived from LEVEL1C_LOCAL_TERMS)
+  // 7. Kinetic self-propulsion speed well (auto-derived from LEVEL1C_TERMS)
 ${SPARSE_GPU_LOCAL_SPEED_WGSL}
 
   // 8. Bilinear Mutable World Field Likelihood + Counterfactual Work DeltaPhi
@@ -1085,12 +1340,7 @@ ${SPARSE_GPU_LOCAL_SPEED_WGSL}
   let dzxDy = (fPy.zx - fMy.zx) / (2.0 * fieldCellW);
   let dzyDy = (fPy.zy - fMy.zy) / (2.0 * fieldCellW);
 
-  let piWorldEff = piWorld * effExposure;
-  dFdbx = dFdbx + piWorldEff * exW;
-  dFdby = dFdby + piWorldEff * eyW;
-  dFdx = dFdx - piWorldEff * (exW * dzxDx + eyW * dzyDx) + 0.5 * piWorld * gate * worldErr * dGeomExpDx;
-  dFdy = dFdy - piWorldEff * (exW * dzxDy + eyW * dzyDy) + 0.5 * piWorld * gate * worldErr * dGeomExpDy;
-  dFdg = dFdg + 0.5 * piWorld * geomExp * worldErr;
+${SPARSE_GPU_WORLD_OUTER_WGSL}
 
   // Counterfactual marginal actualized work DeltaPhi + agency empowerment
   let etaW = sim.f5.x;
@@ -1098,14 +1348,11 @@ ${SPARSE_GPU_LOCAL_SPEED_WGSL}
   let rwPref = etaW * actionAim * invSplatNorm;
   let cig = rwPref * effExposure;
   let cOther = max(0.0, fc.gridC - cig);
-  let cg = cOther + cig;
   let lam = fc.lam;
-  let denAll = max(lam + cg, 1e-6);
   let denOther = max(lam + cOther, 1e-6);
-  let alphaAll = cg / denAll;
-  let alphaOther = cOther / denOther;
-  let dPhi = ((lam * lam * cig) / (denAll * denOther)) * (alphaAll + alphaOther);
-  let dfDc = (2.0 * lam * lam * cg) / (denAll * denAll * denAll);
+  var dPhi: f32 = 0.0;
+  var dfDc: f32 = 0.0;
+${SPARSE_GPU_WORK_CELL_WGSL}
 
   // Terrain gradient of DeltaPhi (drives agents toward soft pockets!)
   let dPhiPx = evalDeltaPhi(fPx.lam, fPx.gridC, cig);
@@ -1119,48 +1366,27 @@ ${SPARSE_GPU_LOCAL_SPEED_WGSL}
   let rTotal = safeTanh(gammaW * dPhi + wSoc * rSocSum);
   let empowerment = clamp(actionAim * rTotal, 0.0, 1.0);
   let deficit = max(0.0, ap.ePref - empowerment);
+  var dFdRw: f32 = 0.0;
+  var dFdRsoc: f32 = 0.0;
+${SPARSE_GPU_AGENCY_OUTER_WGSL}
   if (kappaE > 0.0 && deficit > 0.0) {
-    let dFdu = -kappaE * deficit * actionAim * (1.0 - rTotal * rTotal);
     let dRWorldDg = dfDc * (rwPref * geomExp);
     let dRWorldDx = dfDc * (rwPref * gate * dGeomExpDx) + (dPhiPx - dPhiMx) / (2.0 * fieldCellW);
     let dRWorldDy = dfDc * (rwPref * gate * dGeomExpDy) + (dPhiPy - dPhiMy) / (2.0 * fieldCellW);
-    dFdg = dFdg + dFdu * (gammaW * dRWorldDg);
-    dFdx = dFdx + dFdu * (gammaW * dRWorldDx + wSoc * dRSocDx);
-    dFdy = dFdy + dFdu * (gammaW * dRWorldDy + wSoc * dRSocDy);
+    dFdg = dFdg + dFdRw * dRWorldDg;
+    dFdx = dFdx + dFdRw * dRWorldDx + dFdRsoc * dRSocDx;
+    dFdy = dFdy + dFdRw * dRWorldDy + dFdRsoc * dRSocDy;
   }
 
   // 9. Direct-contact exogenous Reality Patch (un-gated)
   var patchSurprise: f32 = 0.0;
   if (patchActive) {
-    let dxP = x - sim.f10.x;
-    let dyP = y - sim.f10.y;
     let pRad = max(0.05, sim.f10.z);
-    let invRp2 = 1.0 / (pRad * pRad);
-    let kP = exp(-clamp(0.5 * (dxP * dxP + dyP * dyP) * invRp2, 0.0, 20.0));
-    let piP = sim.f10.w * kP;
-    let dbxP = bx - sim.f11.x;
-    let dbyP = by - sim.f11.y;
-    let errSqP = dbxP * dbxP + dbyP * dbyP;
-    patchSurprise = piP * errSqP;
-    dFdbx = dFdbx + piP * dbxP;
-    dFdby = dFdby + piP * dbyP;
-    dFdx = dFdx - piP * (0.5 * errSqP) * dxP * invRp2;
-    dFdy = dFdy - piP * (0.5 * errSqP) * dyP * invRp2;
+${SPARSE_GPU_PATCH_WGSL}
   }
 
   // 10. Soft arena boundary & belief disk boundary
-  let rArena = length(vec2<f32>(x, y));
-  if (rArena > arenaR && rArena > 1e-6) {
-    let fA = (ARENA_K * (rArena - arenaR)) / rArena;
-    dFdx = dFdx + fA * x;
-    dFdy = dFdy + fA * y;
-  }
-  let bMag = length(vec2<f32>(bx, by));
-  if (bMag > BELIEF_BOUND_R && bMag > 1e-6) {
-    let fB = (BELIEF_BOUND_K * (bMag - BELIEF_BOUND_R)) / bMag;
-    dFdbx = dFdbx + fB * bx;
-    dFdby = dFdby + fB * by;
-  }
+${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
 
   // ---- Synchronous Gradient-Descent State Integration ----
   let noiseSeed = i * 747796405u + sim.u0.y * 2891336453u;

@@ -132,11 +132,28 @@ export { level1cAgentAccessors } from "./level1c/sandboxTools.js";
 // ---------------------------------------------------------------------------
 
 /**
- * Shared single-agent closed-form Level 1c terms defined once as `Expr` specs.
- * Both CPU hot loops (`integrators.ts`) and WebGPU shaders (`exactDenseShaders.ts`,
- * `level1cShaders.ts`) derive optimized JS & WGSL directly from these ASTs.
+ * All 11 composable Level 1c VFE terms defined once as pure mathematical `Expr` specs.
+ * Both CPU hot loops (`integrators.ts`, `worldField.ts`) and WebGPU compute shaders
+ * (`exactDenseShaders.ts`, `level1cShaders.ts`) derive JS & WGSL kernels directly from these ASTs.
  */
-export const LEVEL1C_LOCAL_TERMS = {
+export const LEVEL1C_TERMS = {
+  social_belief_bms: exprTerm({
+    id: "social_belief_bms",
+    label: "Markov-Blanket BMS, Velocity Alignment & IG_2D Trust KL",
+    constants: { Z_0: Z0 },
+    formula: `
+      (1 / Z_0) * sum(j in peers,
+        let E_b = 0.5 * pi_bms * ||b_i - s_j||^2;
+        let E_v = 0.5 * vel_align * ||v_i - v_j||^2;
+        kl(W_ij, ell_ij) + K_ij * (W_ij * (E_b + E_v - c_0) + (1 - W_ij) * E_out * welsch(E_b))
+      )
+    `,
+  }),
+  social_conformity: exprTerm({
+    id: "social_conformity",
+    label: "Trusted-Peer Public Speech Conformity",
+    formula: `(pi_c / (2 * Z_0)) * sum(j in peers, K_ij * W_ij * ||s_i - s_j||^2)`,
+  }),
   sensory_gate_kl: exprTerm({
     id: "sensory_gate_kl",
     label: "Active Sensory Gate Bernoulli KL Prior",
@@ -147,16 +164,69 @@ export const LEVEL1C_LOCAL_TERMS = {
     label: "Speech-Belief Authenticity Precision",
     formula: `0.5 * pi_auth * ||s_i - b_i||^2`,
   }),
-  identity_anchor: exprTerm({
-    id: "identity_anchor",
-    label: "Slow Personal Identity Anchor Prior",
-    formula: `0.5 * pi_self * ||b_i - b0_i||^2`,
+  world_likelihood: exprTerm({
+    id: "world_likelihood",
+    label: "Gated 8-Ray Horizon Transmittance World Likelihood",
+    constants: { beta_occ: BETA_OCC, eps_occ: OCC_EPS_D2, N_rays: OCC_RAYS },
+    formula: `
+      let g_c = clamp(g_i, 1e-7, 1 - 1e-7);
+      let e_geom = (1 / N_rays) * sum(m in rays,
+        exp(-beta_occ * sum(j in occPeers,
+          let d_ij = x_i - x_j;
+          K_occ * [-(u_m.x * d_ij.x + u_m.y * d_ij.y) / sqrt(||d_ij||^2 + eps_occ)]_+^4
+        ))
+      );
+      let E_w = w_A_field * sum(g in cells, exp(-||x_i - x_g||^2 / (2 * r_wf^2)) * ||b_i - z_g||^2);
+      let E_patch = 0.5 * pi_patch * exp(-||x_i - x_p||^2 / (2 * r_p^2)) * ||b_i - b_p||^2;
+      0.5 * pi_w * e_geom * g_c * E_w + E_patch
+    `,
+  }),
+  body_space_arena: exprTerm({
+    id: "body_space_arena",
+    label: "Solid-Body Exclusion, Personal Spacing & Arena Bounds",
+    constants: {
+      k_space: SPACE_K,
+      k_body: BODY_K,
+      k_arena: ARENA_K,
+      k_belief: BELIEF_BOUND_K,
+      R_b: BELIEF_BOUND_R,
+    },
+    formula: `
+      sum(j in nearbyBodies,
+        0.5 * k_space * [r_space - ||x_i - x_j||]_+^2
+        + 0.5 * k_body * [r_body - ||x_i - x_j||]_+^2
+      )
+      + 0.5 * k_arena * [||x_i|| - R_arena]_+^2
+      + 0.5 * k_belief * [||b_i|| - R_b]_+^2
+    `,
+  }),
+  agency_empowerment: exprTerm({
+    id: "agency_empowerment",
+    label: "Counterfactual Work & Kalman Empowerment Deficit",
+    constants: { Z_0: Z0 },
+    formula: `
+      let g_c = clamp(g_i, 1e-7, 1 - 1e-7);
+      let base_c = eta_w * e_geom * g_c * A_aim;
+      let R_w = w_A * sum(g in workCells,
+        let c_ig = base_c * exp(-||x_i - x_g||^2 / (2 * r_w^2));
+        let c_g = c_other + c_ig;
+        let den_all = lam_g + c_g;
+        c_ig * (lam_g^2 / (den_other * den_all)) * (c_g / den_all + alpha_other)
+      );
+      let R_soc = sum(j in influencedPeers, K_ij * (pi_j / Z_0) * w_ji * gain_ji / P_bel_j);
+      0.5 * kappa_E * [E_pref - A_aim * tanh(gamma_w * R_w + w_soc * R_soc)]_+^2
+    `,
   }),
   kinetic_self_propulsion: exprTerm({
     id: "kinetic_self_propulsion",
     label: "Zero-Constant Epistemic & Authorship Kinetic Speed",
     constants: { k_v: SPEED_WELL_K },
     formula: `0.25 * k_v * (||v_i||^2 - v_pref^2)^2`,
+  }),
+  identity_anchor: exprTerm({
+    id: "identity_anchor",
+    label: "Slow Personal Identity Anchor Prior",
+    formula: `0.5 * pi_self * ||b_i - b0_i||^2`,
   }),
   conviction_ring: exprTerm({
     id: "conviction_ring",
@@ -197,94 +267,25 @@ export function buildLevel1cEnergy(
 
     // T0_PURE_AIF: Core Variational Free Energy & Bayesian Inference
     inference: [
-      exprTerm({
-        id: "social_belief_bms",
-        label: "Markov-Blanket BMS, Velocity Alignment & IG_2D Trust KL",
-        constants: { Z_0: Z0 },
-        formula: `
-          (1 / Z_0) * sum(j in peers,
-            let E_b = 0.5 * pi_bms * ||b_i - s_j||^2;
-            let E_v = 0.5 * vel_align * ||v_i - v_j||^2;
-            kl(W_ij, ell_ij) + K_ij * (W_ij * (E_b + E_v - c_0) + (1 - W_ij) * E_out * welsch(E_b))
-          )
-        `,
-      }),
-
-      exprTerm({
-        id: "social_conformity",
-        label: "Trusted-Peer Public Speech Conformity",
-        formula: `(pi_c / (2 * Z_0)) * sum(j in peers, K_ij * W_ij * ||s_i - s_j||^2)`,
-      }),
-
-      LEVEL1C_LOCAL_TERMS.sensory_gate_kl,
-      LEVEL1C_LOCAL_TERMS.authenticity_cost,
+      LEVEL1C_TERMS.social_belief_bms,
+      LEVEL1C_TERMS.social_conformity,
+      LEVEL1C_TERMS.sensory_gate_kl,
+      LEVEL1C_TERMS.authenticity_cost,
     ],
 
     // T1_WORLD_PHYSICS: Physical World Coupling, Horizon Occlusion & Embodiment
     world: [
-      exprTerm({
-        id: "world_likelihood",
-        label: "Gated 8-Ray Horizon Transmittance World Likelihood",
-        constants: { beta_occ: BETA_OCC, eps_occ: OCC_EPS_D2, N_rays: OCC_RAYS },
-        formula: `
-          let g_c = clamp(g_i, 1e-7, 1 - 1e-7);
-          let e_geom = (1 / N_rays) * sum(m in rays,
-            exp(-beta_occ * sum(j in occPeers,
-              let d_ij = x_i - x_j;
-              K_occ * [-(u_m.x * d_ij.x + u_m.y * d_ij.y) / sqrt(||d_ij||^2 + eps_occ)]_+^4
-            ))
-          );
-          let E_w = w_A_field * sum(g in cells, exp(-||x_i - x_g||^2 / (2 * r_wf^2)) * ||b_i - z_g||^2);
-          let E_patch = 0.5 * pi_patch * exp(-||x_i - x_p||^2 / (2 * r_p^2)) * ||b_i - b_p||^2;
-          0.5 * pi_w * e_geom * g_c * E_w + E_patch
-        `,
-      }),
-
-      exprTerm({
-        id: "body_space_arena",
-        label: "Solid-Body Exclusion, Personal Spacing & Arena Bounds",
-        constants: {
-          k_space: SPACE_K,
-          k_body: BODY_K,
-          k_arena: ARENA_K,
-          k_belief: BELIEF_BOUND_K,
-          R_b: BELIEF_BOUND_R,
-        },
-        formula: `
-          sum(j in nearbyBodies,
-            0.5 * k_space * [r_space - ||x_i - x_j||]_+^2
-            + 0.5 * k_body * [r_body - ||x_i - x_j||]_+^2
-          )
-          + 0.5 * k_arena * [||x_i|| - R_arena]_+^2
-          + 0.5 * k_belief * [||b_i|| - R_b]_+^2
-        `,
-      }),
+      LEVEL1C_TERMS.world_likelihood,
+      LEVEL1C_TERMS.body_space_arena,
     ],
 
     // T2_REGIME_PRIOR: Agent Preferences, Kinetic Drive & Stance Priors
     priors: [
-      exprTerm({
-        id: "agency_empowerment",
-        label: "Counterfactual Work & Kalman Empowerment Deficit",
-        constants: { Z_0: Z0 },
-        formula: `
-          let g_c = clamp(g_i, 1e-7, 1 - 1e-7);
-          let base_c = eta_w * e_geom * g_c * A_aim;
-          let R_w = w_A * sum(g in workCells,
-            let c_ig = base_c * exp(-||x_i - x_g||^2 / (2 * r_w^2));
-            let c_g = c_other + c_ig;
-            let den_all = lam_g + c_g;
-            c_ig * (lam_g^2 / (den_other * den_all)) * (c_g / den_all + alpha_other)
-          );
-          let R_soc = sum(j in influencedPeers, K_ij * (pi_j / Z_0) * w_ji * gain_ji / P_bel_j);
-          0.5 * kappa_E * [E_pref - A_aim * tanh(gamma_w * R_w + w_soc * R_soc)]_+^2
-        `,
-      }),
-
-      LEVEL1C_LOCAL_TERMS.kinetic_self_propulsion,
-      LEVEL1C_LOCAL_TERMS.identity_anchor,
-      LEVEL1C_LOCAL_TERMS.conviction_ring,
-      LEVEL1C_LOCAL_TERMS.binary_worldview,
+      LEVEL1C_TERMS.agency_empowerment,
+      LEVEL1C_TERMS.kinetic_self_propulsion,
+      LEVEL1C_TERMS.identity_anchor,
+      LEVEL1C_TERMS.conviction_ring,
+      LEVEL1C_TERMS.binary_worldview,
     ],
 
     aux: [field.describeProvenance(), laplaceVarianceAux],

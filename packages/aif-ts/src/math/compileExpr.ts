@@ -164,6 +164,9 @@ function lowerNode(
         }
         return lv.expr;
       });
+      if (expr.fn === "welsch") {
+        return { kind: "scalar", expr: bin("-", lit(1), call("exp", [neg(args[0]!)])) };
+      }
       return { kind: "scalar", expr: call(expr.fn, args) };
     }
 
@@ -287,7 +290,7 @@ function simplifyScalarStep(expr: Expr): Expr {
       return simplifyExpr(neg(arg));
     }
     case "posPart":
-      return posPart(simplifyScalarStep(s.arg));
+      return simplifyExpr(posPart(simplifyScalarStep(s.arg)));
     case "call":
       return call(
         s.fn,
@@ -303,6 +306,16 @@ function simplifyScalarStep(expr: Expr): Expr {
       let right = simplifyScalarStep(s.right);
 
       if (s.op === "*") {
+        // Exact sqrt(u) * sqrt(u) -> u
+        if (
+          left.kind === "call" &&
+          left.fn === "sqrt" &&
+          right.kind === "call" &&
+          right.fn === "sqrt" &&
+          exprEquals(left.args[0]!, right.args[0]!)
+        ) {
+          return left.args[0]!;
+        }
         // Pull literal factors leftward: x * c -> c * x
         if (right.kind === "lit" && left.kind !== "lit") {
           [left, right] = [right, left];
@@ -401,11 +414,43 @@ function simplifyScalarStep(expr: Expr): Expr {
         }
       }
 
-      if (s.op === "/" && right.kind === "lit" && right.value !== 0) {
-        if (left.kind === "bin" && left.op === "*" && left.left.kind === "lit") {
-          const q = left.left.value / right.value;
-          if (Number.isInteger(q)) {
-            return simplifyExpr(bin("*", lit(q), left.right));
+      if (s.op === "^" && left.kind === "call" && left.fn === "sqrt" && right.kind === "lit" && right.value === 2) {
+        return left.args[0]!;
+      }
+
+      if (s.op === "/") {
+        if (
+          left.kind === "bin" &&
+          left.op === "*" &&
+          left.left.kind === "lit" &&
+          right.kind === "bin" &&
+          right.op === "*" &&
+          right.left.kind === "lit" &&
+          left.left.value !== 0 &&
+          right.left.value !== 0
+        ) {
+          const c1 = left.left.value;
+          const c2 = right.left.value;
+          if (c1 === c2) {
+            return simplifyScalarStep(bin("/", left.right, right.right));
+          }
+          if (Number.isInteger(c1 / c2)) {
+            return simplifyScalarStep(bin("*", lit(c1 / c2), bin("/", left.right, right.right)));
+          }
+          if (Number.isInteger(c2 / c1)) {
+            return simplifyScalarStep(bin("/", left.right, bin("*", lit(c2 / c1), right.right)));
+          }
+        }
+        if (left.kind === "bin" && left.op === "*") {
+          if (exprEquals(left.right, right)) return left.left;
+          if (exprEquals(left.left, right)) return left.right;
+        }
+        if (right.kind === "lit" && right.value !== 0) {
+          if (left.kind === "bin" && left.op === "*" && left.left.kind === "lit") {
+            const q = left.left.value / right.value;
+            if (Number.isInteger(q)) {
+              return simplifyExpr(bin("*", lit(q), left.right));
+            }
           }
         }
       }
@@ -493,6 +538,18 @@ function diffNode(expr: Expr, wrt: string): Expr {
     case "bin": {
       const u = expr.left;
       const v = expr.right;
+      if (expr.op === "^" && !collectFreeSymbols(v).has(wrt)) {
+        if (u.kind === "posPart" && v.kind === "lit" && v.value >= 2) {
+          return bin("*", bin("*", v, bin("^", u, lit(v.value - 1))), diffNode(u.arg, wrt));
+        }
+        const duPow = diffNode(u, wrt);
+        if (v.kind === "lit") {
+          if (v.value === 0) return lit(0);
+          if (v.value === 1) return duPow;
+          return bin("*", bin("*", v, bin("^", u, lit(v.value - 1))), duPow);
+        }
+        return bin("*", bin("*", v, bin("^", u, bin("-", v, lit(1)))), duPow);
+      }
       const du = diffNode(u, wrt);
       const dv = diffNode(v, wrt);
       switch (expr.op) {
@@ -508,14 +565,6 @@ function diffNode(expr: Expr, wrt: string): Expr {
           }
           return bin("/", bin("-", bin("*", du, v), bin("*", u, dv)), bin("^", v, lit(2)));
         case "^":
-          if (!collectFreeSymbols(v).has(wrt)) {
-            if (v.kind === "lit") {
-              if (v.value === 0) return lit(0);
-              if (v.value === 1) return du;
-              return bin("*", bin("*", v, bin("^", u, lit(v.value - 1))), du);
-            }
-            return bin("*", bin("*", v, bin("^", u, bin("-", v, lit(1)))), du);
-          }
           return bin(
             "*",
             bin("^", u, v),
@@ -668,7 +717,9 @@ function formatCodeNode(
     case "neg":
       return `(-${fmtChild(e.arg)})`;
     case "posPart":
-      return `max(${formatFloat(0, target)}, ${fmtChild(e.arg)})`;
+      return target === "js"
+        ? `Math.max(0, ${fmtChild(e.arg)})`
+        : `max(0.0, ${fmtChild(e.arg)})`;
     case "bin": {
       if (e.op === "^" && e.right.kind === "lit") {
         const p = e.right.value;
@@ -680,6 +731,11 @@ function formatCodeNode(
       if (e.op === "^") {
         const fn = target === "wgsl" ? "pow" : "Math.pow";
         return `${fn}(${fmtChild(e.left)}, ${fmtChild(e.right)})`;
+      }
+      if (e.op === "/" && e.right.kind === "call" && e.right.fn === "sqrt") {
+        const eps = target === "wgsl" ? "1e-8" : "1e-12";
+        const mx = target === "wgsl" ? "max" : "Math.max";
+        return `(${fmtChild(e.left)} / ${mx}(${fmtChild(e.right)}, ${eps}))`;
       }
       return `(${fmtChild(e.left)} ${e.op} ${fmtChild(e.right)})`;
     }
@@ -805,6 +861,8 @@ export function emitClosedFormBlock(spec: ClosedFormCompileSpec): string {
   return lines.join("\n");
 }
 
+const compiledJsCache = new Map<string, (...args: never[]) => void>();
+
 /**
  * Compile a closed-form `Expr` into a zero-allocation Float64 JS function taking `argNames`.
  */
@@ -816,6 +874,10 @@ export function compileClosedFormJS<TFn extends (...args: never[]) => void>(
     target: "js",
     indent: "",
   });
+
+  const cacheKey = `${spec.argNames.join(",")}\n${body}`;
+  const cached = compiledJsCache.get(cacheKey);
+  if (cached) return cached as TFn;
 
   const factory = new Function(
     "logCosh",
@@ -829,5 +891,230 @@ export function compileClosedFormJS<TFn extends (...args: never[]) => void>(
       .join("\n")}\n};`,
   );
 
-  return factory(logCosh, bernoulliKL, bernoulliKLGrad, sigmoid, welschPotential) as TFn;
+  const fn = factory(logCosh, bernoulliKL, bernoulliKLGrad, sigmoid, welschPotential) as TFn;
+  compiledJsCache.set(cacheKey, fn);
+  return fn;
+}
+
+// ---------------------------------------------------------------------------
+// 5. AST Decomposition Helpers for Domain Sums, `let` Bindings & Residuals
+// ---------------------------------------------------------------------------
+
+function containsAggDomain(expr: Expr, domain: string): boolean {
+  switch (expr.kind) {
+    case "lit":
+    case "sym":
+      return false;
+    case "neg":
+    case "norm":
+    case "posPart":
+      return containsAggDomain(expr.arg, domain);
+    case "comp":
+      return containsAggDomain(expr.vec, domain);
+    case "bin":
+      return containsAggDomain(expr.left, domain) || containsAggDomain(expr.right, domain);
+    case "call":
+      return expr.args.some((a) => containsAggDomain(a, domain));
+    case "let":
+      return containsAggDomain(expr.value, domain) || containsAggDomain(expr.body, domain);
+    case "agg":
+      return expr.domain === domain || containsAggDomain(expr.body, domain);
+  }
+}
+
+/**
+ * Extract the summand of `sum(... in domain, body)` descending through outer `let` bindings,
+ * top-level `+`/`-`, and linear `*`/`/`/`neg` prefactors (pulling those factors onto `body`).
+ */
+export function extractAggSummand(expr: Expr, domain: string): Expr {
+  const walk = (node: Expr): Expr | null => {
+    if (node.kind === "agg" && node.domain === domain) {
+      return node.body;
+    }
+    if (node.kind === "let") {
+      if (containsAggDomain(node.body, domain) && !containsAggDomain(node.value, domain)) {
+        const inner = walk(node.body);
+        return inner ? { kind: "let", name: node.name, value: node.value, body: inner } : null;
+      }
+      return null;
+    }
+    if (node.kind === "neg") {
+      const inner = walk(node.arg);
+      return inner ? neg(inner) : null;
+    }
+    if (node.kind === "bin") {
+      const inLeft = containsAggDomain(node.left, domain);
+      const inRight = containsAggDomain(node.right, domain);
+      if (inLeft && inRight) return null;
+      switch (node.op) {
+        case "+":
+          return inLeft ? walk(node.left) : inRight ? walk(node.right) : null;
+        case "-":
+          if (inLeft) return walk(node.left);
+          if (inRight) {
+            const inner = walk(node.right);
+            return inner ? neg(inner) : null;
+          }
+          return null;
+        case "*":
+          if (inLeft) {
+            const inner = walk(node.left);
+            return inner ? bin("*", inner, node.right) : null;
+          }
+          if (inRight) {
+            const inner = walk(node.right);
+            return inner ? bin("*", node.left, inner) : null;
+          }
+          return null;
+        case "/":
+          if (inLeft) {
+            const inner = walk(node.left);
+            return inner ? bin("/", inner, node.right) : null;
+          }
+          return null;
+        case "^":
+          return null;
+      }
+    }
+    return null;
+  };
+
+  const out = walk(expr);
+  if (!out) {
+    throw new Error(`Could not extract linear summand for aggregation domain "${domain}".`);
+  }
+  return out;
+}
+
+/** Find the first `agg(..., domain, body)` anywhere inside `expr` and return its raw `body`. */
+export function findAggBody(expr: Expr, domain: string): Expr {
+  const walk = (node: Expr): Expr | null => {
+    switch (node.kind) {
+      case "lit":
+      case "sym":
+        return null;
+      case "neg":
+      case "norm":
+      case "posPart":
+        return walk(node.arg);
+      case "comp":
+        return walk(node.vec);
+      case "bin":
+        return walk(node.left) ?? walk(node.right);
+      case "call": {
+        for (const a of node.args) {
+          const hit = walk(a);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      case "let":
+        return walk(node.value) ?? walk(node.body);
+      case "agg":
+        return node.domain === domain ? node.body : walk(node.body);
+    }
+  };
+  const out = walk(expr);
+  if (!out) {
+    throw new Error(`Aggregation domain "${domain}" not found in Expr.`);
+  }
+  return out;
+}
+
+/** Replace all `agg` nodes with `0` and simplify to extract the pure local residual. */
+export function extractNonAggResidual(expr: Expr): Expr {
+  const strip = (node: Expr): Expr => {
+    switch (node.kind) {
+      case "lit":
+      case "sym":
+        return node;
+      case "neg":
+        return neg(strip(node.arg));
+      case "norm":
+        return { kind: "norm", arg: strip(node.arg) };
+      case "posPart":
+        return posPart(strip(node.arg));
+      case "comp":
+        return { kind: "comp", vec: strip(node.vec), axis: node.axis };
+      case "bin":
+        return bin(node.op, strip(node.left), strip(node.right));
+      case "call":
+        return call(node.fn, node.args.map(strip));
+      case "let":
+        return { kind: "let", name: node.name, value: strip(node.value), body: strip(node.body) };
+      case "agg":
+        return lit(0);
+    }
+  };
+  return simplifyExpr(strip(expr));
+}
+
+/** Extract the RHS expression bound to `let <name> = <value>; ...`, keeping only needed prior `let`s. */
+export function extractLetBinding(expr: Expr, name: string): Expr {
+  const preceding: Array<{ readonly name: string; readonly value: Expr }> = [];
+  let cur: Expr = expr;
+  while (cur.kind === "let") {
+    if (cur.name === name) {
+      let out = cur.value;
+      const needed = collectFreeSymbols(out);
+      for (let k = preceding.length - 1; k >= 0; k--) {
+        const b = preceding[k]!;
+        if (needed.has(b.name)) {
+          out = { kind: "let", name: b.name, value: b.value, body: out };
+          for (const s of collectFreeSymbols(b.value)) {
+            needed.add(s);
+          }
+        }
+      }
+      return out;
+    }
+    preceding.push({ name: cur.name, value: cur.value });
+    cur = cur.body;
+  }
+  throw new Error(`Let binding "${name}" not found in Expr.`);
+}
+
+/** Strip outer `let` bindings to return the final scalar/vector body expression. */
+export function extractLetBody(expr: Expr): Expr {
+  let cur = expr;
+  while (cur.kind === "let") {
+    cur = cur.body;
+  }
+  return cur;
+}
+
+/** Replace any `{ kind: "let", name, body }` with `body`, exposing `name` as a free symbol. */
+export function unwrapLet(expr: Expr, name: string): Expr {
+  switch (expr.kind) {
+    case "lit":
+    case "sym":
+      return expr;
+    case "neg":
+      return neg(unwrapLet(expr.arg, name));
+    case "norm":
+      return { kind: "norm", arg: unwrapLet(expr.arg, name) };
+    case "posPart":
+      return posPart(unwrapLet(expr.arg, name));
+    case "comp":
+      return { kind: "comp", vec: unwrapLet(expr.vec, name), axis: expr.axis };
+    case "bin":
+      return bin(expr.op, unwrapLet(expr.left, name), unwrapLet(expr.right, name));
+    case "call":
+      return call(expr.fn, expr.args.map((a) => unwrapLet(a, name)));
+    case "let":
+      if (expr.name === name) {
+        return unwrapLet(expr.body, name);
+      }
+      return {
+        kind: "let",
+        name: expr.name,
+        value: unwrapLet(expr.value, name),
+        body: unwrapLet(expr.body, name),
+      };
+    case "agg":
+      return {
+        ...expr,
+        body: unwrapLet(expr.body, name),
+      };
+  }
 }

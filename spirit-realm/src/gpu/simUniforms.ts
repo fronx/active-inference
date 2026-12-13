@@ -26,6 +26,16 @@ import {
   SPACE_K,
   Z0,
 } from "../models/level1c/constants.js";
+import {
+  NEEDS_BETA,
+  NEEDS_DIST_WEIGHT,
+  NEEDS_EPS_D2,
+  NEEDS_GATE_BASE,
+  NEEDS_GATE_URGENCY,
+  NEEDS_PULL_BASE,
+  NEEDS_PULL_URGENCY,
+  NEEDS_STUBBORN_SOCIAL_COEF,
+} from "../models/level1cNeeds.js";
 
 /** Format a TypeScript number cleanly as a WGSL `f32` literal (always includes decimal/exponent). */
 export function wgslF32(n: number): string {
@@ -48,6 +58,14 @@ const GATE_LOGIT_MAX: f32 = ${wgslF32(GATE_LOGIT_MAX)};
 const BETA_OCC: f32 = ${wgslF32(BETA_OCC)};
 const OCC_EPS_D2: f32 = ${wgslF32(OCC_EPS_D2)};
 const PRIOR_LOGIT_BIAS: f32 = ${wgslF32(PRIOR_LOGIT_BIAS)};
+const NEEDS_BETA: f32 = ${wgslF32(NEEDS_BETA)};
+const NEEDS_EPS_D2: f32 = ${wgslF32(NEEDS_EPS_D2)};
+const NEEDS_DIST_WEIGHT: f32 = ${wgslF32(NEEDS_DIST_WEIGHT)};
+const NEEDS_PULL_BASE: f32 = ${wgslF32(NEEDS_PULL_BASE)};
+const NEEDS_PULL_URGENCY: f32 = ${wgslF32(NEEDS_PULL_URGENCY)};
+const NEEDS_GATE_BASE: f32 = ${wgslF32(NEEDS_GATE_BASE)};
+const NEEDS_GATE_URGENCY: f32 = ${wgslF32(NEEDS_GATE_URGENCY)};
+const NEEDS_STUBBORN_SOCIAL_COEF: f32 = ${wgslF32(NEEDS_STUBBORN_SOCIAL_COEF)};
 `.trim();
 
 /**

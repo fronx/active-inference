@@ -23,6 +23,7 @@ import {
 } from "../models/level1cDidacticAdapter.js";
 import { getAgentArchetype } from "../models/level1cLayoutLoader.js";
 import {
+  computeNeedsAgentWork,
   createInitialResourceSites,
   DEFAULT_INITIAL_VITALITY,
   NEEDS_UNIFORM_BYTES,
@@ -1535,6 +1536,7 @@ export class WebGpuLevel1cEngine {
         { binding: 4, resource: { buffer: this.cellEndBuf } },
         { binding: 5, resource: { buffer: this.fieldStateBuf } },
         { binding: 6, resource: { buffer: this.fieldGridCBuf } },
+        { binding: 7, resource: { buffer: this.needsUniformBuf } },
       ],
     });
   }
@@ -2052,18 +2054,20 @@ export class WebGpuLevel1cEngine {
     if (nowNeeds !== wasNeeds) {
       if (nowNeeds) {
         this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
-        const initVit = this.count === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
-        for (let i = 0; i < this.count; i++) {
-          this.latestExactTelem[i * EXACT_TELEM_FLOATS + 15] = initVit;
-        }
-        if (this.densePreTelemBuf && this.computeMode === "exact") {
-          this.device.queue.writeBuffer(
-            this.densePreTelemBuf,
-            this.exactEllStride * 2 * 16,
-            this.latestExactTelem,
-            0,
-            this.count * EXACT_TELEM_FLOATS,
-          );
+        if (this.computeMode === "exact") {
+          const initVit = this.count === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
+          for (let i = 0; i < this.count; i++) {
+            this.latestExactTelem[i * EXACT_TELEM_FLOATS + 15] = initVit;
+          }
+          if (this.densePreTelemBuf) {
+            this.device.queue.writeBuffer(
+              this.densePreTelemBuf,
+              this.exactEllStride * 2 * 16,
+              this.latestExactTelem,
+              0,
+              this.count * EXACT_TELEM_FLOATS,
+            );
+          }
         }
       }
       this.uploadNeedsUniforms();
@@ -3315,20 +3319,26 @@ export class WebGpuLevel1cEngine {
       if (this.exactResourceSites.length === 0) {
         this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
       }
-      const n = this.count;
-      while (this.exactSiteSamples.length < n) {
-        this.exactSiteSamples.push({ x: 0, y: 0, work: 0 });
-      }
-      this.exactSiteSamples.length = n;
-      const aBuf = this.latestExactAgents;
-      for (let i = 0; i < n; i++) {
-        const aOff = i * AGENT_STRIDE_FLOATS;
-        const sig2 = clamp(aBuf[aOff + 10] ?? 0.25, 0.015, 0.9);
-        const actionAim = 1 / (1 + sig2 / 0.3);
-        const s = this.exactSiteSamples[i]!;
-        s.x = aBuf[aOff] ?? 0;
-        s.y = aBuf[aOff + 1] ?? 0;
-        s.work = 0.4 + 0.6 * actionAim;
+      if (this.subsampleValid) {
+        const subN = SUBSAMPLE_COUNT;
+        while (this.exactSiteSamples.length < subN) {
+          this.exactSiteSamples.push({ x: 0, y: 0, work: 0 });
+        }
+        this.exactSiteSamples.length = subN;
+        const aBuf = this.latestSubsample;
+        for (let i = 0; i < subN; i++) {
+          const aOff = i * AGENT_STRIDE_FLOATS;
+          const sig2 = clamp(aBuf[aOff + 10] ?? 0.25, 0.015, 0.9);
+          const gateLogit = clamp(aBuf[aOff + 11] ?? 0, -4.5, 4.5);
+          const gate = 1 / (1 + Math.exp(-gateLogit));
+          const actionAim = 1 / (1 + sig2 / 0.3);
+          const s = this.exactSiteSamples[i]!;
+          s.x = aBuf[aOff] ?? 0;
+          s.y = aBuf[aOff + 1] ?? 0;
+          s.work = computeNeedsAgentWork(actionAim, gate);
+        }
+      } else {
+        this.exactSiteSamples.length = 0;
       }
       stepResourceSites(
         this.exactResourceSites,
@@ -3499,11 +3509,13 @@ export class WebGpuLevel1cEngine {
       for (let i = 0; i < n; i++) {
         const aOff = i * AGENT_STRIDE_FLOATS;
         const sig2 = clamp(aBuf[aOff + 10] ?? 0.25, 0.015, 0.9);
+        const gateLogit = clamp(aBuf[aOff + 11] ?? 0, -4.5, 4.5);
+        const gate = 1 / (1 + Math.exp(-gateLogit));
         const actionAim = 1 / (1 + sig2 / 0.3);
         const s = this.exactSiteSamples[i]!;
         s.x = aBuf[aOff] ?? 0;
         s.y = aBuf[aOff + 1] ?? 0;
-        s.work = 0.4 + 0.6 * actionAim;
+        s.work = computeNeedsAgentWork(actionAim, gate);
       }
       stepResourceSites(
         this.exactResourceSites,

@@ -49,7 +49,7 @@ export type Expr =
   | { readonly kind: "let"; readonly name: string; readonly value: Expr; readonly body: Expr }
   | {
       readonly kind: "agg";
-      readonly op: "sum" | "mean";
+      readonly op: "sum" | "mean" | "logSumExp";
       readonly indexVar: string;
       readonly domain: string;
       readonly body: Expr;
@@ -95,7 +95,12 @@ export function letExpr(name: string, value: Expr, body: Expr): Expr {
   return { kind: "let", name, value, body };
 }
 
-export function agg(op: "sum" | "mean", indexVar: string, domain: string, body: Expr): Expr {
+export function agg(
+  op: "sum" | "mean" | "logSumExp",
+  indexVar: string,
+  domain: string,
+  body: Expr,
+): Expr {
   return { kind: "agg", op, indexVar, domain, body };
 }
 
@@ -553,6 +558,12 @@ function renderLatexNode(
         expr.indexVar,
         expr.domain,
       );
+      if (expr.op === "logSumExp") {
+        return {
+          text: `\\ln\\left(\\sum_{${domLabel}} \\exp\\!(${bodyRes.text})\\right)`,
+          prec: PREC_ATOM,
+        };
+      }
       const bodyWrapped =
         bodyRes.prec <= PREC_ADD ? `\\left[${bodyRes.text}\\right]` : bodyRes.text;
       if (expr.op === "mean") {
@@ -722,6 +733,12 @@ function renderUnicodeNode(
     case "agg": {
       const bodyRes = renderUnicodeNode(expr.body, opts, whereOut, seenWhere);
       const domLabel = opts.domains?.[expr.domain] ?? `${expr.indexVar}∈${expr.domain}`;
+      if (expr.op === "logSumExp") {
+        return {
+          text: `ln(∑_{${domLabel}} exp(${bodyRes.text}))`,
+          prec: PREC_ATOM,
+        };
+      }
       const bodyWrapped = bodyRes.prec <= PREC_ADD ? `[${bodyRes.text}]` : bodyRes.text;
       if (expr.op === "mean") {
         return { text: `(1/|${expr.domain}|) ∑_{${domLabel}} ${bodyWrapped}`, prec: PREC_MUL };
@@ -972,6 +989,12 @@ function renderMathMLNode(
     case "agg": {
       const bodyRes = renderMathMLNode(expr.body, opts, whereOut, seenWhere);
       const domMml = renderDomainMathML(opts.domains?.[expr.domain], expr.indexVar, expr.domain);
+      if (expr.op === "logSumExp") {
+        return {
+          text: `<mrow><mi mathvariant="normal">ln</mi><mo>(</mo><msub><mo movablelimits="false">∑</mo>${domMml}</msub><msup><mi>e</mi><mrow>${bodyRes.text}</mrow></msup><mo>)</mo></mrow>`,
+          prec: PREC_ATOM,
+        };
+      }
       const bodyWrapped =
         bodyRes.prec <= PREC_ADD ? `<mrow><mo>[</mo>${bodyRes.text}<mo>]</mo></mrow>` : bodyRes.text;
       const sumNode = `<mrow><msub><mo movablelimits="false">∑</mo>${domMml}</msub>${bodyWrapped}</mrow>`;
@@ -1267,6 +1290,33 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
       const domainFn = env.domains?.[expr.domain];
       if (!domainFn) {
         throw new Error(`Unbound domain "${expr.domain}" in ${expr.op}(${expr.indexVar} in ${expr.domain}, ...).`);
+      }
+      if (expr.op === "logSumExp") {
+        const vals: Var[] = [];
+        for (const item of domainFn()) {
+          const itemEnv: ExprEvalEnv = {
+            scalars: { ...env.scalars, ...item.scalars },
+            vectors: { ...env.vectors, ...item.vectors },
+            domains: { ...env.domains, ...item.domains },
+          };
+          const termVal = evalNode(expr.body, tape, itemEnv);
+          if (isVarVec2(termVal)) {
+            throw new Error(`logSumExp(...) body must evaluate to a scalar.`);
+          }
+          vals.push(termVal);
+        }
+        if (vals.length === 0) {
+          return tape.constant(0);
+        }
+        let maxVal = -Infinity;
+        for (let k = 0; k < vals.length; k++) {
+          if (vals[k]!.value > maxVal) maxVal = vals[k]!.value;
+        }
+        let sumExp = tape.constant(0);
+        for (let k = 0; k < vals.length; k++) {
+          sumExp = sumExp.add(vals[k]!.sub(maxVal).exp());
+        }
+        return sumExp.log().add(maxVal);
       }
       let acc = tape.constant(0);
       let count = 0;

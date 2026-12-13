@@ -22,6 +22,7 @@ import { describe, expect, it } from "vitest";
 import { checkStrokeRatchet } from "../../../packages/aif-ts/src/workbench/ratchet.js";
 import { exprTerm } from "./level1c/adEnv.js";
 import { Level1cRuntime } from "./level1c/integrators.js";
+import { DIDACTIC_PRESETS } from "./level1cDidacticAdapter.js";
 import {
   LEVEL1C_PASS0_EXPLORE_MILESTONE,
   LEVEL1C_PRESETS,
@@ -185,7 +186,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(provenance.filter((t) => t.provenance === "T3_GRAFT_DEBT")).toHaveLength(0);
     expect(provenance.filter((t) => t.provenance === "T0_PURE_AIF").length).toBe(5); // 4 energy + 1 aux laplace_posterior_variance
     expect(provenance.filter((t) => t.provenance === "T1_WORLD_PHYSICS").length).toBe(3); // 2 energy + 1 SpatialGridField aux
-    expect(provenance.filter((t) => t.provenance === "T2_REGIME_PRIOR").length).toBe(5);
+    expect(provenance.filter((t) => t.provenance === "T2_REGIME_PRIOR").length).toBe(6);
     expect(provenance.some((t) => t.id === "laplace_posterior_variance" && !t.exactGrad)).toBe(true);
 
     const gradReport = model.verifyAgentGradients(0, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
@@ -194,7 +195,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     const score = model.scoreProvenance(gradReport.maxAbsErr);
     expect(score.graftDebtScore).toBe(0);
     expect(score.counts.T3_GRAFT_DEBT).toBe(0);
-    expect(score.exactGradShare).toBeCloseTo(0.9, 6); // 9/10 agent terms exact in grad F_i (laplace_posterior_variance disclosed quasistatic)
+    expect(score.exactGradShare).toBeCloseTo(10 / 11, 6); // 10/11 agent terms exact in grad F_i (laplace_posterior_variance disclosed quasistatic)
 
     const nextMilestone = model.buildMilestoneRecord(gradReport.maxAbsErr);
     const ratchet = checkStrokeRatchet(LEVEL1C_PASS0_EXPLORE_MILESTONE, nextMilestone);
@@ -225,7 +226,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
 
     const bd0 = model.evalTermBreakdown(0);
     expect(bd0.hasGraftDebt).toBe(false);
-    expect(bd0.terms.length).toBe(11);
+    expect(bd0.terms.length).toBe(12);
     let sumTerms = 0;
     for (const term of bd0.terms) {
       expect(term.enabled).toBe(true);
@@ -393,7 +394,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
         expect(model.state.channel).toBeNull();
       }
     }
-  });
+  }, 15_000);
 
   it("preserves exact FD < 1e-6 with heterogeneous per-agent overrides and supports cult_vs_mainstream + live didactic tools", () => {
     const preset = LEVEL1C_PRESETS.find((p) => p.id === "cult_vs_mainstream")!;
@@ -569,5 +570,66 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       );
       expect(rep.maxAbsErr).toBeLessThan(1e-6);
     }
+  });
+
+  it("verifies needs_foraging variational gradients (< 1e-6) in dense Solo, dense team, and sparse modes", () => {
+    for (const cfg of [
+      { nAgents: 1, needsEnabled: true },
+      { nAgents: 12, needsEnabled: true },
+      { nAgents: LEVEL1C_SPARSE_THRESHOLD + 5, needsEnabled: true },
+    ]) {
+      const m = new Level1cModel(cfg, 19);
+      for (let k = 0; k < 5; k++) m.step(0.025);
+
+      const rep = m.verifyAgentGradients(0, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
+      expect(rep.ok, `Needs FD failed for N=${cfg.nAgents}: worst=${rep.worstCoord} err=${rep.maxAbsErr}`).toBe(
+        true,
+      );
+      expect(rep.maxAbsErr).toBeLessThan(1e-6);
+
+      const bdOn = m.evalTermBreakdown(0);
+      const needsOn = bdOn.terms.find((t) => t.id === "needs_foraging")!;
+      expect(needsOn.enabled).toBe(true);
+      expect(Math.abs(needsOn.energy) + gradL2Norm(needsOn.grad!)).toBeGreaterThan(1e-3);
+
+      // Live ablation disables needs_foraging force cleanly while keeping other terms intact
+      m.setTermEnabled("needs_foraging", false);
+      const bdOff = m.evalTermBreakdown(0);
+      const needsOff = bdOff.terms.find((t) => t.id === "needs_foraging")!;
+      expect(needsOff.enabled).toBe(false);
+      expect(needsOff.energy).toBe(0);
+      expect(needsOff.grad).toBeUndefined();
+      expect(bdOff.totalEnergy).toBeCloseTo(bdOn.totalEnergy - needsOn.energy, 10);
+    }
+
+    // With needsEnabled: false, needs_foraging evaluates to zero energy and zero gradient
+    const mDisabled = new Level1cModel({ nAgents: 8, needsEnabled: false }, 19);
+    const needsTerm = mDisabled.evalTermBreakdown(0).terms.find((t) => t.id === "needs_foraging")!;
+    expect(needsTerm.energy + 0).toBe(0);
+    expect(gradL2Norm(needsTerm.grad!)).toBe(0);
+  });
+
+  it("Interlocking Needs: active Hierarchy mobilizes and harvests faster than sheltered Cult", () => {
+    const hierSpec = DIDACTIC_PRESETS.find((p) => p.id === "hierarchy")!;
+    const cultSpec = DIDACTIC_PRESETS.find((p) => p.id === "cult")!;
+    const hier = new Level1cModel({ ...hierSpec.params, needsEnabled: true }, 42);
+    const cult = new Level1cModel({ ...cultSpec.params, needsEnabled: true }, 42);
+
+    let hierHarvestWork = 0;
+    let cultHarvestWork = 0;
+    for (let s = 0; s < 260; s++) {
+      hier.step(0.025);
+      cult.step(0.025);
+      for (const site of hier.state.resourceSites) hierHarvestWork += site.harvestRate * 0.025;
+      for (const site of cult.state.resourceSites) cultHarvestWork += site.harvestRate * 0.025;
+    }
+
+    const meanSpeed = (m: Level1cModel) =>
+      m.state.agents.reduce((acc, a) => acc + a.vel.norm(), 0) / m.state.agents.length;
+    const hierRelocs = hier.state.resourceSites.reduce((acc, s) => acc + s.relocations, 0);
+    const cultRelocs = cult.state.resourceSites.reduce((acc, s) => acc + s.relocations, 0);
+
+    expect(meanSpeed(hier)).toBeGreaterThan(meanSpeed(cult) * 1.4);
+    expect(hierHarvestWork + hierRelocs).toBeGreaterThan(cultHarvestWork + cultRelocs);
   });
 });

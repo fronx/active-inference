@@ -25,6 +25,11 @@ import {
   type Level1cEvalCtx,
   type Level1cState,
 } from "./constants.js";
+import {
+  MAX_RESOURCE_SITES,
+  computeNeedsKappa,
+  computeNeedsSiteReward,
+} from "../level1cNeeds.js";
 import { infoGainPriorLogit } from "./topology.js";
 import { effectiveSpaceRadius, level1cCellAreaWeight, level1cKalmanGain } from "./worldField.js";
 
@@ -59,6 +64,7 @@ export const exprTerm = createExprTermFactory<
       workCells: "g",
       rays: "m = 1..8",
       occPeers: "j ≠ i",
+      sites: "s ∈ sites",
     },
   },
   createEnv(
@@ -197,6 +203,9 @@ export const exprTerm = createExprTermFactory<
     };
 
     const g0i = clamp(a.g0, 0.04, 0.96);
+    const needsActive = Boolean(P.needsEnabled) && state.resourceSites.length > 0;
+    const urgency = needsActive ? clamp(1 - a.vitality, 0, 1) : 0;
+    const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, P.arenaRadius);
 
     return {
       agent: { belief, speech, pos, vel, gate },
@@ -242,6 +251,9 @@ export const exprTerm = createExprTermFactory<
         pi_self: a.piSelf,
         k_ring: P.kRing,
         g_bin: P.gBinary,
+        c_dist: cDist,
+        kappa_need: needsActive ? kappaNeed : 0,
+        kappa_g_need: needsActive ? kappaGNeed : 0,
         e_geom: getHorizon,
       },
       domains: {
@@ -370,6 +382,21 @@ export const exprTerm = createExprTermFactory<
                 alpha_other: cOther / denOther,
               },
               vectors: { x_g: { x: gcx, y: gcy } },
+            });
+          }
+          return out;
+        },
+
+        sites: () => {
+          if (!needsActive) return [];
+          const out: ExprEvalEnv[] = [];
+          const count = Math.min(MAX_RESOURCE_SITES, state.resourceSites.length);
+          for (let sIdx = 0; sIdx < count; sIdx++) {
+            const s = state.resourceSites[sIdx]!;
+            const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
+            out.push({
+              scalars: { R_s: computeNeedsSiteReward(s.kind, eFrac, s.lastYield, a.socialResp) },
+              vectors: { x_s: { x: s.x, y: s.y } },
             });
           }
           return out;

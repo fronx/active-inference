@@ -6,7 +6,7 @@
  * - 2D vector norms & components: `||u - v||`, `v.x`, `v.y`
  * - Positive-part brackets: `[r - d]_+`
  * - Scoped local definitions: `let E_b = 0.5 * pi_bms * ||b_i - s_j||^2; ...` (or `in`)
- * - Domain aggregations: `sum(j in peers, ...)`, `mean(m in rays, ...)`
+ * - Domain aggregations: `sum(j in peers, ...)`, `mean(m in rays, ...)`, `logSumExp(s in sites, ...)`
  * - Built-in mathematical functions: `sq`, `sqrt`, `exp`, `log`, `sin`, `cos`, `tanh`,
  *   `sigmoid`, `softplus`, `logCosh`, `abs`, `welsch`, `kl`, `max`, `min`, `clamp`
  *
@@ -378,7 +378,10 @@ class ExprParser {
 
     if (tok.kind === "ident") {
       this.advance();
-      if ((tok.text === "sum" || tok.text === "mean") && this.peek().kind === "lparen") {
+      if (
+        (tok.text === "sum" || tok.text === "mean" || tok.text === "logSumExp") &&
+        this.peek().kind === "lparen"
+      ) {
         this.advance();
         const indexTok = this.expect("ident", `index variable inside ${tok.text}(...)`);
         const inTok = this.expect("ident", `'in' keyword after "${indexTok.text}"`);

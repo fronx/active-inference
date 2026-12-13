@@ -395,4 +395,59 @@ describe("Symbolic Expr parser, simplifier, printers & AD evaluator", () => {
     expect(called).toBe(1);
     expect(skipped).toBe(0);
   });
+
+  it("evaluates logSumExp safely for empty domains, extreme magnitudes, exact FD gradients, and printers", () => {
+    const e = simplifyExpr(
+      parseExpr(`-(kappa / beta) * logSumExp(s in sites, beta * (R_s - c_d * sqrt(||x_i - x_s||^2 + eps_s)))`),
+    );
+
+    const run = (xi: number, yi: number, sites: Array<{ x: number; y: number; R: number }>, scaleShift = 0) => {
+      const tape = new Tape();
+      const x_i = VarVec2.variable(tape, { x: xi, y: yi });
+      const root = evalExprOnTape(e, tape, {
+        scalars: { kappa: 1.8, beta: 4.5, c_d: 0.9, eps_s: 0.0036 },
+        vectors: { x_i },
+        domains: {
+          sites: () =>
+            sites.map((s) => ({
+              scalars: { R_s: s.R + scaleShift },
+              vectors: { x_s: { x: s.x, y: s.y } },
+            })),
+        },
+      });
+      tape.backward(root);
+      return { val: root.value, dx: tape.grad(x_i.x), dy: tape.grad(x_i.y) };
+    };
+
+    // Empty domain -> exact 0 energy and 0 grad (no -Infinity or NaN)
+    const empty = run(0.2, -0.3, []);
+    expect(empty.val + 0).toBe(0);
+    expect(empty.dx).toBe(0);
+    expect(empty.dy).toBe(0);
+
+    const sites = [
+      { x: 0.4, y: 0.25, R: 1.05 },
+      { x: -0.5, y: 0.1, R: 1.35 },
+      { x: 0.1, y: -0.6, R: 0.8 },
+    ];
+    const res = run(0.12, -0.08, sites);
+    expect(Number.isFinite(res.val)).toBe(true);
+    expect(res.dx).toBeCloseTo(centralFD((v) => run(v, -0.08, sites).val, 0.12), 9);
+    expect(res.dy).toBeCloseTo(centralFD((v) => run(0.12, v, sites).val, -0.08), 9);
+
+    // Extreme magnitudes (+500 / -500 shift) remain finite and preserve exact softmax gradient
+    const hot = run(0.12, -0.08, sites, 500);
+    const cold = run(0.12, -0.08, sites, -500);
+    expect(Number.isFinite(hot.val)).toBe(true);
+    expect(Number.isFinite(cold.val)).toBe(true);
+    expect(hot.dx).toBeCloseTo(res.dx, 9);
+    expect(cold.dx).toBeCloseTo(res.dx, 9);
+
+    const domainOpts = { domains: { sites: "s ∈ sites" } };
+    expect(toLatex(e, { domains: { sites: "s \\in \\mathrm{sites}" } })).toContain("\\ln\\left(\\sum_");
+    expect(toUnicode(e, domainOpts)).toContain("ln(∑_{s ∈ sites} exp(");
+    const mml = formatMathML(e, domainOpts);
+    expect(mml.main).toContain('<mi mathvariant="normal">ln</mi>');
+    expect(mml.main).toContain("<msup><mi>e</mi>");
+  });
 });

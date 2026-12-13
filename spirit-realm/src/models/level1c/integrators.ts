@@ -25,6 +25,11 @@ import {
 } from "../../../../packages/aif-ts/src/math/kalman.js";
 import { exactBernoulliKLLogitGradW } from "../../../../packages/aif-ts/src/spatial/sparseChannel.js";
 import {
+  MAX_RESOURCE_SITES,
+  NEEDS_BETA,
+  computeNeedsAgentWork,
+  computeNeedsKappa,
+  computeNeedsSiteReward,
   createInitialResourceSites,
   stepResourceSites,
   type SiteGatherSample,
@@ -101,8 +106,12 @@ export class Level1cRuntime {
   private readonly energy: CompositeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad>;
   private readonly rng: () => number;
   private siteSamples: SiteGatherSample[] = [];
-  private readonly needsScores = new Float64Array(6);
-  private readonly needsStepScratch = { dg: 0, dx: 0, dy: 0, vitality: 0.78 };
+  private readonly needsLogits = new Float64Array(MAX_RESOURCE_SITES);
+  private readonly needsDLogitX = new Float64Array(MAX_RESOURCE_SITES);
+  private readonly needsDLogitY = new Float64Array(MAX_RESOURCE_SITES);
+  private readonly needsSiteAcc = { logit: 0, dLogitDx: 0, dLogitDy: 0 };
+  private readonly needsGateAcc = { totalF: 0, dFdg: 0 };
+  private readonly needsStepScratch = { totalF: 0, dg: 0, dx: 0, dy: 0, vitality: 0.78 };
   private readonly localAcc = {
     totalF: 0,
     dFdbx: 0,
@@ -274,6 +283,25 @@ export class Level1cRuntime {
     rw: number,
     rsoc: number,
     acc: Level1cRuntime["agencyAcc"],
+  ) => void;
+  private readonly kNeedsSiteFull: (
+    x: number,
+    y: number,
+    xs: number,
+    ys: number,
+    Rs: number,
+    cDist: number,
+    acc: Level1cRuntime["needsSiteAcc"],
+  ) => void;
+  private readonly kNeedsGateFull: (
+    gVal: number,
+    kappaGNeed: number,
+    acc: Level1cRuntime["needsGateAcc"],
+  ) => void;
+  private readonly kNeedsGateGrad: (
+    gVal: number,
+    kappaGNeed: number,
+    acc: Level1cRuntime["needsGateAcc"],
   ) => void;
 
   constructor(
@@ -689,6 +717,48 @@ export class Level1cRuntime {
       gradTargets: agencyGradTargets,
     });
 
+    const needsSpec = reqExpr("needs_foraging");
+    const needsSiteExpr = findAggBody(needsSpec.expr, "sites");
+    this.kNeedsSiteFull = compileClosedFormJS({
+      argNames: ["x", "y", "xs", "ys", "Rs", "cDist", "acc"],
+      expr: needsSiteExpr,
+      constants: needsSpec.constants,
+      vectors: {
+        x_i: { x: "x", y: "y" },
+        x_s: { x: "xs", y: "ys" },
+      },
+      wrt: ["x", "y"],
+      symbolMap: {
+        x: "x",
+        y: "y",
+        xs: "xs",
+        ys: "ys",
+        R_s: "Rs",
+        c_dist: "cDist",
+      },
+      energyTarget: "acc.logit",
+      gradTargets: { x: "acc.dLogitDx", y: "acc.dLogitDy" },
+    });
+    const needsGateExpr = extractNonAggResidual(needsSpec.expr);
+    this.kNeedsGateFull = compileClosedFormJS({
+      argNames: ["gVal", "kappaGNeed", "acc"],
+      expr: needsGateExpr,
+      constants: needsSpec.constants,
+      wrt: ["g_i"],
+      symbolMap: { g_i: "gVal", kappa_g_need: "kappaGNeed" },
+      energyTarget: "acc.totalF",
+      gradTargets: { g_i: "acc.dFdg" },
+    });
+    this.kNeedsGateGrad = compileClosedFormJS({
+      argNames: ["gVal", "kappaGNeed", "acc"],
+      expr: needsGateExpr,
+      constants: needsSpec.constants,
+      wrt: ["g_i"],
+      symbolMap: { g_i: "gVal", kappa_g_need: "kappaGNeed" },
+      includeEnergy: false,
+      gradTargets: { g_i: "acc.dFdg" },
+    });
+
     const n = state.agents.length;
     const fld = state.field;
     this.nBx = new Float64Array(n);
@@ -1049,7 +1119,7 @@ export class Level1cRuntime {
       const sample = this.siteSamples[i]!;
       sample.x = a.x;
       sample.y = a.y;
-      sample.work = 0.4 + 0.6 * a.actionAim;
+      sample.work = computeNeedsAgentWork(a.actionAim, a.gate);
     }
     if (this.state.resourceSites.length === 0) {
       this.state.resourceSites = createInitialResourceSites(P.arenaRadius);
@@ -1057,59 +1127,90 @@ export class Level1cRuntime {
     stepResourceSites(this.state.resourceSites, this.siteSamples, dt, P.etaW, P.arenaRadius);
   }
 
-  private evalNeedsAgentStep(a: Level1cAgentState, dt: number, cruiseSpeed: number): void {
+  private evalNeedsAgentStep(
+    a: Level1cAgentState,
+    dt: number,
+    cruiseSpeed: number,
+    includeForaging: boolean,
+    includeEnergy: boolean,
+  ): void {
     const sites = this.state.resourceSites;
-    const siteCount = Math.min(6, sites.length);
-    const invArenaR = 1 / Math.max(0.6, this.state.params.arenaRadius);
+    const siteCount = Math.min(MAX_RESOURCE_SITES, sites.length);
     const urgency = clamp(1 - a.vitality, 0, 1);
-    const dg = -(0.45 + 1.55 * urgency);
+    const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, this.state.params.arenaRadius);
+    const siteAcc = this.needsSiteAcc;
+    const gateAcc = this.needsGateAcc;
+
+    let intake = 0;
+    let maxLogit = -Infinity;
+    let totalF = 0;
+    let dgAdd = 0;
     let dxAdd = 0;
     let dyAdd = 0;
-    let intake = 0;
-    let maxScore = -1e9;
+
+    if (includeForaging) {
+      gateAcc.totalF = 0;
+      gateAcc.dFdg = 0;
+      if (includeEnergy) {
+        this.kNeedsGateFull(a.gate, kappaGNeed, gateAcc);
+        totalF += gateAcc.totalF;
+      } else {
+        this.kNeedsGateGrad(a.gate, kappaGNeed, gateAcc);
+      }
+      dgAdd = gateAcc.dFdg;
+    }
 
     for (let sIdx = 0; sIdx < siteCount; sIdx++) {
       const s = sites[sIdx]!;
       const dx = a.x - s.x;
       const dy = a.y - s.y;
       const d = Math.hypot(dx, dy);
-      const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
-      const feas =
-        s.kind === 0 ? 1.05 : 0.25 + 1.25 * s.lastYield + 0.45 * clamp(a.socialResp, 0, 1);
-      const reward = (s.kind === 0 ? 1.0 : 1.35) * eFrac * feas;
-      const score = reward - 0.85 * (d * invArenaR);
-      this.needsScores[sIdx] = score;
-      if (score > maxScore) maxScore = score;
+
+      if (includeForaging) {
+        const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
+        const reward = computeNeedsSiteReward(s.kind, eFrac, s.lastYield, a.socialResp);
+        siteAcc.logit = 0;
+        siteAcc.dLogitDx = 0;
+        siteAcc.dLogitDy = 0;
+        this.kNeedsSiteFull(a.x, a.y, s.x, s.y, reward, cDist, siteAcc);
+        this.needsLogits[sIdx] = siteAcc.logit;
+        this.needsDLogitX[sIdx] = siteAcc.dLogitDx;
+        this.needsDLogitY[sIdx] = siteAcc.dLogitDy;
+        if (siteAcc.logit > maxLogit) maxLogit = siteAcc.logit;
+      }
 
       if (d < s.radius && s.energy > 0.02) {
         const falloff = 1 - d / s.radius;
         const gainRate = s.kind === 0 ? 0.34 : 0.46;
-        intake += gainRate * s.lastYield * (0.55 + 0.45 * falloff) * (0.4 + 0.6 * a.actionAim);
+        intake +=
+          gainRate * s.lastYield * (0.55 + 0.45 * falloff) * computeNeedsAgentWork(a.actionAim, a.gate);
       }
     }
 
-    let sumW = 0;
-    let pullX = 0;
-    let pullY = 0;
-    for (let sIdx = 0; sIdx < siteCount; sIdx++) {
-      const s = sites[sIdx]!;
-      const w = Math.exp(clamp(4.5 * (this.needsScores[sIdx]! - maxScore), -20, 0));
-      sumW += w;
-      const dx = a.x - s.x;
-      const dy = a.y - s.y;
-      const invD = 1 / Math.hypot(dx, dy, 0.06);
-      pullX += w * dx * invD;
-      pullY += w * dy * invD;
-    }
-    if (sumW > 1e-6) {
-      const pullMag = (0.85 + 2.5 * urgency) / sumW;
-      dxAdd = pullMag * pullX;
-      dyAdd = pullMag * pullY;
+    if (includeForaging && siteCount > 0) {
+      let sumW = 0;
+      let sumGradX = 0;
+      let sumGradY = 0;
+      for (let sIdx = 0; sIdx < siteCount; sIdx++) {
+        const w = Math.exp(this.needsLogits[sIdx]! - maxLogit);
+        sumW += w;
+        sumGradX += w * this.needsDLogitX[sIdx]!;
+        sumGradY += w * this.needsDLogitY[sIdx]!;
+      }
+      if (sumW > 1e-12) {
+        const coef = -(kappaNeed / NEEDS_BETA);
+        if (includeEnergy) {
+          totalF += coef * (maxLogit + Math.log(sumW));
+        }
+        dxAdd = (coef * sumGradX) / sumW;
+        dyAdd = (coef * sumGradY) / sumW;
+      }
     }
 
     const speedFrac = a.vel.norm() / Math.max(0.08, cruiseSpeed);
     const drain = 0.02 + 0.014 * Math.min(2.0, speedFrac);
-    this.needsStepScratch.dg = dg;
+    this.needsStepScratch.totalF = totalF;
+    this.needsStepScratch.dg = dgAdd;
     this.needsStepScratch.dx = dxAdd;
     this.needsStepScratch.dy = dyAdd;
     this.needsStepScratch.vitality = clamp(a.vitality + dt * (intake - drain), 0.04, 1.0);
@@ -1140,6 +1241,7 @@ export class Level1cRuntime {
     const useAgency = !this.energy.isDisabled("agency_empowerment") && P.kappaE > 0;
     const useWorld = !this.energy.isDisabled("world_likelihood");
     const useBounds = !this.energy.isDisabled("body_space_arena");
+    const useNeedsForaging = Boolean(P.needsEnabled) && !this.energy.isDisabled("needs_foraging");
 
     const wA = level1cCellAreaWeight(fld);
     const invRw2 = 1 / (P.worldRadius * P.worldRadius);
@@ -1399,15 +1501,18 @@ export class Level1cRuntime {
         dFdby += bdAcc.dFdby;
       }
 
-      a.freeEnergy = totalF;
-
       if (P.needsEnabled) {
-        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed);
-        dFdg += this.needsStepScratch.dg;
-        dFdx += this.needsStepScratch.dx;
-        dFdy += this.needsStepScratch.dy;
+        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed, useNeedsForaging, true);
+        if (useNeedsForaging) {
+          totalF += this.needsStepScratch.totalF;
+          dFdg += this.needsStepScratch.dg;
+          dFdx += this.needsStepScratch.dx;
+          dFdy += this.needsStepScratch.dy;
+        }
         this.nVitality[i] = this.needsStepScratch.vitality;
       }
+
+      a.freeEnergy = totalF;
 
       const kRate = 0.22 + 1.65 * a.sigma2;
       let dbxStep = -dt * kRate * dFdbx + (this.rng() - 0.5) * dt * P.noiseB;
@@ -1552,6 +1657,7 @@ export class Level1cRuntime {
     const useAgency = !this.energy.isDisabled("agency_empowerment") && P.kappaE > 0;
     const useWorld = !this.energy.isDisabled("world_likelihood");
     const useBounds = !this.energy.isDisabled("body_space_arena");
+    const useNeedsForaging = Boolean(P.needsEnabled) && !this.energy.isDisabled("needs_foraging");
 
     const wA = level1cCellAreaWeight(fld);
     const invRw2 = 1 / (P.worldRadius * P.worldRadius);
@@ -1857,10 +1963,12 @@ export class Level1cRuntime {
       a.worldErr = worldErr;
 
       if (P.needsEnabled) {
-        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed);
-        dFdg += this.needsStepScratch.dg;
-        dFdx += this.needsStepScratch.dx;
-        dFdy += this.needsStepScratch.dy;
+        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed, useNeedsForaging, false);
+        if (useNeedsForaging) {
+          dFdg += this.needsStepScratch.dg;
+          dFdx += this.needsStepScratch.dx;
+          dFdy += this.needsStepScratch.dy;
+        }
         this.nVitality[i] = this.needsStepScratch.vitality;
       }
 

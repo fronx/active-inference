@@ -77,7 +77,7 @@ Any single-agent term (no `sum(...)` over peers/cells) can be added in [`level1c
 
 ### 4. Adding a New Pairwise (`peer`/`body`) or Field Term
 
-Sum/field loops are currently wired per domain (`"peers"`, `"nearbyBodies"`, `"cells"`, `"workCells"`, `"occPeers"`, `"influencedPeers"`):
+Sum/field loops are currently wired per domain (`"peers"`, `"nearbyBodies"`, `"cells"`, `"workCells"`, `"occPeers"`, `"influencedPeers"`, `"sites"`):
 
 1. Define the `exprTerm` in [`level1cModel.ts`](../spirit-realm/src/models/level1cModel.ts) with `scope: "peer" | "body" | "field"` and place it in `buildLevel1cEnergy()`.
 2. If you introduce new variables/domains, bind them inside `createEnv()` in [`adEnv.ts`](../spirit-realm/src/models/level1c/adEnv.ts) (if it needs a new coordinate gradient, add it to `scatterGrad()`).
@@ -103,7 +103,7 @@ Three pieces still live outside `LEVEL1C_TERMS` across CPU & GPU backends:
 
 1. **Gradient-descent update rates, step clamps, and agent packing** (`Agent` is 4 tightly packed `vec4<f32>` in WGSL — 64 bytes with zero spare floats).
 2. **Quasistatic Laplace posterior variance `sigma2`** (tracked as `laplaceVarianceAux` provenance with `exactGrad: false`).
-3. **Opt-in `Needs` foraging layer** (`stepResourceSites` in [`level1cNeeds.ts`](../spirit-realm/src/models/level1cNeeds.ts), `evalNeedsAgentStep` in `integrators.ts`, and `STEP_NEEDS_SITES_WGSL` in `exactDenseShaders.ts`).
+3. **Opt-in `Needs` resource ecology & vitality state** — foraging forces and epistemic gate drive live in `LEVEL1C_TERMS.needs_foraging` (auto-compiled across Tape AD, MathML, CPU dense/sparse, Exact-Dense WGSL, and 10k–1M Spatial-Hash WGSL), leaving only external resource-site energy dynamics (`stepResourceSites` in [`level1cNeeds.ts`](../spirit-realm/src/models/level1cNeeds.ts)) and metabolic `vitality` integration outside `LEVEL1C_TERMS`.
 
 ---
 

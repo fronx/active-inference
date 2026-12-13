@@ -208,6 +208,7 @@
     "social_belief_bms": { "label": "Peer social pull", "color": "#38bdf8" },
     "world_likelihood": { "label": "World observation", "color": "#34d399" },
     "agency_empowerment": { "label": "Agency & world outreach", "color": "#f472b6" },
+    "needs_foraging": { "label": "Needs & foraging", "color": "#10b981" },
     "body_space_arena": { "label": "Personal space & room", "color": "#fb923c" },
     "social_conformity": { "label": "Social conformity", "color": "#fbbf24" }
   }

@@ -220,7 +220,7 @@ describe("InBrowserSession (Level 1c on aif-ts + Tier-1 SpatialIndex2D + SparseC
     expect(prov0.score.graftDebtScore).toBe(0);
     expect(prov0.score.counts.T0_PURE_AIF).toBe(5);
     expect(prov0.score.counts.T1_WORLD_PHYSICS).toBe(3);
-    expect(prov0.score.counts.T2_REGIME_PRIOR).toBe(5);
+    expect(prov0.score.counts.T2_REGIME_PRIOR).toBe(6);
     expect(prov0.score.counts.T3_GRAFT_DEBT).toBe(0);
     expect(prov0.terms.some((t) => t.id === "laplace_posterior_variance")).toBe(true);
     expect(prov0.disabledTermIds).toEqual([]);
@@ -228,7 +228,7 @@ describe("InBrowserSession (Level 1c on aif-ts + Tier-1 SpatialIndex2D + SparseC
     expect(prov0.commCutActive).toBe(false);
 
     const bd0 = session.getTermBreakdown(0);
-    expect(bd0.terms.length).toBe(11);
+    expect(bd0.terms.length).toBe(12);
     const sumTerms0 = bd0.terms.reduce((acc, t) => acc + t.energy, 0);
     expect(bd0.totalEnergy).toBeCloseTo(sumTerms0, 10);
 

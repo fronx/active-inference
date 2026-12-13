@@ -3,13 +3,13 @@
  * built cleanly as a Layer-2 model spec on top of `packages/aif-ts/`.
  *
  * Strictly zero imports from `../engine/*`.
- * Every variational force is composed inside a `CompositeFreeEnergy` from 11 explicit
+ * Every variational force is composed inside a `CompositeFreeEnergy` from 12 explicit
  * `EnergyTerm`s with ZERO `T3_GRAFT_DEBT` (`graftDebtScore === 0`):
  *
  *   - `T0_PURE_AIF`:       `social_belief_bms`, `social_conformity`, `sensory_gate_kl`, `authenticity_cost`
  *   - `T1_WORLD_PHYSICS`:  `world_likelihood`, `body_space_arena` (+ linear `SpatialGridField`)
- *   - `T2_REGIME_PRIOR`:   `agency_empowerment`, `kinetic_self_propulsion`, `identity_anchor`,
- *                          `conviction_ring`, `binary_worldview`
+ *   - `T2_REGIME_PRIOR`:   `agency_empowerment`, `needs_foraging`, `kinetic_self_propulsion`,
+ *                          `identity_anchor`, `conviction_ring`, `binary_worldview`
  *
  * Each term's formula is a pure mathematical expression string compiled once into an
  * `Expr` AST via `exprTerm(...)` — the single source of truth for `eval()`, exact `grad()`
@@ -68,6 +68,7 @@ import {
   type Level1cState,
 } from "./level1c/constants.js";
 import { Level1cRuntime } from "./level1c/integrators.js";
+import { NEEDS_BETA, NEEDS_EPS_D2 } from "./level1cNeeds.js";
 import {
   addAgentsToState,
   level1cAgentAccessors,
@@ -132,7 +133,7 @@ export { level1cAgentAccessors } from "./level1c/sandboxTools.js";
 // ---------------------------------------------------------------------------
 
 /**
- * All 11 composable Level 1c VFE terms defined once as pure mathematical `Expr` specs.
+ * All 12 composable Level 1c VFE terms defined once as pure mathematical `Expr` specs.
  * Both CPU hot loops (`integrators.ts`, `worldField.ts`) and WebGPU compute shaders
  * (`exactDenseShaders.ts`, `level1cShaders.ts`) derive JS & WGSL kernels directly from these ASTs.
  */
@@ -224,6 +225,17 @@ export const LEVEL1C_TERMS = {
       0.5 * kappa_E * [E_pref - A_aim * tanh(gamma_w * R_w + w_soc * R_soc)]_+^2
     `,
   }),
+  needs_foraging: exprTerm({
+    id: "needs_foraging",
+    label: "Log-Sum-Exp Expected Free Energy Foraging & Epistemic Gate Drive",
+    scope: "field",
+    constants: { beta_need: NEEDS_BETA, eps_s: NEEDS_EPS_D2 },
+    formula: `
+      -(kappa_need / beta_need) * logSumExp(s in sites,
+        beta_need * (R_s - c_dist * sqrt(||x_i - x_s||^2 + eps_s))
+      ) - kappa_g_need * g_i
+    `,
+  }),
   kinetic_self_propulsion: exprTerm({
     id: "kinetic_self_propulsion",
     label: "Zero-Constant Epistemic & Authorship Kinetic Speed",
@@ -257,7 +269,7 @@ export const LEVEL1C_TERMS = {
 
 /**
  * Construct the exact zero-`T3_GRAFT_DEBT` `CompositeFreeEnergy` for Spirit Realm Level 1c.
- * Each of the 11 terms is compiled once from its pure mathematical formula string (`exprTerm`),
+ * Each of the 12 terms is compiled once from its pure mathematical formula string (`exprTerm`),
  * deriving exact reverse-mode AD gradients (< 1e-6 vs central FD across all 10 coordinate
  * groups `bx, by, sx, sy, x, y, vx, vy, g, W`), audited `dof`, and MathML/LaTeX/Unicode equations.
  */
@@ -295,6 +307,7 @@ export function buildLevel1cEnergy(
     // T2_REGIME_PRIOR: Agent Preferences, Kinetic Drive & Stance Priors
     priors: [
       LEVEL1C_TERMS.agency_empowerment,
+      LEVEL1C_TERMS.needs_foraging,
       LEVEL1C_TERMS.kinetic_self_propulsion,
       LEVEL1C_TERMS.identity_anchor,
       LEVEL1C_TERMS.conviction_ring,

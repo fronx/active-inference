@@ -23,7 +23,61 @@ export const SOFT_SITE_THRESHOLD = 0.42;
 export const STUBBORN_SITE_THRESHOLD = 2.60;
 export const HILL_EXPONENT = 2.4;
 
+export const NEEDS_BETA = 4.5;
+export const NEEDS_EPS_D2 = 0.0036;
+export const NEEDS_DIST_WEIGHT = 0.85;
+export const NEEDS_PULL_BASE = 0.85;
+export const NEEDS_PULL_URGENCY = 2.5;
+export const NEEDS_GATE_BASE = 0.45;
+export const NEEDS_GATE_URGENCY = 1.55;
+export const NEEDS_STUBBORN_SOCIAL_COEF = 0.65;
+
 export type ResourceSiteKind = 0 | 1; // 0 = soft (solo), 1 = stubborn (team)
+
+/**
+ * Expected utility / reward for a resource site, interlocking social responsiveness
+ * with stubborn collective thresholds so coordinated hierarchies mobilize toward
+ * stubborn sites while solo agents prefer soft emerald sites.
+ */
+export function computeNeedsSiteReward(
+  kind: ResourceSiteKind,
+  energyFrac: number,
+  lastYield: number,
+  socialResp: number,
+): number {
+  const feas =
+    kind === 0
+      ? 1.05
+      : 0.25 +
+        1.25 * clamp(lastYield, 0, 1) +
+        NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0, 1);
+  return (kind === 0 ? 1.0 : 1.35) * clamp(energyFrac, 0, 1) * feas;
+}
+
+/**
+ * Agent effective work contribution at a resource site, coupling world-openness
+ * (sensory gate `g_i`) with epistemic/empowerment aim (`actionAim`).
+ */
+export function computeNeedsAgentWork(actionAim: number, gate: number): number {
+  return (0.35 + 0.65 * clamp(gate, 0, 1)) * (0.4 + 0.6 * clamp(actionAim, 0, 1));
+}
+
+/**
+ * Compute distance decay `c_dist` and urgency-scaled EFE weights `kappa_need` /
+ * `kappa_g_need` for `LEVEL1C_TERMS.needs_foraging`.
+ */
+export function computeNeedsKappa(
+  urgency: number,
+  arenaRadius: number,
+): { readonly cDist: number; readonly kappaNeed: number; readonly kappaGNeed: number } {
+  const u = clamp(urgency, 0, 1);
+  const cDist = NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius);
+  return {
+    cDist,
+    kappaNeed: (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * u) / cDist,
+    kappaGNeed: NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u,
+  };
+}
 
 export interface ResourceSite {
   id: number;

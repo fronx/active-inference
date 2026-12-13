@@ -866,8 +866,47 @@ const SPARSE_GPU_BOUNDS_LOCAL_WGSL = [
   }),
 ].join("\n");
 
+const SPARSE_GPU_NEEDS_GATE_WGSL = [
+  "    // Auto-derived from LEVEL1C_TERMS.needs_foraging (epistemic gate drive)",
+  emitClosedFormBlock({
+    expr: extractNonAggResidual(LEVEL1C_TERMS.needs_foraging.expr!),
+    constants: LEVEL1C_TERMS.needs_foraging.constants,
+    wrt: ["g_i"],
+    symbolMap: { g_i: "gate", kappa_g_need: "kappaGNeed" },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { g_i: "dFdg" },
+    indent: "    ",
+    tempPrefix: "_ng",
+  }),
+].join("\n");
+
+const SPARSE_GPU_NEEDS_SITE_WGSL = [
+  "      // Auto-derived from LEVEL1C_TERMS.needs_foraging (site utility logit)",
+  emitClosedFormBlock({
+    expr: findAggBody(LEVEL1C_TERMS.needs_foraging.expr!, "sites"),
+    constants: LEVEL1C_TERMS.needs_foraging.constants,
+    vectors: { x_i: { x: "x", y: "y" }, x_s: { x: "xs", y: "ys" } },
+    wrt: ["x", "y"],
+    symbolMap: {
+      x: "x",
+      y: "y",
+      xs: "prt.x",
+      ys: "prt.y",
+      R_s: "reward",
+      c_dist: "cDist",
+    },
+    target: "wgsl",
+    energyTarget: "siteLogit",
+    gradTargets: { x: "dLogitDx", y: "dLogitDy" },
+    indent: "      ",
+    tempPrefix: "_ns",
+  }),
+].join("\n");
+
 export const STEP_AGENTS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
+${WGSL_NEEDS_UNIFORMS}
 
 ${WGSL_LEVEL1C_CONSTANTS}
 const MAX_NEIGHBORS: u32 = ${MAX_NEIGHBORS}u;
@@ -886,6 +925,7 @@ var<private> RAY_UY: array<f32, 8> = array<f32, 8>(
 @group(0) @binding(4) var<storage, read> cellEnd: array<u32>;
 @group(0) @binding(5) var<storage, read> fieldState: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> fieldGridC: array<f32>;
+@group(0) @binding(7) var<uniform> needs: NeedsUniforms;
 
 struct FieldSample {
   zx: f32,
@@ -1310,7 +1350,10 @@ ${SPARSE_GPU_RSOC_WGSL}
   let totalBeliefPrec = max(1e-4, ap.piSelf + piWorld * effExposure + (ap.piBms * INV_Z0) * effSumKW);
   let speechPrec = ap.piAuth + (ap.piConformity * INV_Z0) * effSumKW;
   let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
-  let vPref = sim.f8.z * velScale * actionAim * authJacobian;
+  let needsEnabled = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
+  let urgency = select(0.0, clamp(0.65 - 0.35 * clamp(a.stateTag.x, 0.0, 1.0), 0.25, 0.70), needsEnabled);
+  let vPrefMob = select(0.0, sim.f8.z * velScale * actionAim * (0.28 + 0.72 * urgency), needsEnabled);
+  let vPref = max(sim.f8.z * velScale * actionAim * authJacobian, vPrefMob);
 
   // 7. Kinetic self-propulsion speed well (auto-derived from LEVEL1C_TERMS)
 ${SPARSE_GPU_LOCAL_SPEED_WGSL}
@@ -1378,6 +1421,71 @@ ${SPARSE_GPU_PATCH_WGSL}
 
   // 10. Soft arena boundary & belief disk boundary
 ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
+
+  // 10b. Opt-in Needs foraging layer (auto-derived from LEVEL1C_TERMS.needs_foraging)
+  if (needsEnabled) {
+    let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
+    let kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / cDist;
+    let kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * urgency;
+${SPARSE_GPU_NEEDS_GATE_WGSL}
+
+    let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
+    let socialResp = rSocSum;
+    var maxLogit: f32 = -1e9;
+    var logits: array<f32, 6>;
+    var dLogitX: array<f32, 6>;
+    var dLogitY: array<f32, 6>;
+
+    for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
+      if (sIdx >= siteCount) {
+        logits[sIdx] = -1e9;
+        dLogitX[sIdx] = 0.0;
+        dLogitY[sIdx] = 0.0;
+        continue;
+      }
+      let prt = needs.sites[sIdx].posRadThresh;
+      let em = needs.sites[sIdx].energyMeta;
+      let eFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
+      let lastYield = clamp(em.z, 0.0, 1.0);
+      let isStubborn = em.w >= 0.5;
+      let feas = select(
+        1.05,
+        0.25 + 1.25 * lastYield + NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0.0, 1.0),
+        isStubborn,
+      );
+      let reward = select(1.0, 1.35, isStubborn) * eFrac * feas;
+
+      var siteLogit: f32 = 0.0;
+      var dLogitDx: f32 = 0.0;
+      var dLogitDy: f32 = 0.0;
+${SPARSE_GPU_NEEDS_SITE_WGSL}
+      logits[sIdx] = siteLogit;
+      dLogitX[sIdx] = dLogitDx;
+      dLogitY[sIdx] = dLogitDy;
+      if (siteLogit > maxLogit) {
+        maxLogit = siteLogit;
+      }
+    }
+
+    var sumW: f32 = 0.0;
+    var sumGradX: f32 = 0.0;
+    var sumGradY: f32 = 0.0;
+    for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
+      if (sIdx >= siteCount) {
+        break;
+      }
+      let wS = exp(max(logits[sIdx] - maxLogit, -30.0));
+      sumW = sumW + wS;
+      sumGradX = sumGradX + wS * dLogitX[sIdx];
+      sumGradY = sumGradY + wS * dLogitY[sIdx];
+    }
+    if (sumW > 1e-6) {
+      let coef = -(kappaNeed / NEEDS_BETA);
+      let invSumW = 1.0 / sumW;
+      dFdx = dFdx + coef * invSumW * sumGradX;
+      dFdy = dFdy + coef * invSumW * sumGradY;
+    }
+  }
 
   // ---- Synchronous Gradient-Descent State Integration ----
   let noiseSeed = i * 747796405u + sim.u0.y * 2891336453u;

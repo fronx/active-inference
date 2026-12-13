@@ -1014,6 +1014,44 @@ const EXACT_DENSE_BOUNDS_LOCAL_WGSL = [
   }),
 ].join("\n");
 
+const EXACT_DENSE_NEEDS_GATE_WGSL = [
+  "    // Auto-derived from LEVEL1C_TERMS.needs_foraging (epistemic gate drive)",
+  emitClosedFormBlock({
+    expr: extractNonAggResidual(LEVEL1C_TERMS.needs_foraging.expr!),
+    constants: LEVEL1C_TERMS.needs_foraging.constants,
+    wrt: ["g_i"],
+    symbolMap: { g_i: "gate", kappa_g_need: "kappaGNeed" },
+    target: "wgsl",
+    energyTarget: "acc.totalF",
+    gradTargets: { g_i: "dFdg" },
+    indent: "    ",
+    tempPrefix: "_ng",
+  }),
+].join("\n");
+
+const EXACT_DENSE_NEEDS_SITE_WGSL = [
+  "      // Auto-derived from LEVEL1C_TERMS.needs_foraging (site utility logit)",
+  emitClosedFormBlock({
+    expr: findAggBody(LEVEL1C_TERMS.needs_foraging.expr!, "sites"),
+    constants: LEVEL1C_TERMS.needs_foraging.constants,
+    vectors: { x_i: { x: "x", y: "y" }, x_s: { x: "xs", y: "ys" } },
+    wrt: ["x", "y"],
+    symbolMap: {
+      x: "x",
+      y: "y",
+      xs: "prt.x",
+      ys: "prt.y",
+      R_s: "reward",
+      c_dist: "cDist",
+    },
+    target: "wgsl",
+    energyTarget: "siteLogit",
+    gradTargets: { x: "dLogitDx", y: "dLogitDy" },
+    indent: "      ",
+    tempPrefix: "_ns",
+  }),
+].join("\n");
+
 export const DENSE_STEP_AGENTS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
 ${WGSL_EXACT_STRUCTS}
@@ -1652,19 +1690,26 @@ ${EXACT_DENSE_AGENCY_OUTER_WGSL}
   // 10. Arena & belief disk bounds
 ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
 
-  // 10b. Opt-in Needs layer: Log-Sum-Exp Softmax policy selection over sites + Vitality step
+  // 10b. Opt-in Needs layer (auto-derived from LEVEL1C_TERMS.needs_foraging)
   var vitalityOut: f32 = 0.0;
   if (needsEnabled) {
-    dFdg = dFdg - (0.45 + 1.55 * urgency);
+    let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
+    let kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / cDist;
+    let kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * urgency;
+${EXACT_DENSE_NEEDS_GATE_WGSL}
+
     let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
-    let invArenaR = 1.0 / max(0.6, arenaR);
     var intake: f32 = 0.0;
-    var maxScore: f32 = -1e9;
-    var scores: array<f32, 6>;
+    var maxLogit: f32 = -1e9;
+    var logits: array<f32, 6>;
+    var dLogitX: array<f32, 6>;
+    var dLogitY: array<f32, 6>;
 
     for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
       if (sIdx >= siteCount) {
-        scores[sIdx] = -1e9;
+        logits[sIdx] = -1e9;
+        dLogitX[sIdx] = 0.0;
+        dLogitY[sIdx] = 0.0;
         continue;
       }
       let prt = needs.sites[sIdx].posRadThresh;
@@ -1672,45 +1717,53 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
       let sRad = max(0.05, prt.z);
       let dxS = x - prt.x;
       let dyS = y - prt.y;
-      let d2S = dxS * dxS + dyS * dyS;
-      let dS = sqrt(d2S);
+      let dS = sqrt(dxS * dxS + dyS * dyS);
       let eFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
       let lastYield = clamp(em.z, 0.0, 1.0);
       let isStubborn = em.w >= 0.5;
-      let feas = select(1.05, 0.25 + 1.25 * lastYield + 0.45 * clamp(socialResp, 0.0, 1.0), isStubborn);
+      let feas = select(
+        1.05,
+        0.25 + 1.25 * lastYield + NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0.0, 1.0),
+        isStubborn,
+      );
       let reward = select(1.0, 1.35, isStubborn) * eFrac * feas;
-      let sc = reward - 0.85 * (dS * invArenaR);
-      scores[sIdx] = sc;
-      if (sc > maxScore) {
-        maxScore = sc;
+
+      var siteLogit: f32 = 0.0;
+      var dLogitDx: f32 = 0.0;
+      var dLogitDy: f32 = 0.0;
+${EXACT_DENSE_NEEDS_SITE_WGSL}
+      logits[sIdx] = siteLogit;
+      dLogitX[sIdx] = dLogitDx;
+      dLogitY[sIdx] = dLogitDy;
+      if (siteLogit > maxLogit) {
+        maxLogit = siteLogit;
       }
       if (dS < sRad && em.x > 0.02) {
         let falloff = 1.0 - dS / sRad;
         let gainRate = select(0.34, 0.46, isStubborn);
-        intake = intake + gainRate * lastYield * (0.55 + 0.45 * falloff) * (0.4 + 0.6 * actionAim);
+        let siteWork = (0.35 + 0.65 * gate) * (0.4 + 0.6 * actionAim);
+        intake = intake + gainRate * lastYield * (0.55 + 0.45 * falloff) * siteWork;
       }
     }
 
     var sumW: f32 = 0.0;
-    var pullX: f32 = 0.0;
-    var pullY: f32 = 0.0;
+    var sumGradX: f32 = 0.0;
+    var sumGradY: f32 = 0.0;
     for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
       if (sIdx >= siteCount) {
         break;
       }
-      let prt = needs.sites[sIdx].posRadThresh;
-      let wS = exp(clamp(4.5 * (scores[sIdx] - maxScore), -20.0, 0.0));
+      let wS = exp(max(logits[sIdx] - maxLogit, -30.0));
       sumW = sumW + wS;
-      let dxS = x - prt.x;
-      let dyS = y - prt.y;
-      let invD = 1.0 / sqrt(dxS * dxS + dyS * dyS + 0.0036);
-      pullX = pullX + wS * dxS * invD;
-      pullY = pullY + wS * dyS * invD;
+      sumGradX = sumGradX + wS * dLogitX[sIdx];
+      sumGradY = sumGradY + wS * dLogitY[sIdx];
     }
     if (sumW > 1e-6) {
-      let pullMag = (0.85 + 2.5 * urgency) / sumW;
-      acc.dFdx = acc.dFdx + pullMag * pullX;
-      acc.dFdy = acc.dFdy + pullMag * pullY;
+      let coef = -(kappaNeed / NEEDS_BETA);
+      acc.totalF = acc.totalF + coef * (maxLogit + log(sumW));
+      let invSumW = 1.0 / sumW;
+      acc.dFdx = acc.dFdx + coef * invSumW * sumGradX;
+      acc.dFdy = acc.dFdy + coef * invSumW * sumGradY;
     }
 
     let cruiseDen = max(0.08, sim.f8.z * velScale);

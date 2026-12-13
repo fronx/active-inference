@@ -573,7 +573,9 @@ fn step_resource_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
       let kn = exp(HILL_EXPONENT * log(max(thresh, 0.05)));
       yFrac = wn / max(wn + kn, 1e-8);
     }
-    let drainCell = select(0.45, 0.30, isStubborn) * yFrac * min(2.2, effW) * dt;
+    let densityLoad = max(1.0, (f32(count) / max(1.0, f32(dim * dim))) / 0.015);
+    let biomassDepth = select(1.0, max(1.0, 1.5 * sqrt(densityLoad)), count > 24u);
+    let drainCell = (select(0.45, 0.30, isStubborn) * yFrac * min(2.2, effW) * dt) / biomassDepth;
     let nextMag = mag - drainCell;
     if (nextMag <= 0.02) {
       needs.density[idx] = 0.0;

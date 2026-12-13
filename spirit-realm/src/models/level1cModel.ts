@@ -132,6 +132,47 @@ export { level1cAgentAccessors } from "./level1c/sandboxTools.js";
 // ---------------------------------------------------------------------------
 
 /**
+ * Shared single-agent closed-form Level 1c terms defined once as `Expr` specs.
+ * Both CPU hot loops (`integrators.ts`) and WebGPU shaders (`exactDenseShaders.ts`,
+ * `level1cShaders.ts`) derive optimized JS & WGSL directly from these ASTs.
+ */
+export const LEVEL1C_LOCAL_TERMS = {
+  sensory_gate_kl: exprTerm({
+    id: "sensory_gate_kl",
+    label: "Active Sensory Gate Bernoulli KL Prior",
+    formula: `kappa_g * kl(g_i, ell_g0)`,
+  }),
+  authenticity_cost: exprTerm({
+    id: "authenticity_cost",
+    label: "Speech-Belief Authenticity Precision",
+    formula: `0.5 * pi_auth * ||s_i - b_i||^2`,
+  }),
+  identity_anchor: exprTerm({
+    id: "identity_anchor",
+    label: "Slow Personal Identity Anchor Prior",
+    formula: `0.5 * pi_self * ||b_i - b0_i||^2`,
+  }),
+  kinetic_self_propulsion: exprTerm({
+    id: "kinetic_self_propulsion",
+    label: "Zero-Constant Epistemic & Authorship Kinetic Speed",
+    constants: { k_v: SPEED_WELL_K },
+    formula: `0.25 * k_v * (||v_i||^2 - v_pref^2)^2`,
+  }),
+  conviction_ring: exprTerm({
+    id: "conviction_ring",
+    label: "Isotropic 2D Stance-Conviction Ring Prior",
+    constants: { r_0: RING_R0 },
+    formula: `0.25 * k_ring * (||b_i||^2 - r_0^2)^2`,
+  }),
+  binary_worldview: exprTerm({
+    id: "binary_worldview",
+    label: "Optional Binary Either-Or Worldview Prior",
+    constants: { k: BIN_K, m: BIN_M },
+    formula: `g_bin * (0.5 * b_i.x^2 - (m / k) * logCosh(k * b_i.x) + 0.75 * b_i.y^2)`,
+  }),
+} as const;
+
+/**
  * Construct the exact zero-`T3_GRAFT_DEBT` `CompositeFreeEnergy` for Spirit Realm Level 1c.
  * Each of the 11 terms is compiled once from its pure mathematical formula string (`exprTerm`),
  * deriving exact reverse-mode AD gradients (< 1e-6 vs central FD across all 10 coordinate
@@ -175,17 +216,8 @@ export function buildLevel1cEnergy(
         formula: `(pi_c / (2 * Z_0)) * sum(j in peers, K_ij * W_ij * ||s_i - s_j||^2)`,
       }),
 
-      exprTerm({
-        id: "sensory_gate_kl",
-        label: "Active Sensory Gate Bernoulli KL Prior",
-        formula: `kappa_g * kl(g_i, ell_g0)`,
-      }),
-
-      exprTerm({
-        id: "authenticity_cost",
-        label: "Speech-Belief Authenticity Precision",
-        formula: `0.5 * pi_auth * ||s_i - b_i||^2`,
-      }),
+      LEVEL1C_LOCAL_TERMS.sensory_gate_kl,
+      LEVEL1C_LOCAL_TERMS.authenticity_cost,
     ],
 
     // T1_WORLD_PHYSICS: Physical World Coupling, Horizon Occlusion & Embodiment
@@ -249,32 +281,10 @@ export function buildLevel1cEnergy(
         `,
       }),
 
-      exprTerm({
-        id: "kinetic_self_propulsion",
-        label: "Zero-Constant Epistemic & Authorship Kinetic Speed",
-        constants: { k_v: SPEED_WELL_K },
-        formula: `0.25 * k_v * (||v_i||^2 - v_pref^2)^2`,
-      }),
-
-      exprTerm({
-        id: "identity_anchor",
-        label: "Slow Personal Identity Anchor Prior",
-        formula: `0.5 * pi_self * ||b_i - b0_i||^2`,
-      }),
-
-      exprTerm({
-        id: "conviction_ring",
-        label: "Isotropic 2D Stance-Conviction Ring Prior",
-        constants: { r_0: RING_R0 },
-        formula: `0.25 * k_ring * (||b_i||^2 - r_0^2)^2`,
-      }),
-
-      exprTerm({
-        id: "binary_worldview",
-        label: "Optional Binary Either-Or Worldview Prior",
-        constants: { k: BIN_K, m: BIN_M },
-        formula: `g_bin * (0.5 * b_i.x^2 - (m / k) * logCosh(k * b_i.x) + 0.75 * b_i.y^2)`,
-      }),
+      LEVEL1C_LOCAL_TERMS.kinetic_self_propulsion,
+      LEVEL1C_LOCAL_TERMS.identity_anchor,
+      LEVEL1C_LOCAL_TERMS.conviction_ring,
+      LEVEL1C_LOCAL_TERMS.binary_worldview,
     ],
 
     aux: [field.describeProvenance(), laplaceVarianceAux],

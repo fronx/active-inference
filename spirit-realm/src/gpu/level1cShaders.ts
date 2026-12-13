@@ -17,6 +17,9 @@
  * Layer boundary: ZERO imports from `../engine/*`.
  */
 
+import { emitClosedFormBlock } from "../../../packages/aif-ts/src/math/compileExpr.js";
+import { LEVEL1C_LOCAL_TERMS } from "../models/level1cModel.js";
+
 export const HASH_DIM = 128;
 export const HASH_CELLS = HASH_DIM * HASH_DIM; // 16,384
 export const FIELD_DIM = 64;
@@ -467,6 +470,96 @@ fn step_world_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ---------------------------------------------------------------------------
 // 6. Level 1c Active Inference Physics Compute Shader (1 Thread per Agent)
 // ---------------------------------------------------------------------------
+
+/** Auto-derived WGSL blocks for the single-agent local terms in the 1M-scale spatial-hash kernel. */
+const SPARSE_GPU_LOCAL_BELIEF_WGSL = [
+  "  // Auto-derived from LEVEL1C_LOCAL_TERMS via compileExpr.ts",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.identity_anchor.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.identity_anchor.constants,
+    vectors: { b_i: { x: "bx", y: "by" }, b0_i: { x: "b0x", y: "b0y" } },
+    wrt: ["bx", "by"],
+    symbolMap: { pi_self: "ap.piSelf", bx: "bx", by: "by", b0x: "b0x", b0y: "b0y" },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { bx: "dFdbx", by: "dFdby" },
+    indent: "  ",
+    tempPrefix: "_id",
+  }),
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.authenticity_cost.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.authenticity_cost.constants,
+    vectors: { s_i: { x: "sx", y: "sy" }, b_i: { x: "bx", y: "by" } },
+    wrt: ["sx", "sy", "bx", "by"],
+    symbolMap: { pi_auth: "ap.piAuth", sx: "sx", sy: "sy", bx: "bx", by: "by" },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { sx: "dFdsx", sy: "dFdsy", bx: "dFdbx", by: "dFdby" },
+    indent: "  ",
+    tempPrefix: "_au",
+  }),
+  "  let kRing = sim.f4.y;",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.conviction_ring.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.conviction_ring.constants,
+    vectors: { b_i: { x: "bx", y: "by" } },
+    wrt: ["bx", "by"],
+    symbolMap: { k_ring: "kRing", bx: "bx", by: "by" },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { bx: "dFdbx", by: "dFdby" },
+    guard: "kRing > 0.0",
+    indent: "  ",
+    tempPrefix: "_rg",
+  }),
+  "  let gBinary = sim.f4.z;",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.binary_worldview.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.binary_worldview.constants,
+    vectors: { b_i: { x: "bx", y: "by" } },
+    wrt: ["bx", "by"],
+    symbolMap: { g_bin: "gBinary", bx: "bx", by: "by" },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { bx: "dFdbx", by: "dFdby" },
+    guard: "gBinary > 0.0",
+    indent: "  ",
+    tempPrefix: "_bn",
+  }),
+  "  let g0c = clamp(ap.g0, 0.04, 0.96);",
+  "  let ellG0 = log(g0c / (1.0 - g0c));",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.sensory_gate_kl.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.sensory_gate_kl.constants,
+    vectors: {},
+    wrt: ["g_i"],
+    symbolMap: { kappa_g: "sim.f7.w", g_i: "gate", ell_g0: "ellG0" },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { g_i: "dFdg" },
+    indent: "  ",
+    tempPrefix: "_gt",
+  }),
+].join("\n");
+
+const SPARSE_GPU_LOCAL_SPEED_WGSL = [
+  "  let vxN = vx / velScale;",
+  "  let vyN = vy / velScale;",
+  "  let vPrefN = vPref / velScale;",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.kinetic_self_propulsion.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.kinetic_self_propulsion.constants,
+    vectors: { v_i: { x: "vx", y: "vy" } },
+    wrt: ["vx", "vy"],
+    symbolMap: { v_pref: "vPrefN", vx: "vxN", vy: "vyN" },
+    target: "wgsl",
+    includeEnergy: false,
+    gradTargets: { vx: "dFdvx", vy: "dFdvy" },
+    indent: "  ",
+    tempPrefix: "_sp",
+  }),
+].join("\n");
+
 export const STEP_AGENTS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
 
@@ -557,6 +650,11 @@ fn dBernoulliKLProb(g: f32, g0: f32) -> f32 {
   let gc = clamp(g, 1e-5, 1.0 - 1e-5);
   let g0c = clamp(g0, 0.04, 0.96);
   return log(gc / (1.0 - gc)) - log(g0c / (1.0 - g0c));
+}
+
+fn bernoulliKLGrad(w: f32, ellPrior: f32) -> f32 {
+  let wc = clamp(w, 1e-7, 1.0 - 1e-7);
+  return log(wc / (1.0 - wc)) - ellPrior;
 }
 
 fn evalDeltaPhi(lam: f32, gridC: f32, cig: f32) -> f32 {
@@ -765,35 +863,7 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   var dFdvy: f32 = 0.0;
   var dFdg: f32 = 0.0;
 
-  // 1. Identity anchor: 0.5 * piSelf * ||b - b0||^2
-  dFdbx = dFdbx + ap.piSelf * (bx - b0x);
-  dFdby = dFdby + ap.piSelf * (by - b0y);
-
-  // 2. Authenticity cost: 0.5 * piAuth * ||s - b||^2
-  let sMinusBx = sx - bx;
-  let sMinusBy = sy - by;
-  dFdsx = dFdsx + ap.piAuth * sMinusBx;
-  dFdsy = dFdsy + ap.piAuth * sMinusBy;
-  dFdbx = dFdbx - ap.piAuth * sMinusBx;
-  dFdby = dFdby - ap.piAuth * sMinusBy;
-
-  // 3. Isotropic 2D stance-conviction ring: 0.25 * kRing * (||b||^2 - r0^2)^2
-  let kRing = sim.f4.y;
-  if (kRing > 0.0) {
-    let diff = bx * bx + by * by - RING_R0 * RING_R0;
-    dFdbx = dFdbx + kRing * diff * bx;
-    dFdby = dFdby + kRing * diff * by;
-  }
-
-  // 4. Optional binary either-or worldview well
-  let gBinary = sim.f4.z;
-  if (gBinary > 0.0) {
-    dFdbx = dFdbx + gBinary * (bx - BIN_M * safeTanh(BIN_K * bx));
-    dFdby = dFdby + gBinary * 1.5 * by;
-  }
-
-  // 5. Sensory gate KL prior: kappaG * KL(g || g0)
-  dFdg = dFdg + sim.f7.w * dBernoulliKLProb(gate, ap.g0);
+${SPARSE_GPU_LOCAL_BELIEF_WGSL}
 
   // 6. Single fused 3x3 spatial-hash neighbor pass:
   //    - 8-sector horizon occlusion (geomExposure + gradient)
@@ -996,12 +1066,8 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
   let vPref = sim.f8.z * velScale * actionAim * authJacobian;
 
-  // 7. Kinetic self-propulsion speed well: 0.25 * k_v * (||v||^2 - vPref^2)^2
-  let vNorm2 = (vx * vx + vy * vy) * invVelScale2;
-  let vPrefNorm2 = (vPref * vPref) * invVelScale2;
-  let vDiff = vNorm2 - vPrefNorm2;
-  dFdvx = dFdvx + SPEED_WELL_K * vDiff * (vx / velScale);
-  dFdvy = dFdvy + SPEED_WELL_K * vDiff * (vy / velScale);
+  // 7. Kinetic self-propulsion speed well (auto-derived from LEVEL1C_LOCAL_TERMS)
+${SPARSE_GPU_LOCAL_SPEED_WGSL}
 
   // 8. Bilinear Mutable World Field Likelihood + Counterfactual Work DeltaPhi
   let fieldCellW = (2.0 * halfExt) / f32(FIELD_DIM);

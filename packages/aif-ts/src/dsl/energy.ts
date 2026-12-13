@@ -19,6 +19,7 @@ import {
   formatMathML,
   formatUnicode,
   simplifyExpr,
+  type Expr,
   type ExprEvalEnv,
   type FormatExprOptions,
 } from "../math/expr.js";
@@ -81,6 +82,8 @@ export interface EnergyTerm<S, C = undefined, G = Float64Array> {
   readonly equationLatex?: string;
   readonly equationMathML?: string;
   readonly equationWhereMathML?: readonly { readonly name: string; readonly mathml: string }[];
+  /** Optional symbolic AST when constructed via `createExprTermFactory`. */
+  readonly expr?: Expr;
   /** Defaults to `true` when omitted because every EnergyTerm supplies `grad()`. */
   readonly exactGrad?: boolean;
   readonly codeRef?: string;
@@ -809,6 +812,7 @@ export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
       equationLatex,
       equationMathML: mml.main,
       ...(equationWhereMathML !== undefined ? { equationWhereMathML } : {}),
+      expr: ast,
       exactGrad: true,
       ...(spec.codeRef !== undefined ? { codeRef: spec.codeRef } : {}),
       ...(spec.notes !== undefined ? { notes: spec.notes } : {}),

@@ -8,14 +8,13 @@
  * Strictly zero imports from `../engine/*`.
  */
 
-import { bernoulliKLProb, dBernoulliKLProbDw } from "../../../../packages/aif-ts/src/dsl/blanket.js";
 import type { CompositeFreeEnergy } from "../../../../packages/aif-ts/src/dsl/energy.js";
+import { compileClosedFormJS } from "../../../../packages/aif-ts/src/math/compileExpr.js";
 import {
   bayesianInfoGain,
   bernoulliKL,
   bernoulliKLGrad,
   clamp,
-  logCosh,
   sigmoid,
   welschWeight,
 } from "../../../../packages/aif-ts/src/math/kalman.js";
@@ -29,8 +28,6 @@ import {
   ARENA_K,
   BELIEF_BOUND_K,
   BELIEF_BOUND_R,
-  BIN_K,
-  BIN_M,
   BODY_K,
   GATE_LOGIT_MAX,
   GATE_LOGIT_MIN,
@@ -38,11 +35,9 @@ import {
   LEVEL1C_MAX_SIG2,
   LEVEL1C_MIN_SIG2,
   PRIOR_LOGIT_BIAS,
-  RING_R0,
   SIGMA_REF2,
   SPACE_K,
   SPARSE_SLOT_CAPACITY,
-  SPEED_WELL_K,
   Z0,
   createLevel1cGrad,
   type Level1cAgentGrad,
@@ -106,6 +101,29 @@ export class Level1cRuntime {
   private siteSamples: SiteGatherSample[] = [];
   private readonly needsScores = new Float64Array(6);
   private readonly needsStepScratch = { dg: 0, dx: 0, dy: 0, vitality: 0.78 };
+  private readonly localAcc = {
+    totalF: 0,
+    dFdbx: 0,
+    dFdby: 0,
+    dFdsx: 0,
+    dFdsy: 0,
+    dFdvx: 0,
+    dFdvy: 0,
+    dFdg: 0,
+  };
+
+  private readonly kIdFull: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kIdGrad: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kAuthFull: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kAuthGrad: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kRingFull: (a: Level1cAgentState, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kRingGrad: (a: Level1cAgentState, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kBinFull: (a: Level1cAgentState, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kBinGrad: (a: Level1cAgentState, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kSpeedFull: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kSpeedGrad: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kGateFull: (gVal: number, ellG0: number, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly kGateGrad: (gVal: number, ellG0: number, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
 
   constructor(
     state: Level1cState,
@@ -115,6 +133,144 @@ export class Level1cRuntime {
     this.state = state;
     this.energy = energy;
     this.rng = rng;
+
+    const gradTargets = {
+      bx: "acc.dFdbx",
+      by: "acc.dFdby",
+      sx: "acc.dFdsx",
+      sy: "acc.dFdsy",
+      vx: "acc.dFdvx",
+      vy: "acc.dFdvy",
+      g_i: "acc.dFdg",
+    };
+
+    const reqExpr = (id: string) => {
+      const term = energy.getTerm(id);
+      if (!term?.expr) {
+        throw new Error(`Missing Expr AST for compiled local term "${id}".`);
+      }
+      return { expr: term.expr, constants: term.constants };
+    };
+
+    const idSpec = reqExpr("identity_anchor");
+    this.kIdFull = compileClosedFormJS({
+      argNames: ["a", "acc"],
+      ...idSpec,
+      vectors: { b_i: { x: "bx", y: "by" }, b0_i: { x: "b0x", y: "b0y" } },
+      wrt: ["bx", "by"],
+      symbolMap: { pi_self: "a.piSelf", bx: "a.bx", by: "a.by", b0x: "a.b0x", b0y: "a.b0y" },
+      energyTarget: "acc.totalF",
+      gradTargets,
+    });
+    this.kIdGrad = compileClosedFormJS({
+      argNames: ["a", "acc"],
+      ...idSpec,
+      vectors: { b_i: { x: "bx", y: "by" }, b0_i: { x: "b0x", y: "b0y" } },
+      wrt: ["bx", "by"],
+      symbolMap: { pi_self: "a.piSelf", bx: "a.bx", by: "a.by", b0x: "a.b0x", b0y: "a.b0y" },
+      includeEnergy: false,
+      gradTargets,
+    });
+
+    const authSpec = reqExpr("authenticity_cost");
+    this.kAuthFull = compileClosedFormJS({
+      argNames: ["a", "acc"],
+      ...authSpec,
+      vectors: { s_i: { x: "sx", y: "sy" }, b_i: { x: "bx", y: "by" } },
+      wrt: ["sx", "sy", "bx", "by"],
+      symbolMap: { pi_auth: "a.piAuth", sx: "a.sx", sy: "a.sy", bx: "a.bx", by: "a.by" },
+      energyTarget: "acc.totalF",
+      gradTargets,
+    });
+    this.kAuthGrad = compileClosedFormJS({
+      argNames: ["a", "acc"],
+      ...authSpec,
+      vectors: { s_i: { x: "sx", y: "sy" }, b_i: { x: "bx", y: "by" } },
+      wrt: ["sx", "sy", "bx", "by"],
+      symbolMap: { pi_auth: "a.piAuth", sx: "a.sx", sy: "a.sy", bx: "a.bx", by: "a.by" },
+      includeEnergy: false,
+      gradTargets,
+    });
+
+    const ringSpec = reqExpr("conviction_ring");
+    this.kRingFull = compileClosedFormJS({
+      argNames: ["a", "P", "acc"],
+      ...ringSpec,
+      vectors: { b_i: { x: "bx", y: "by" } },
+      wrt: ["bx", "by"],
+      symbolMap: { k_ring: "P.kRing", bx: "a.bx", by: "a.by" },
+      energyTarget: "acc.totalF",
+      gradTargets,
+    });
+    this.kRingGrad = compileClosedFormJS({
+      argNames: ["a", "P", "acc"],
+      ...ringSpec,
+      vectors: { b_i: { x: "bx", y: "by" } },
+      wrt: ["bx", "by"],
+      symbolMap: { k_ring: "P.kRing", bx: "a.bx", by: "a.by" },
+      includeEnergy: false,
+      gradTargets,
+    });
+
+    const binSpec = reqExpr("binary_worldview");
+    this.kBinFull = compileClosedFormJS({
+      argNames: ["a", "P", "acc"],
+      ...binSpec,
+      vectors: { b_i: { x: "bx", y: "by" } },
+      wrt: ["bx", "by"],
+      symbolMap: { g_bin: "P.gBinary", bx: "a.bx", by: "a.by" },
+      energyTarget: "acc.totalF",
+      gradTargets,
+    });
+    this.kBinGrad = compileClosedFormJS({
+      argNames: ["a", "P", "acc"],
+      ...binSpec,
+      vectors: { b_i: { x: "bx", y: "by" } },
+      wrt: ["bx", "by"],
+      symbolMap: { g_bin: "P.gBinary", bx: "a.bx", by: "a.by" },
+      includeEnergy: false,
+      gradTargets,
+    });
+
+    const speedSpec = reqExpr("kinetic_self_propulsion");
+    this.kSpeedFull = compileClosedFormJS({
+      argNames: ["a", "acc"],
+      ...speedSpec,
+      vectors: { v_i: { x: "vx", y: "vy" } },
+      wrt: ["vx", "vy"],
+      symbolMap: { v_pref: "a.vPref", vx: "a.vx", vy: "a.vy" },
+      energyTarget: "acc.totalF",
+      gradTargets,
+    });
+    this.kSpeedGrad = compileClosedFormJS({
+      argNames: ["a", "acc"],
+      ...speedSpec,
+      vectors: { v_i: { x: "vx", y: "vy" } },
+      wrt: ["vx", "vy"],
+      symbolMap: { v_pref: "a.vPref", vx: "a.vx", vy: "a.vy" },
+      includeEnergy: false,
+      gradTargets,
+    });
+
+    const gateSpec = reqExpr("sensory_gate_kl");
+    this.kGateFull = compileClosedFormJS({
+      argNames: ["gVal", "ellG0", "P", "acc"],
+      ...gateSpec,
+      vectors: {},
+      wrt: ["g_i"],
+      symbolMap: { kappa_g: "P.kappaG", g_i: "gVal", ell_g0: "ellG0" },
+      energyTarget: "acc.totalF",
+      gradTargets,
+    });
+    this.kGateGrad = compileClosedFormJS({
+      argNames: ["gVal", "ellG0", "P", "acc"],
+      ...gateSpec,
+      vectors: {},
+      wrt: ["g_i"],
+      symbolMap: { kappa_g: "P.kappaG", g_i: "gVal", ell_g0: "ellG0" },
+      includeEnergy: false,
+      gradTargets,
+    });
 
     const n = state.agents.length;
     const fld = state.field;
@@ -582,6 +738,8 @@ export class Level1cRuntime {
     const gridLam = fld.lambda;
     const dFdW = this.gradBuf.dFdW;
 
+    const lAcc = this.localAcc;
+
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
       const gVal = clamp(a.gate, 1e-7, 1 - 1e-7);
@@ -589,57 +747,34 @@ export class Level1cRuntime {
       const dGeomExpDx = this.dGeomDx[i]!;
       const dGeomExpDy = this.dGeomDy[i]!;
 
-      let totalF = 0;
-      let dFdbx = 0;
-      let dFdby = 0;
-      let dFdsx = 0;
-      let dFdsy = 0;
-      let dFdx = 0;
-      let dFdy = 0;
-      let dFdvx = 0;
-      let dFdvy = 0;
-      let dFdg = 0;
-
-      if (useIdentity) {
-        const dx = a.bx - a.b0x;
-        const dy = a.by - a.b0y;
-        totalF += 0.5 * a.piSelf * (dx * dx + dy * dy);
-        dFdbx += a.piSelf * dx;
-        dFdby += a.piSelf * dy;
-      }
-      if (useAuth) {
-        const dx = a.sx - a.bx;
-        const dy = a.sy - a.by;
-        totalF += 0.5 * a.piAuth * (dx * dx + dy * dy);
-        dFdsx += a.piAuth * dx;
-        dFdsy += a.piAuth * dy;
-        dFdbx -= a.piAuth * dx;
-        dFdby -= a.piAuth * dy;
-      }
-      if (useRing) {
-        const diff = a.bx * a.bx + a.by * a.by - RING_R0 * RING_R0;
-        totalF += 0.25 * P.kRing * diff * diff;
-        dFdbx += P.kRing * diff * a.bx;
-        dFdby += P.kRing * diff * a.by;
-      }
-      if (useBinary) {
-        totalF +=
-          P.gBinary *
-          (0.5 * a.bx * a.bx - (BIN_M / BIN_K) * logCosh(BIN_K * a.bx) + 0.75 * a.by * a.by);
-        dFdbx += P.gBinary * (a.bx - BIN_M * Math.tanh(BIN_K * a.bx));
-        dFdby += P.gBinary * 1.5 * a.by;
-      }
-      if (useSpeed) {
-        const vDiff = a.vx * a.vx + a.vy * a.vy - a.vPref * a.vPref;
-        totalF += 0.25 * SPEED_WELL_K * vDiff * vDiff;
-        dFdvx += SPEED_WELL_K * vDiff * a.vx;
-        dFdvy += SPEED_WELL_K * vDiff * a.vy;
-      }
+      lAcc.totalF = 0;
+      lAcc.dFdbx = 0;
+      lAcc.dFdby = 0;
+      lAcc.dFdsx = 0;
+      lAcc.dFdsy = 0;
+      lAcc.dFdvx = 0;
+      lAcc.dFdvy = 0;
+      lAcc.dFdg = 0;
+      if (useIdentity) this.kIdFull(a, lAcc);
+      if (useAuth) this.kAuthFull(a, lAcc);
+      if (useRing) this.kRingFull(a, P, lAcc);
+      if (useBinary) this.kBinFull(a, P, lAcc);
+      if (useSpeed) this.kSpeedFull(a, lAcc);
       if (useGateKl) {
         const g0i = clamp(a.g0, 0.04, 0.96);
-        totalF += P.kappaG * bernoulliKLProb(gVal, g0i);
-        dFdg += P.kappaG * dBernoulliKLProbDw(gVal, g0i);
+        this.kGateFull(gVal, Math.log(g0i / (1 - g0i)), P, lAcc);
       }
+
+      let totalF = lAcc.totalF;
+      let dFdbx = lAcc.dFdbx;
+      let dFdby = lAcc.dFdby;
+      let dFdsx = lAcc.dFdsx;
+      let dFdsy = lAcc.dFdsy;
+      let dFdx = 0;
+      let dFdy = 0;
+      let dFdvx = lAcc.dFdvx;
+      let dFdvy = lAcc.dFdvy;
+      let dFdg = lAcc.dFdg;
 
       let worldErr = 0;
       let wGradBx = 0;
@@ -1042,6 +1177,8 @@ export class Level1cRuntime {
     const cap = sp.slotCapacity;
     const needFieldLoop = useWorld || useAgency;
 
+    const lAcc = this.localAcc;
+
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
       const gVal = clamp(a.gate, 1e-7, 1 - 1e-7);
@@ -1049,45 +1186,32 @@ export class Level1cRuntime {
       const dGeomExpDx = this.dGeomDx[i]!;
       const dGeomExpDy = this.dGeomDy[i]!;
 
-      let dFdbx = 0;
-      let dFdby = 0;
-      let dFdsx = 0;
-      let dFdsy = 0;
+      lAcc.dFdbx = 0;
+      lAcc.dFdby = 0;
+      lAcc.dFdsx = 0;
+      lAcc.dFdsy = 0;
+      lAcc.dFdvx = 0;
+      lAcc.dFdvy = 0;
+      lAcc.dFdg = 0;
+      if (useIdentity) this.kIdGrad(a, lAcc);
+      if (useAuth) this.kAuthGrad(a, lAcc);
+      if (useRing) this.kRingGrad(a, P, lAcc);
+      if (useBinary) this.kBinGrad(a, P, lAcc);
+      if (useSpeed) this.kSpeedGrad(a, lAcc);
+      if (useGateKl) {
+        const g0i = clamp(a.g0, 0.04, 0.96);
+        this.kGateGrad(gVal, Math.log(g0i / (1 - g0i)), P, lAcc);
+      }
+
+      let dFdbx = lAcc.dFdbx;
+      let dFdby = lAcc.dFdby;
+      let dFdsx = lAcc.dFdsx;
+      let dFdsy = lAcc.dFdsy;
       let dFdx = 0;
       let dFdy = 0;
-      let dFdvx = 0;
-      let dFdvy = 0;
-      let dFdg = 0;
-
-      if (useIdentity) {
-        dFdbx += a.piSelf * (a.bx - a.b0x);
-        dFdby += a.piSelf * (a.by - a.b0y);
-      }
-      if (useAuth) {
-        const dx = a.sx - a.bx;
-        const dy = a.sy - a.by;
-        dFdsx += a.piAuth * dx;
-        dFdsy += a.piAuth * dy;
-        dFdbx -= a.piAuth * dx;
-        dFdby -= a.piAuth * dy;
-      }
-      if (useRing) {
-        const diff = a.bx * a.bx + a.by * a.by - RING_R0 * RING_R0;
-        dFdbx += P.kRing * diff * a.bx;
-        dFdby += P.kRing * diff * a.by;
-      }
-      if (useBinary) {
-        dFdbx += P.gBinary * (a.bx - BIN_M * Math.tanh(BIN_K * a.bx));
-        dFdby += P.gBinary * 1.5 * a.by;
-      }
-      if (useSpeed) {
-        const vDiff = a.vx * a.vx + a.vy * a.vy - a.vPref * a.vPref;
-        dFdvx += SPEED_WELL_K * vDiff * a.vx;
-        dFdvy += SPEED_WELL_K * vDiff * a.vy;
-      }
-      if (useGateKl) {
-        dFdg += P.kappaG * dBernoulliKLProbDw(gVal, clamp(a.g0, 0.04, 0.96));
-      }
+      let dFdvx = lAcc.dFdvx;
+      let dFdvy = lAcc.dFdvy;
+      let dFdg = lAcc.dFdg;
 
       let worldErr = 0;
       let rWorldSum = 0;

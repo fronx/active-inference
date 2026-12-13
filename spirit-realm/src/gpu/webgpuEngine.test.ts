@@ -146,6 +146,13 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain(`const MAX_NEIGHBORS: u32 = ${MAX_NEIGHBORS}u;`);
     expect(LEVEL1C_WGSL_SHADERS.renderField).toContain(`const FIELD_DIM: u32 = ${FIELD_DIM}u;`);
 
+    // Auto-derived closed-form local VFE terms are spliced into both exact-dense & 1M-scale kernels
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_LOCAL_TERMS");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_LOCAL_TERMS");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("fn bernoulliKLGrad(");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).not.toMatch(/\bpow\(/);
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).not.toMatch(/\bpow\(/);
+
     // Balanced braces, zero WGSL reserved keywords & no module-scope `const ... : array<` that breaks Tint dynamic indexing
     for (const [name, src] of Object.entries(LEVEL1C_WGSL_SHADERS)) {
       const noComments = src.replace(/\/\/[^\n]*/g, "");

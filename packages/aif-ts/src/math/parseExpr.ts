@@ -68,6 +68,7 @@ const BUILTIN_ARITIES: Readonly<Record<BuiltinFn, number>> = {
   abs: 1,
   welsch: 1,
   kl: 2,
+  klGradW: 2,
   max: 2,
   min: 2,
   clamp: 3,

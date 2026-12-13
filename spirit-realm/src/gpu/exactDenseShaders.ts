@@ -16,6 +16,8 @@
  * Layer boundary: ZERO imports from `../engine/*`.
  */
 
+import { emitClosedFormBlock } from "../../../packages/aif-ts/src/math/compileExpr.js";
+import { LEVEL1C_LOCAL_TERMS } from "../models/level1cModel.js";
 import {
   AGENT_STRIDE_BYTES,
   FIELD_CELLS,
@@ -646,6 +648,93 @@ fn dense_splat_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ---------------------------------------------------------------------------
 // 3. Exact-Dense Level 1c VFE Agent Physics + Trust + Telemetry (8 storage)
 // ---------------------------------------------------------------------------
+
+/** Auto-derived WGSL code for the 6 closed-form single-agent Level 1c VFE terms. */
+export const EXACT_DENSE_LOCAL_TERMS_WGSL = [
+  "  // Auto-derived from LEVEL1C_LOCAL_TERMS via compileExpr.ts",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.identity_anchor.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.identity_anchor.constants,
+    vectors: { b_i: { x: "bx", y: "by" }, b0_i: { x: "b0x", y: "b0y" } },
+    wrt: ["bx", "by"],
+    symbolMap: { pi_self: "ap.piSelf", bx: "bx", by: "by", b0x: "b0x", b0y: "b0y" },
+    target: "wgsl",
+    energyTarget: "acc.totalF",
+    gradTargets: { bx: "acc.dFdbx", by: "acc.dFdby" },
+    indent: "  ",
+    tempPrefix: "_id",
+  }),
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.authenticity_cost.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.authenticity_cost.constants,
+    vectors: { s_i: { x: "sx", y: "sy" }, b_i: { x: "bx", y: "by" } },
+    wrt: ["sx", "sy", "bx", "by"],
+    symbolMap: { pi_auth: "ap.piAuth", sx: "sx", sy: "sy", bx: "bx", by: "by" },
+    target: "wgsl",
+    energyTarget: "acc.totalF",
+    gradTargets: { sx: "acc.dFdsx", sy: "acc.dFdsy", bx: "acc.dFdbx", by: "acc.dFdby" },
+    indent: "  ",
+    tempPrefix: "_au",
+  }),
+  "  let kRing = sim.f4.y;",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.conviction_ring.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.conviction_ring.constants,
+    vectors: { b_i: { x: "bx", y: "by" } },
+    wrt: ["bx", "by"],
+    symbolMap: { k_ring: "kRing", bx: "bx", by: "by" },
+    target: "wgsl",
+    energyTarget: "acc.totalF",
+    gradTargets: { bx: "acc.dFdbx", by: "acc.dFdby" },
+    guard: "kRing > 0.0",
+    indent: "  ",
+    tempPrefix: "_rg",
+  }),
+  "  let gBinary = sim.f4.z;",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.binary_worldview.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.binary_worldview.constants,
+    vectors: { b_i: { x: "bx", y: "by" } },
+    wrt: ["bx", "by"],
+    symbolMap: { g_bin: "gBinary", bx: "bx", by: "by" },
+    target: "wgsl",
+    energyTarget: "acc.totalF",
+    gradTargets: { bx: "acc.dFdbx", by: "acc.dFdby" },
+    guard: "gBinary > 0.0",
+    indent: "  ",
+    tempPrefix: "_bn",
+  }),
+  "  let vxN = vx / velScale;",
+  "  let vyN = vy / velScale;",
+  "  let vPrefN = vPref / velScale;",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.kinetic_self_propulsion.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.kinetic_self_propulsion.constants,
+    vectors: { v_i: { x: "vx", y: "vy" } },
+    wrt: ["vx", "vy"],
+    symbolMap: { v_pref: "vPrefN", vx: "vxN", vy: "vyN" },
+    target: "wgsl",
+    energyTarget: "acc.totalF",
+    gradTargets: { vx: "acc.dFdvx", vy: "acc.dFdvy" },
+    indent: "  ",
+    tempPrefix: "_sp",
+  }),
+  "  let g0c = clamp(ap.g0, 0.04, 0.96);",
+  "  let ellG0 = log(g0c / (1.0 - g0c));",
+  emitClosedFormBlock({
+    expr: LEVEL1C_LOCAL_TERMS.sensory_gate_kl.expr!,
+    constants: LEVEL1C_LOCAL_TERMS.sensory_gate_kl.constants,
+    vectors: {},
+    wrt: ["g_i"],
+    symbolMap: { kappa_g: "sim.f7.w", g_i: "gate", ell_g0: "ellG0" },
+    target: "wgsl",
+    energyTarget: "acc.totalF",
+    gradTargets: { g_i: "dFdg" },
+    indent: "  ",
+    tempPrefix: "_gt",
+  }),
+].join("\n");
+
 export const DENSE_STEP_AGENTS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
 ${WGSL_EXACT_STRUCTS}
@@ -1206,50 +1295,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var dFdg: f32 = 0.0;
 
-  // 1. identity_anchor
-  let dxId = bx - b0x;
-  let dyId = by - b0y;
-  acc.totalF = acc.totalF + 0.5 * ap.piSelf * (dxId * dxId + dyId * dyId);
-  acc.dFdbx = acc.dFdbx + ap.piSelf * dxId;
-  acc.dFdby = acc.dFdby + ap.piSelf * dyId;
-
-  // 2. authenticity_cost
-  let sMinusBx = sx - bx;
-  let sMinusBy = sy - by;
-  acc.totalF = acc.totalF + 0.5 * ap.piAuth * (sMinusBx * sMinusBx + sMinusBy * sMinusBy);
-  acc.dFdsx = acc.dFdsx + ap.piAuth * sMinusBx;
-  acc.dFdsy = acc.dFdsy + ap.piAuth * sMinusBy;
-  acc.dFdbx = acc.dFdbx - ap.piAuth * sMinusBx;
-  acc.dFdby = acc.dFdby - ap.piAuth * sMinusBy;
-
-  // 3. conviction_ring
-  let kRing = sim.f4.y;
-  if (kRing > 0.0) {
-    let diff = bx * bx + by * by - RING_R0 * RING_R0;
-    acc.totalF = acc.totalF + 0.25 * kRing * diff * diff;
-    acc.dFdbx = acc.dFdbx + kRing * diff * bx;
-    acc.dFdby = acc.dFdby + kRing * diff * by;
-  }
-
-  // 4. binary_worldview
-  let gBinary = sim.f4.z;
-  if (gBinary > 0.0) {
-    acc.totalF = acc.totalF + gBinary * (0.5 * bx * bx - (BIN_M / BIN_K) * logCosh(BIN_K * bx) + 0.75 * by * by);
-    acc.dFdbx = acc.dFdbx + gBinary * (bx - BIN_M * safeTanh(BIN_K * bx));
-    acc.dFdby = acc.dFdby + gBinary * 1.5 * by;
-  }
-
-  // 5. kinetic_self_propulsion
-  let vNorm2 = (vx * vx + vy * vy) * invVelScale2;
-  let vPrefNorm2 = (vPref * vPref) * invVelScale2;
-  let vDiff = vNorm2 - vPrefNorm2;
-  acc.totalF = acc.totalF + 0.25 * SPEED_WELL_K * vDiff * vDiff;
-  acc.dFdvx = acc.dFdvx + SPEED_WELL_K * vDiff * (vx / velScale);
-  acc.dFdvy = acc.dFdvy + SPEED_WELL_K * vDiff * (vy / velScale);
-
-  // 6. sensory_gate_kl
-  acc.totalF = acc.totalF + sim.f7.w * bernoulliKLProb(gate, ap.g0);
-  dFdg = dFdg + sim.f7.w * dBernoulliKLProb(gate, ap.g0);
+${EXACT_DENSE_LOCAL_TERMS_WGSL}
 
   // 7. world_likelihood + counterfactual DeltaPhi + localWorldBx/By
   let delta = (2.0 * halfExt) / f32(fieldDim);

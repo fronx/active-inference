@@ -27,6 +27,7 @@ export type BuiltinFn =
   | "abs"
   | "welsch"
   | "kl"
+  | "klGradW"
   | "max"
   | "min"
   | "clamp";
@@ -598,6 +599,11 @@ function renderLatexNode(
           return { text: `\\min\\!(${args.join(", ")})`, prec: PREC_ATOM };
         case "clamp":
           return { text: `\\mathrm{clamp}\\!(${args.join(", ")})`, prec: PREC_ATOM };
+        case "klGradW":
+          return {
+            text: `\\partial_w D_{\\mathrm{KL}}\\!(${args[0]} \\,\\|\\, ${args[1]})`,
+            prec: PREC_ATOM,
+          };
       }
     }
     case "bin": {
@@ -1236,6 +1242,10 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
           return args[0]!.welsch();
         case "kl":
           return tape.bernoulliKL(args[0]!, args[1]!);
+        case "klGradW": {
+          const wc = args[0]!.clamp(1e-12, 1 - 1e-12);
+          return tape.sub(tape.log(tape.div(wc, tape.sub(1, wc))), args[1]!);
+        }
         case "max":
           return tape.max(args[0]!, args[1]!);
         case "min":

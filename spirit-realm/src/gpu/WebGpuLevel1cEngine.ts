@@ -26,9 +26,16 @@ import {
   computeNeedsAgentWork,
   createInitialResourceGrid,
   DEFAULT_INITIAL_VITALITY,
+  NEEDS_EXACT_UNIFORM_BYTES,
+  NEEDS_EXACT_UNIFORM_FLOATS,
   NEEDS_UNIFORM_BYTES,
   NEEDS_UNIFORM_FLOATS,
+  packDenseNeedsUniforms,
   packNeedsUniforms,
+  recommendedResourceGridDim,
+  RESOURCE_GRID_EXACT_MAX_DIM,
+  RESOURCE_GRID_MAX_CELLS,
+  RESOURCE_GRID_MAX_DIM,
   SOLO_INITIAL_VITALITY,
   stepResourceGrid,
   type ResourceGrid,
@@ -986,6 +993,7 @@ export class WebGpuLevel1cEngine {
   private readonly renderUniformBuf: GPUBuffer;
   private readonly labelUniformBuf: GPUBuffer;
   private readonly needsUniformBuf: GPUBuffer;
+  private readonly denseNeedsUniformBuf: GPUBuffer;
   private readonly cellCountsBuf: GPUBuffer;
   private readonly cellStartBuf: GPUBuffer;
   private readonly cellEndBuf: GPUBuffer;
@@ -1100,6 +1108,7 @@ export class WebGpuLevel1cEngine {
   private readonly simUniformU32 = new Uint32Array(this.simUniformRaw);
   private readonly renderUniformF32 = new Float32Array(RENDER_UNIFORM_FLOATS);
   private readonly needsUniformF32 = new Float32Array(NEEDS_UNIFORM_FLOATS);
+  private readonly denseNeedsUniformF32 = new Float32Array(NEEDS_EXACT_UNIFORM_FLOATS);
   private readonly extFieldScratch = new Float32Array(FIELD_CELLS * 4);
   private exactResourceGrid: ResourceGrid | null = null;
   private exactSiteSamples: SiteGatherSample[] = [];
@@ -1321,10 +1330,17 @@ export class WebGpuLevel1cEngine {
     this.needsUniformBuf = device.createBuffer({
       label: "needsUniforms",
       size: NEEDS_UNIFORM_BYTES,
-      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST,
     });
     packNeedsUniforms(this.needsUniformF32, false, null, initialParams.etaW);
     device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
+    this.denseNeedsUniformBuf = device.createBuffer({
+      label: "denseNeedsUniforms",
+      size: NEEDS_EXACT_UNIFORM_BYTES,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    packDenseNeedsUniforms(this.denseNeedsUniformF32, false, null, initialParams.etaW);
+    device.queue.writeBuffer(this.denseNeedsUniformBuf, 0, this.denseNeedsUniformF32);
     const hashBytes = HASH_CELLS * 4;
     this.cellCountsBuf = device.createBuffer({
       label: "cellCounts",
@@ -1884,7 +1900,7 @@ export class WebGpuLevel1cEngine {
           { binding: 6, resource: { buffer: this.densePreTelemBuf! } },
           { binding: 7, resource: { buffer: this.fieldStateBuf } },
           { binding: 8, resource: { buffer: this.denseHashBuf! } },
-          { binding: 9, resource: { buffer: this.needsUniformBuf } },
+          { binding: 9, resource: { buffer: this.denseNeedsUniformBuf } },
         ],
       });
     };
@@ -2079,9 +2095,16 @@ export class WebGpuLevel1cEngine {
     const bounds = computeArenaBounds(this.geom.arenaRadius, this.geom.arenaAspect);
     const targetMaxHalf = Math.max(0.5, this.geom.arenaRadius, bounds.maxHalf);
     const expectedHalfExt = targetMaxHalf * 1.1;
+    const maxDim =
+      this.computeMode === "exact" ? RESOURCE_GRID_EXACT_MAX_DIM : RESOURCE_GRID_MAX_DIM;
+    const expectedDim = Math.min(
+      maxDim,
+      recommendedResourceGridDim(this.count, this.geom.arenaRadius, this.geom.arenaAspect),
+    );
     if (
       forceReset ||
       !this.exactResourceGrid ||
+      this.exactResourceGrid.dim !== expectedDim ||
       this.exactResourceGrid.halfExtent < targetMaxHalf * 1.02 ||
       Math.abs(this.exactResourceGrid.halfExtent - expectedHalfExt) > expectedHalfExt * 0.25
     ) {
@@ -2089,9 +2112,31 @@ export class WebGpuLevel1cEngine {
         this.geom.arenaRadius,
         this.seed,
         this.geom.arenaAspect,
+        expectedDim,
       );
     }
     return this.exactResourceGrid;
+  }
+
+  private writeNeedsBufferToGpu(): void {
+    const enabled = (this.needsUniformF32[0] ?? 0) > 0.5;
+    if (!enabled) {
+      this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32, 0, 4);
+      return;
+    }
+    const dim = Math.max(
+      1,
+      Math.min(RESOURCE_GRID_MAX_DIM, Math.round(this.needsUniformF32[1] ?? 1)),
+    );
+    const cells = dim * dim;
+    this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32, 0, 4 + cells);
+    this.device.queue.writeBuffer(
+      this.needsUniformBuf,
+      (4 + RESOURCE_GRID_MAX_CELLS) * 4,
+      this.needsUniformF32,
+      4 + RESOURCE_GRID_MAX_CELLS,
+      cells,
+    );
   }
 
   private uploadNeedsUniforms(): void {
@@ -2105,7 +2150,16 @@ export class WebGpuLevel1cEngine {
       this.exactResourceGrid,
       this.params.etaW,
     );
-    this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
+    this.writeNeedsBufferToGpu();
+    if (this.computeMode === "exact") {
+      packDenseNeedsUniforms(
+        this.denseNeedsUniformF32,
+        enabled,
+        this.exactResourceGrid,
+        this.params.etaW,
+      );
+      this.device.queue.writeBuffer(this.denseNeedsUniformBuf, 0, this.denseNeedsUniformF32);
+    }
   }
 
   public setParams(params: Level1cParams, loopEnabled: boolean): void {
@@ -2862,11 +2916,7 @@ export class WebGpuLevel1cEngine {
     this.device.queue.writeBuffer(this.denseTrailsBuf!, 0, trailsUpload);
     this.device.queue.writeBuffer(this.denseSelMaskBuf!, 0, this.exactSelMaskCpu, 0, n);
 
-    this.exactResourceGrid = createInitialResourceGrid(
-      this.geom.arenaRadius,
-      this.seed,
-      this.geom.arenaAspect,
-    );
+    this.ensureResourceGrid(true);
     this.uploadNeedsUniforms();
     this.seedExactTelemFromCpu(n <= 256 ? ellUpload : null, ellStride);
     this.resetExactCpuTrails();
@@ -4090,10 +4140,10 @@ export class WebGpuLevel1cEngine {
         },
         this.params.etaW,
       );
-      this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
+      this.writeNeedsBufferToGpu();
     } else if (this.needsUniformF32[0] !== 0) {
       packNeedsUniforms(this.needsUniformF32, false, null, this.params.etaW);
-      this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
+      this.writeNeedsBufferToGpu();
     }
 
     const u = this.renderUniformF32;
@@ -5152,6 +5202,7 @@ export class WebGpuLevel1cEngine {
     this.renderUniformBuf.destroy();
     this.labelUniformBuf.destroy();
     this.needsUniformBuf.destroy();
+    this.denseNeedsUniformBuf.destroy();
     this.cellCountsBuf.destroy();
     this.cellStartBuf.destroy();
     this.cellEndBuf.destroy();

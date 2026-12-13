@@ -42,6 +42,7 @@ import {
   computeNeedsSeeking,
   computeNeedsTargetSpeed,
   createInitialResourceGrid,
+  recommendedResourceGridDim,
   stepResourceGrid,
   type ResourceGrid,
   type SiteGatherSample,
@@ -1344,7 +1345,12 @@ export class Level1cRuntime {
       sample.work = computeNeedsAgentWork(a.actionAim, a.gate);
     }
     if (this.state.resourceGrid.dim === 0) {
-      this.state.resourceGrid = createInitialResourceGrid(P.arenaRadius, 42, P.arenaAspect);
+      this.state.resourceGrid = createInitialResourceGrid(
+        P.arenaRadius,
+        42,
+        P.arenaAspect,
+        recommendedResourceGridDim(n, P.arenaRadius, P.arenaAspect),
+      );
     }
     stepResourceGrid(this.state.resourceGrid, this.siteSamples, dt, P.etaW, P.arenaRadius);
   }
@@ -1360,7 +1366,11 @@ export class Level1cRuntime {
     const halfExt = Math.max(0.25, grid.halfExtent);
     const cellSize = (2 * halfExt) / dim;
     const urgency = clamp(1 - a.vitality, 0, 1);
-    const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, this.state.params.arenaRadius);
+    const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(
+      urgency,
+      this.state.params.arenaRadius,
+      dim,
+    );
     const halfC2 = 0.5 * cDist * cDist;
     const cellW = computeNeedsCellWeight(cellSize, cDist);
     const scratch = this.needsStepScratch;

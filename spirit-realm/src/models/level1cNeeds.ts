@@ -17,12 +17,20 @@ import { computeArenaBounds } from "./level1c/constants.js";
 
 export const RESOURCE_GRID_DIM = 40;
 export const RESOURCE_GRID_CELLS = RESOURCE_GRID_DIM * RESOURCE_GRID_DIM; // 1600
-export const RESOURCE_GRID_VEC4S = RESOURCE_GRID_CELLS / 4; // 400
+export const RESOURCE_GRID_MAX_DIM = 256;
+export const RESOURCE_GRID_MAX_CELLS = RESOURCE_GRID_MAX_DIM * RESOURCE_GRID_MAX_DIM; // 65536
 export const RESOURCE_STENCIL_HALF = 3; // 7x7 local myopic stencil
 export const MAX_LOCAL_RESOURCE_PIXELS = (RESOURCE_STENCIL_HALF * 2 + 1) ** 2; // 49
 
-export const NEEDS_UNIFORM_FLOATS = 4 + RESOURCE_GRID_CELLS * 2; // 3204
-export const NEEDS_UNIFORM_BYTES = NEEDS_UNIFORM_FLOATS * 4; // 12816 (16-byte aligned)
+export const NEEDS_UNIFORM_FLOATS = 4 + RESOURCE_GRID_MAX_CELLS * 2; // 131076
+export const NEEDS_UNIFORM_BYTES = NEEDS_UNIFORM_FLOATS * 4; // 524304 (16-byte aligned)
+
+export const RESOURCE_GRID_EXACT_MAX_DIM = 80;
+export const RESOURCE_GRID_EXACT_MAX_CELLS =
+  RESOURCE_GRID_EXACT_MAX_DIM * RESOURCE_GRID_EXACT_MAX_DIM; // 6400
+export const RESOURCE_GRID_EXACT_VEC4S = RESOURCE_GRID_EXACT_MAX_CELLS / 4; // 1600
+export const NEEDS_EXACT_UNIFORM_FLOATS = 4 + RESOURCE_GRID_EXACT_MAX_CELLS * 2; // 12804
+export const NEEDS_EXACT_UNIFORM_BYTES = NEEDS_EXACT_UNIFORM_FLOATS * 4; // 51216 (< 65536 uniform limit)
 
 export const DEFAULT_INITIAL_VITALITY = 0.78;
 export const SOLO_INITIAL_VITALITY = 0.62;
@@ -132,15 +140,41 @@ export function computeNeedsAgentWork(actionAim: number, gate: number): number {
 }
 
 /**
+ * Recommends a `ResourceGrid` resolution (`40..256`, multiple of 4) so individual
+ * resource pixels stay scaled with glider size as population grows & the view zooms out,
+ * while keeping circular `N <= 24` runs fixed at `40x40` for exact baseline parity.
+ */
+export function recommendedResourceGridDim(
+  nAgents: number,
+  arenaRadius: number,
+  arenaAspect = 0,
+): number {
+  if (nAgents <= 24 && arenaAspect <= 0) {
+    return RESOURCE_GRID_DIM;
+  }
+  const rScale = Math.max(0.5, arenaRadius);
+  const bounds = computeArenaBounds(rScale, arenaAspect);
+  const baseHalf = rScale * 1.1;
+  const halfExt = bounds.isRect ? Math.max(rScale, bounds.maxHalf) * 1.1 : baseHalf;
+  const aspectScale = halfExt / Math.max(0.5, baseHalf);
+  const raw = Math.round(
+    RESOURCE_GRID_DIM * aspectScale * Math.pow(Math.max(24, nAgents) / 24, 0.23),
+  );
+  return clamp(Math.round(raw / 4) * 4, RESOURCE_GRID_DIM, RESOURCE_GRID_MAX_DIM);
+}
+
+/**
  * Derives scaled spatial horizon precision `c_dist`, hunger-hinged pull `kappa_need`,
  * and quadratically hinged epistemic gate drive `kappa_g_need` for `needs_foraging`.
  */
 export function computeNeedsKappa(
   urgency: number,
   arenaRadius: number,
+  gridDim = RESOURCE_GRID_DIM,
 ): { readonly cDist: number; readonly kappaNeed: number; readonly kappaGNeed: number } {
   const u = clamp(urgency, 0, 1);
-  const cDist = NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius);
+  const dimScale = Math.max(1, gridDim / RESOURCE_GRID_DIM);
+  const cDist = (NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius)) * dimScale;
   return {
     cDist,
     kappaNeed: (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * u) / cDist,
@@ -164,7 +198,8 @@ export function computeNeedsLocalCue(
   const gxC = clamp(Math.floor((x + halfExt) / cellSize), 0, dim - 1);
   const gyC = clamp(Math.floor((y + halfExt) / cellSize), 0, dim - 1);
 
-  const cDist = NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius);
+  const dimScale = Math.max(1, dim / RESOURCE_GRID_DIM);
+  const cDist = (NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius)) * dimScale;
   const halfC2 = 0.5 * cDist * cDist;
   const cellW = computeNeedsCellWeight(cellSize, cDist);
 
@@ -307,7 +342,7 @@ export function stampOrganicPatch(
 }
 
 /**
- * Creates a deterministic 40x40 scattered resource landscape using multi-octave
+ * Creates a deterministic scattered resource landscape (`dim x dim`) using multi-octave
  * value noise across the arena (irregular soft emerald meadows + stubborn amber
  * veins separated by open barren ground for SEEKING exploration).
  */
@@ -315,30 +350,33 @@ export function createInitialResourceGrid(
   arenaRadius = 0.92,
   seed = 42,
   arenaAspect = 0,
+  dim = RESOURCE_GRID_DIM,
 ): ResourceGrid {
+  const safeDim = clamp(Math.round(dim), 8, RESOURCE_GRID_MAX_DIM);
+  const totalCells = safeDim * safeDim;
   const rScale = Math.max(0.5, arenaRadius);
   const bounds = computeArenaBounds(rScale, arenaAspect);
   const halfExtent = bounds.isRect ? Math.max(rScale, bounds.maxHalf) * 1.1 : rScale * 1.1;
   const grid: ResourceGrid = {
-    dim: RESOURCE_GRID_DIM,
+    dim: safeDim,
     halfExtent,
-    capacity: new Float32Array(RESOURCE_GRID_CELLS),
-    density: new Float32Array(RESOURCE_GRID_CELLS),
-    yieldGrid: new Float32Array(RESOURCE_GRID_CELLS),
+    capacity: new Float32Array(totalCells),
+    density: new Float32Array(totalCells),
+    yieldGrid: new Float32Array(totalCells),
     harvestWork: 0,
   };
 
-  const cellSize = (2 * halfExtent) / RESOURCE_GRID_DIM;
+  const cellSize = (2 * halfExtent) / safeDim;
   const macroBoost = rScale > 2.0 ? 1.35 : 1.0;
   const freq = 0.24 * macroBoost * (rScale / 0.92);
   const maxR = 0.88 * rScale;
   const limX = bounds.halfX * 0.94;
   const limY = bounds.halfY * 0.94;
 
-  for (let gy = 0; gy < RESOURCE_GRID_DIM; gy++) {
+  for (let gy = 0; gy < safeDim; gy++) {
     const py = -halfExtent + (gy + 0.5) * cellSize;
-    const rowOff = gy * RESOURCE_GRID_DIM;
-    for (let gx = 0; gx < RESOURCE_GRID_DIM; gx++) {
+    const rowOff = gy * safeDim;
+    for (let gx = 0; gx < safeDim; gx++) {
       const px = -halfExtent + (gx + 0.5) * cellSize;
       if (bounds.isRect) {
         if (Math.abs(px) > limX || Math.abs(py) > limY) continue;
@@ -366,7 +404,7 @@ export function createInitialResourceGrid(
   return grid;
 }
 
-const cellWorkScratch = new Float32Array(RESOURCE_GRID_CELLS);
+const cellWorkScratch = new Float32Array(RESOURCE_GRID_MAX_CELLS);
 
 /**
  * Advances uneven pixel-by-pixel consumption and steady natural regrowth across `grid`:
@@ -384,15 +422,17 @@ export function stepResourceGrid(
 ): void {
   const n = agents.length;
   if (dt <= 0) return;
-  cellWorkScratch.fill(0);
 
   const dim = grid.dim;
+  const totalCells = dim * dim;
+  cellWorkScratch.fill(0, 0, totalCells);
   const halfExt = Math.max(0.25, grid.halfExtent);
   const cellSize = (2 * halfExt) / dim;
   const popNorm = n > 24 ? Math.min(1, 24 / n) : 1;
+  const dimScale = Math.max(1, dim / RESOURCE_GRID_DIM);
 
   const beakR = 1.25 * cellSize;
-  const coopR = Math.max(3.0 * cellSize, 0.16 * (Math.max(0.5, arenaRadius) / 0.92));
+  const coopR = Math.max(3.0 * cellSize, (0.16 * (Math.max(0.5, arenaRadius) / 0.92)) / dimScale);
   const coopSpan = Math.min(6, Math.ceil(coopR / cellSize));
 
   for (let i = 0; i < n; i++) {
@@ -428,7 +468,7 @@ export function stepResourceGrid(
     }
   }
 
-  for (let idx = 0; idx < RESOURCE_GRID_CELLS; idx++) {
+  for (let idx = 0; idx < totalCells; idx++) {
     const capVal = grid.capacity[idx]!;
     if (Math.abs(capVal) <= 0.01) {
       grid.yieldGrid[idx] = 0;
@@ -467,8 +507,8 @@ export function stepResourceGrid(
 }
 
 /**
- * Packs `NeedsUniforms` into a `Float32Array(3204)` (12,816 bytes) for GPU upload:
- * header `(enabled, dim, halfExtent, etaWorld)` + `density[1600]` + `yieldGrid[1600]`.
+ * Packs `NeedsUniforms` into a `Float32Array(NEEDS_UNIFORM_FLOATS)` storage buffer for GPU upload:
+ * header `(enabled, dim, halfExtent, etaWorld)` + `density[MAX_CELLS]` + `yieldGrid[MAX_CELLS]`.
  */
 export function packNeedsUniforms(
   out: Float32Array,
@@ -487,7 +527,36 @@ export function packNeedsUniforms(
   out[3] = etaWorld;
   if (enabled && grid) {
     out.set(grid.density, 4);
-    out.set(grid.yieldGrid, 4 + RESOURCE_GRID_CELLS);
+    out.set(grid.yieldGrid, 4 + RESOURCE_GRID_MAX_CELLS);
+  } else {
+    out.fill(0, 4);
+  }
+  return out;
+}
+
+/**
+ * Packs `DenseNeedsUniforms` into a <= 64 KiB (`51,216`-byte) uniform buffer for
+ * Exact-Dense compute shaders (capped at `80x80` to keep storage bindings <= 8).
+ */
+export function packDenseNeedsUniforms(
+  out: Float32Array,
+  enabled: boolean,
+  grid: ResourceGrid | null,
+  etaWorld: number,
+): Float32Array {
+  if (out.length < NEEDS_EXACT_UNIFORM_FLOATS) {
+    throw new RangeError(
+      `packDenseNeedsUniforms requires at least ${NEEDS_EXACT_UNIFORM_FLOATS} floats (got ${out.length})`,
+    );
+  }
+  const usable = enabled && grid !== null && grid.dim <= RESOURCE_GRID_EXACT_MAX_DIM;
+  out[0] = usable ? 1 : 0;
+  out[1] = grid ? Math.min(grid.dim, RESOURCE_GRID_EXACT_MAX_DIM) : RESOURCE_GRID_DIM;
+  out[2] = grid ? grid.halfExtent : 1.012;
+  out[3] = etaWorld;
+  if (usable && grid) {
+    out.set(grid.density, 4);
+    out.set(grid.yieldGrid, 4 + RESOURCE_GRID_EXACT_MAX_CELLS);
   } else {
     out.fill(0, 4);
   }

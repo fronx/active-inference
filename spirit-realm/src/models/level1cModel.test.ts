@@ -911,6 +911,15 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     );
   });
 
+  it("preserves exact < 1e-6 FD gradients when ResourceGrid scales to higher dim (128x128)", () => {
+    const m = new Level1cModel({ nAgents: 6, needsEnabled: true, arenaRadius: 2.2 }, 77);
+    m.state.resourceGrid = createInitialResourceGrid(2.2, 42, 0, 128);
+    m.step(0.01);
+    const rep = m.verifyAgentGradients(0, { checkPerTerm: true });
+    expect(rep.ok, `128x128 needs FD failed: worst=${rep.worstCoord} err=${rep.maxAbsErr}`).toBe(true);
+    expect(rep.maxAbsErr).toBeLessThan(1e-6);
+  });
+
   it("rejects unbound symbols at exprTerm definition time and unwired non-local terms in Level1cRuntime", () => {
     expect(() =>
       exprTerm({

@@ -35,10 +35,19 @@ import {
 import {
   createInitialResourceGrid,
   MAX_LOCAL_RESOURCE_PIXELS,
+  NEEDS_EXACT_UNIFORM_BYTES,
+  NEEDS_EXACT_UNIFORM_FLOATS,
   NEEDS_UNIFORM_BYTES,
   NEEDS_UNIFORM_FLOATS,
+  packDenseNeedsUniforms,
   packNeedsUniforms,
+  recommendedResourceGridDim,
   RESOURCE_GRID_DIM,
+  RESOURCE_GRID_EXACT_MAX_CELLS,
+  RESOURCE_GRID_EXACT_MAX_DIM,
+  RESOURCE_GRID_MAX_CELLS,
+  RESOURCE_GRID_MAX_DIM,
+  stepResourceGrid,
 } from "../models/level1cNeeds.js";
 import {
   DENSE_WG_SIZE,
@@ -171,7 +180,9 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.body_space_arena");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.agency_empowerment");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("needs_foraging");
-    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("var<uniform> needs: NeedsUniforms");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("var<storage, read> needs: NeedsUniforms");
+    expect(LEVEL1C_WGSL_SHADERS.renderField).toContain("var<storage, read> needs: NeedsUniforms");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("var<uniform> needs: DenseNeedsUniforms");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("fn bernoulliKLGrad(");
     expect(LEVEL1C_WGSL_SHADERS.renderField).toContain("fn sdRoundedRect(");
     expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).not.toMatch(/\bpow\(/);
@@ -601,9 +612,30 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(ren[27]).toBe(0);
   });
 
-  it("packs NeedsUniforms cleanly as a 12816-byte 16-byte-aligned buffer", () => {
-    expect(NEEDS_UNIFORM_BYTES).toBe(12816);
+  it("packs NeedsUniforms cleanly as a 524304-byte storage buffer and scales dim to 256 at 100k", () => {
+    expect(NEEDS_UNIFORM_BYTES).toBe(524304);
     expect(NEEDS_UNIFORM_BYTES % 16).toBe(0);
+    expect(NEEDS_EXACT_UNIFORM_BYTES).toBe(51216);
+    expect(NEEDS_EXACT_UNIFORM_BYTES).toBeLessThan(65536);
+    expect(NEEDS_EXACT_UNIFORM_BYTES % 16).toBe(0);
+
+    const exact80 = createInitialResourceGrid(4.5, 42, 0, RESOURCE_GRID_EXACT_MAX_DIM);
+    const exactBuf = new Float32Array(NEEDS_EXACT_UNIFORM_FLOATS);
+    packDenseNeedsUniforms(exactBuf, true, exact80, 0.72);
+    expect(exactBuf[0]).toBe(1);
+    expect(exactBuf[1]).toBe(RESOURCE_GRID_EXACT_MAX_DIM);
+    expect(exactBuf[4 + RESOURCE_GRID_EXACT_MAX_CELLS]).toBe(0);
+    const dim24 = recommendedResourceGridDim(24, 0.98, 0);
+    const dim100 = recommendedResourceGridDim(100, 1.5, 0);
+    const dim1k = recommendedResourceGridDim(1_000, 4.5, 0);
+    const dim10k = recommendedResourceGridDim(10_000, 8.26, 0);
+    const dim100k = recommendedResourceGridDim(100_000, 18.48, 0);
+    expect(dim24).toBe(RESOURCE_GRID_DIM);
+    expect(dim100).toBeGreaterThan(dim24);
+    expect(dim1k).toBeGreaterThan(dim100);
+    expect(dim10k).toBeGreaterThan(dim1k);
+    expect(dim100k).toBe(RESOURCE_GRID_MAX_DIM);
+
     const grid = createInitialResourceGrid(0.92);
     const buf = new Float32Array(NEEDS_UNIFORM_FLOATS);
     packNeedsUniforms(buf, true, grid, 0.72);
@@ -616,15 +648,26 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     }
   });
 
-  it("scales 100k WebGPU resource grid across the full arenaRadius with outer-quadrant macro forms", () => {
+  it("scales 100k WebGPU resource grid across the full arenaRadius with outer-quadrant 256x256 macro forms", () => {
     const geom100k = computeGpuScaleGeometry(100_000);
-    const grid = createInitialResourceGrid(geom100k.arenaRadius, 42);
+    const dim100k = recommendedResourceGridDim(100_000, geom100k.arenaRadius, 0);
+    const grid = createInitialResourceGrid(geom100k.arenaRadius, 42, 0, dim100k);
+    expect(grid.dim).toBe(RESOURCE_GRID_MAX_DIM);
     const expectedHalfExt = geom100k.arenaRadius * 1.1;
     expect(grid.halfExtent).toBeCloseTo(expectedHalfExt, 4);
 
+    stepResourceGrid(
+      grid,
+      [{ x: 0, y: 0, work: 0.9 }],
+      0.025,
+      0.72,
+      geom100k.arenaRadius,
+    );
     const buf = new Float32Array(NEEDS_UNIFORM_FLOATS);
     packNeedsUniforms(buf, true, grid, 0.72);
+    expect(buf[1]).toBe(RESOURCE_GRID_MAX_DIM);
     expect(buf[2]).toBeCloseTo(expectedHalfExt, 3);
+    expect(buf[4 + RESOURCE_GRID_MAX_CELLS + RESOURCE_GRID_MAX_CELLS - 1]).toBe(0);
 
     const cellSize = (2 * grid.halfExtent) / grid.dim;
     const outerRadius = 0.5 * geom100k.arenaRadius;

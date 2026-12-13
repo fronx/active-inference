@@ -30,7 +30,8 @@ import { LEVEL1C_TERMS } from "../models/level1cModel.js";
 import {
   MAX_LOCAL_RESOURCE_PIXELS,
   RESOURCE_GRID_DIM,
-  RESOURCE_GRID_VEC4S,
+  RESOURCE_GRID_EXACT_VEC4S,
+  RESOURCE_GRID_MAX_CELLS,
 } from "../models/level1cNeeds.js";
 import {
   emitWgslBodyPairBlocks,
@@ -87,12 +88,30 @@ export const SIM_FLAG_NEEDS_ENABLED = 1 << 10;
 export const WGSL_NEEDS_UNIFORMS = /* wgsl */ `
 struct NeedsUniforms {
   header: vec4<f32>, // enabled (>0.5), dim, halfExtent, etaWorld
-  density: array<vec4<f32>, ${RESOURCE_GRID_VEC4S}>,
-  yieldGrid: array<vec4<f32>, ${RESOURCE_GRID_VEC4S}>,
+  density: array<f32, ${RESOURCE_GRID_MAX_CELLS}>,
+  yieldGrid: array<f32, ${RESOURCE_GRID_MAX_CELLS}>,
 };
 `;
 
 export const WGSL_NEEDS_GRID_READERS = /* wgsl */ `
+fn readNeedsDensity(idx: u32) -> f32 {
+  return needs.density[idx];
+}
+
+fn readNeedsYield(idx: u32) -> f32 {
+  return needs.yieldGrid[idx];
+}
+`;
+
+export const WGSL_DENSE_NEEDS_UNIFORMS = /* wgsl */ `
+struct DenseNeedsUniforms {
+  header: vec4<f32>, // enabled (>0.5), dim (<=80), halfExtent, etaWorld
+  density: array<vec4<f32>, ${RESOURCE_GRID_EXACT_VEC4S}>,
+  yieldGrid: array<vec4<f32>, ${RESOURCE_GRID_EXACT_VEC4S}>,
+};
+`;
+
+export const WGSL_DENSE_NEEDS_GRID_READERS = /* wgsl */ `
 fn readNeedsDensity(idx: u32) -> f32 {
   return needs.density[idx >> 2u][idx & 3u];
 }
@@ -132,14 +151,15 @@ fn computeNeedsPixelReward(dVal: f32, yVal: f32, socialResp: f32) -> f32 {
 }
 
 fn computeNeedsLocalCue(arenaR: f32, x: f32, y: f32) -> f32 {
-  let dim = RESOURCE_GRID_DIM;
+  let dim = max(1u, u32(round(needs.header.y)));
   let dimI = i32(dim);
   let halfExt = max(0.25, needs.header.z);
   let cellSize = (2.0 * halfExt) / f32(dim);
   let gxC = clamp(i32(floor((x + halfExt) / cellSize)), 0, dimI - 1);
   let gyC = clamp(i32(floor((y + halfExt) / cellSize)), 0, dimI - 1);
 
-  let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
+  let dimScale = max(1.0, f32(dim) / f32(RESOURCE_GRID_DIM));
+  let cDist = (NEEDS_DIST_WEIGHT / max(0.6, arenaR)) * dimScale;
   let halfC2 = 0.5 * cDist * cDist;
   let cellW = computeNeedsCellWeight(cellSize, cDist);
 
@@ -206,15 +226,16 @@ fn prepareNeedsStep(
 ) -> NeedsStepMeta {
   var out: NeedsStepMeta;
   let u = clamp(urgency, 0.0, 1.0);
-  out.cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
+  let dim = max(1u, u32(round(needs.header.y)));
+  let dimI = i32(dim);
+  let dimScale = max(1.0, f32(dim) / f32(RESOURCE_GRID_DIM));
+  out.cDist = (NEEDS_DIST_WEIGHT / max(0.6, arenaR)) * dimScale;
   out.kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * u) / out.cDist;
   out.kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u * u;
   out.siteCount = 0u;
   out.intake = 0.0;
   out.seeking = u;
 
-  let dim = RESOURCE_GRID_DIM;
-  let dimI = i32(dim);
   let halfExt = max(0.25, needs.header.z);
   let cellSize = (2.0 * halfExt) / f32(dim);
   let halfC2 = 0.5 * out.cDist * out.cDist;
@@ -1028,7 +1049,7 @@ var<private> RAY_UY: array<f32, 8> = array<f32, 8>(
 @group(0) @binding(4) var<storage, read> cellEnd: array<u32>;
 @group(0) @binding(5) var<storage, read> fieldState: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> fieldGridC: array<f32>;
-@group(0) @binding(7) var<uniform> needs: NeedsUniforms;
+@group(0) @binding(7) var<storage, read> needs: NeedsUniforms;
 
 ${WGSL_NEEDS_GRID_READERS}
 ${WGSL_NEEDS_STEP_HELPERS}
@@ -1743,7 +1764,7 @@ ${WGSL_COLOR_HELPERS}
 
 @group(0) @binding(0) var<uniform> ren: RenderUniforms;
 @group(0) @binding(1) var<storage, read> fieldState: array<vec4<f32>>;
-@group(0) @binding(2) var<uniform> needs: NeedsUniforms;
+@group(0) @binding(2) var<storage, read> needs: NeedsUniforms;
 
 ${WGSL_NEEDS_GRID_READERS}
 
@@ -1944,16 +1965,18 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       col = mix(col, vec3<f32>(0.973, 0.980, 0.988), borderA);
     }
 
-    // Opt-in Needs layer: 40x40 Resource Pixel Grid (emerald soft + amber stubborn)
+    // Opt-in Needs layer: dynamic NxN Resource Pixel Grid (emerald soft + amber stubborn)
     if (needs.header.x > 0.5 && insideArena) {
+      let rDim = max(1u, u32(round(needs.header.y)));
+      let rDimF = f32(rDim);
       let rHalfExt = max(0.25, needs.header.z);
       let spanInv = 1.0 / (2.0 * rHalfExt);
-      let uCell = (wx + rHalfExt) * spanInv * f32(RESOURCE_GRID_DIM);
-      let vCell = (wy + rHalfExt) * spanInv * f32(RESOURCE_GRID_DIM);
-      if (uCell >= 0.0 && uCell < f32(RESOURCE_GRID_DIM) && vCell >= 0.0 && vCell < f32(RESOURCE_GRID_DIM)) {
+      let uCell = (wx + rHalfExt) * spanInv * rDimF;
+      let vCell = (wy + rHalfExt) * spanInv * rDimF;
+      if (uCell >= 0.0 && uCell < rDimF && vCell >= 0.0 && vCell < rDimF) {
         let gx = u32(floor(uCell));
         let gy = u32(floor(vCell));
-        let cellIdx = gy * RESOURCE_GRID_DIM + gx;
+        let cellIdx = gy * rDim + gx;
         let dVal = readNeedsDensity(cellIdx);
         if (abs(dVal) > 0.01) {
           let isStubborn = dVal < 0.0;

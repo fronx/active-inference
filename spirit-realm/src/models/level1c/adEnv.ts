@@ -27,6 +27,7 @@ import {
   type Level1cState,
 } from "./constants.js";
 import {
+  RESOURCE_GRID_DIM,
   RESOURCE_STENCIL_HALF,
   computeNeedsCellWeight,
   computeNeedsKappa,
@@ -251,7 +252,11 @@ export function createLevel1cExprEnv(
     const bounds = computeArenaBounds(P.arenaRadius, P.arenaAspect);
     const needsActive = Boolean(P.needsEnabled) && state.resourceGrid.dim > 0;
     const urgency = needsActive ? clamp(1 - a.vitality, 0, 1) : 0;
-    const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, P.arenaRadius);
+    const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(
+      urgency,
+      P.arenaRadius,
+      state.resourceGrid.dim || RESOURCE_GRID_DIM,
+    );
 
     const vectors: Record<Level1cVectorSymbol, VarVec2 | ReadonlyVec2> = {
       b_i: belief,

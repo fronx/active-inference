@@ -51,9 +51,9 @@ import {
   SIM_FLAG_RECORD_TRAIL,
   WGSL_COLOR_HELPERS,
   WGSL_COMMON_STRUCTS,
-  WGSL_NEEDS_GRID_READERS,
+  WGSL_DENSE_NEEDS_GRID_READERS,
+  WGSL_DENSE_NEEDS_UNIFORMS,
   WGSL_NEEDS_STEP_HELPERS,
-  WGSL_NEEDS_UNIFORMS,
 } from "./level1cShaders.js";
 
 export { AGENT_STRIDE_BYTES, FIELD_CELLS, FIELD_DIM };
@@ -959,7 +959,7 @@ const EXACT_DENSE_SITE_TERMS_WGSL = emitWgslSiteBlocks({
 export const DENSE_STEP_AGENTS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
 ${WGSL_EXACT_STRUCTS}
-${WGSL_NEEDS_UNIFORMS}
+${WGSL_DENSE_NEEDS_UNIFORMS}
 
 ${WGSL_LEVEL1C_CONSTANTS}
 const PI_VAL: f32 = 3.14159265359;
@@ -973,9 +973,9 @@ const PI_VAL: f32 = 3.14159265359;
 @group(0) @binding(6) var<storage, read_write> preTelem: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> fieldState: array<vec4<f32>>;
 @group(0) @binding(8) var<storage, read> hashBuf: array<u32>;
-@group(0) @binding(9) var<uniform> needs: NeedsUniforms;
+@group(0) @binding(9) var<uniform> needs: DenseNeedsUniforms;
 
-${WGSL_NEEDS_GRID_READERS}
+${WGSL_DENSE_NEEDS_GRID_READERS}
 ${WGSL_NEEDS_STEP_HELPERS}
 
 fn readPre(idx: u32) -> AgentPre {

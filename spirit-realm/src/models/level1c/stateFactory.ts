@@ -15,6 +15,7 @@ import { SpatialIndex2D } from "../../../../packages/aif-ts/src/spatial/spatialH
 import {
   createInitialResourceGrid,
   DEFAULT_INITIAL_VITALITY,
+  recommendedResourceGridDim,
   SOLO_INITIAL_VITALITY,
 } from "../level1cNeeds.js";
 import {
@@ -167,7 +168,12 @@ export function createLevel1cState(
     grainPhase1,
     grainPhase2,
     grainPhase3,
-    resourceGrid: createInitialResourceGrid(finalParams.arenaRadius, 42, finalParams.arenaAspect),
+    resourceGrid: createInitialResourceGrid(
+      finalParams.arenaRadius,
+      42,
+      finalParams.arenaAspect,
+      recommendedResourceGridDim(n, finalParams.arenaRadius, finalParams.arenaAspect),
+    ),
     time: 0,
     stepCount: 0,
   };
@@ -260,7 +266,12 @@ export function applyParamsInPlace(
     Boolean(patch.needsEnabled) !== Boolean(prev.needsEnabled)
   ) {
     if (next.needsEnabled) {
-      state.resourceGrid = createInitialResourceGrid(next.arenaRadius, 42, next.arenaAspect);
+      state.resourceGrid = createInitialResourceGrid(
+        next.arenaRadius,
+        42,
+        next.arenaAspect,
+        recommendedResourceGridDim(state.agents.length, next.arenaRadius, next.arenaAspect),
+      );
       const initVit =
         state.agents.length === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
       for (const a of state.agents) {
@@ -276,7 +287,12 @@ export function applyParamsInPlace(
       (nextBounds.maxHalf > curHalfExt * 0.98 ||
         Math.abs(targetHalfExt - curHalfExt) > curHalfExt * 0.25);
     if (patch.arenaRadius !== undefined || aspectOutgrew) {
-      state.resourceGrid = createInitialResourceGrid(next.arenaRadius, 42, next.arenaAspect);
+      state.resourceGrid = createInitialResourceGrid(
+        next.arenaRadius,
+        42,
+        next.arenaAspect,
+        recommendedResourceGridDim(state.agents.length, next.arenaRadius, next.arenaAspect),
+      );
     }
   }
 

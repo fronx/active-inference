@@ -1425,14 +1425,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dGeomExpDy = pre.p0.z;
   let totalBeliefPrec = pre.p0.w;
   let actionAim = pre.p1.y;
-  let localCue = select(0.0, computeNeedsLocalCue(arenaR, x, y), needsEnabled);
-  let vPref = computeNeedsTargetSpeed(
-    pre.p1.x,
-    sim.f8.z * velScale,
-    urgency,
-    localCue,
-    needsEnabled,
-  );
+  let vPref = select(pre.p1.x, pre.p1.x * clamp(1.0 - urgency, 0.0, 1.0), needsEnabled);
   let baseCi = pre.p1.z;
   let effExposure = geomExp * gate;
 
@@ -1621,7 +1614,6 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
   // 10b. Opt-in Needs layer (auto-derived from LEVEL1C_TERMS.needs_foraging)
   var vitalityOut: f32 = 0.0;
   var needsIntake: f32 = 0.0;
-  var needsSeeking: f32 = 0.0;
   if (needsEnabled) {
     var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     var siteY: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
@@ -1643,7 +1635,6 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
     let kappaGNeed = prep.kappaGNeed;
     let siteCount = prep.siteCount;
     needsIntake = prep.intake;
-    needsSeeking = prep.seeking;
 
 ${EXACT_DENSE_SITE_TERMS_WGSL}
 
@@ -1706,7 +1697,7 @@ ${EXACT_DENSE_SITE_TERMS_WGSL}
   let dq = clamp(-dt * sim.f8.y * dFdg, -0.35, 0.35);
   let gateLogitNext = clamp(gateLogit + dq, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
 
-  let effNoiseX = select(0.0, sim.f9.y + select(0.0, NEEDS_SEEKING_NOISE * needsSeeking, needsEnabled), sim.f9.y > 0.0);
+  let effNoiseX = sim.f9.y;
   var ax = -sim.f9.x * acc.dFdx * velScale - 1.15 * acc.dFdvx * velScale + nX1 * effNoiseX * 4.0 * velScale;
   var ay = -sim.f9.x * acc.dFdy * velScale - 1.15 * acc.dFdvy * velScale + nX2 * effNoiseX * 4.0 * velScale;
   let maxAcc = 9.0 * velScale;

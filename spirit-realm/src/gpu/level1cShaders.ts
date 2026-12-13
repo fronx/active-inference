@@ -128,7 +128,6 @@ struct NeedsStepMeta {
   kappaGNeed: f32,
   siteCount: u32,
   intake: f32,
-  seeking: f32,
 };
 
 fn computeNeedsCellWeight(cellSize: f32, cDist: f32) -> f32 {
@@ -139,7 +138,7 @@ fn computeNeedsCellWeight(cellSize: f32, cDist: f32) -> f32 {
 fn computeNeedsPixelReward(dVal: f32, yVal: f32, socialResp: f32) -> f32 {
   let mag = clamp(abs(dVal), 0.0, 1.0);
   if (mag <= 0.01) {
-    return 0.0;
+    return NEEDS_EPISTEMIC_WEIGHT * clamp(yVal, 0.0, 1.0);
   }
   let isStubborn = dVal < 0.0;
   let feas = select(
@@ -148,68 +147,6 @@ fn computeNeedsPixelReward(dVal: f32, yVal: f32, socialResp: f32) -> f32 {
     isStubborn,
   );
   return select(1.0, 1.35, isStubborn) * mag * feas;
-}
-
-fn computeNeedsLocalCue(arenaR: f32, x: f32, y: f32) -> f32 {
-  let dim = max(1u, u32(round(needs.header.y)));
-  let dimI = i32(dim);
-  let halfExt = max(0.25, needs.header.z);
-  let cellSize = (2.0 * halfExt) / f32(dim);
-  let gxC = clamp(i32(floor((x + halfExt) / cellSize)), 0, dimI - 1);
-  let gyC = clamp(i32(floor((y + halfExt) / cellSize)), 0, dimI - 1);
-
-  let dimScale = max(1.0, f32(dim) / f32(RESOURCE_GRID_DIM));
-  let cDist = (NEEDS_DIST_WEIGHT / max(0.6, arenaR)) * dimScale;
-  let halfC2 = 0.5 * cDist * cDist;
-  let cellW = computeNeedsCellWeight(cellSize, cDist);
-
-  let sten = i32(RESOURCE_STENCIL_HALF);
-  let minY = max(0, gyC - sten);
-  let maxY = min(dimI - 1, gyC + sten);
-  let minX = max(0, gxC - sten);
-  let maxX = min(dimI - 1, gxC + sten);
-
-  var cueSum: f32 = 0.0;
-  for (var gy: i32 = minY; gy <= maxY; gy = gy + 1) {
-    let cy = -halfExt + (f32(gy) + 0.5) * cellSize;
-    let dy = y - cy;
-    let rowOff = u32(gy) * dim;
-    for (var gx: i32 = minX; gx <= maxX; gx = gx + 1) {
-      let cellIdx = rowOff + u32(gx);
-      let dVal = readNeedsDensity(cellIdx);
-      if (abs(dVal) <= 0.01) {
-        continue;
-      }
-      let cx = -halfExt + (f32(gx) + 0.5) * cellSize;
-      let dx = x - cx;
-      let yVal = readNeedsYield(cellIdx);
-      let reward = computeNeedsPixelReward(dVal, yVal, 0.0);
-      cueSum = cueSum + cellW * reward * exp(-halfC2 * (dx * dx + dy * dy));
-    }
-  }
-  return clamp(cueSum, 0.0, 1.0);
-}
-
-fn computeNeedsTargetSpeed(
-  baseVPref: f32,
-  cruiseScaled: f32,
-  urgency: f32,
-  localCue: f32,
-  needsEnabled: bool,
-) -> f32 {
-  if (!needsEnabled) {
-    return baseVPref;
-  }
-  let u = clamp(urgency, 0.0, 1.0);
-  let cue = clamp(localCue, 0.0, 1.0);
-  let seeking = u * (1.0 - cue);
-  let seekingSpeed = select(
-    0.0,
-    cruiseScaled * (0.45 + 0.85 * seeking) * min(1.0, seeking * 3.0),
-    seeking > 0.02,
-  );
-  let consummatoryCalm = 1.0 - 0.58 * cue * min(1.0, u * 2.2);
-  return max(baseVPref * consummatoryCalm, seekingSpeed);
 }
 
 fn prepareNeedsStep(
@@ -234,11 +171,9 @@ fn prepareNeedsStep(
   out.kappaGNeed = NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u * u;
   out.siteCount = 0u;
   out.intake = 0.0;
-  out.seeking = u;
 
   let halfExt = max(0.25, needs.header.z);
   let cellSize = (2.0 * halfExt) / f32(dim);
-  let halfC2 = 0.5 * out.cDist * out.cDist;
   let cellW = computeNeedsCellWeight(cellSize, out.cDist);
   let gxC = clamp(i32(floor((x + halfExt) / cellSize)), 0, dimI - 1);
   let gyC = clamp(i32(floor((y + halfExt) / cellSize)), 0, dimI - 1);
@@ -251,7 +186,6 @@ fn prepareNeedsStep(
   let siteWork = (0.35 + 0.65 * clamp(gate, 0.0, 1.0)) * (0.4 + 0.6 * clamp(actionAim, 0.0, 1.0));
 
   var intake: f32 = 0.0;
-  var cueSum: f32 = 0.0;
 
   for (var gy: i32 = minY; gy <= maxY; gy = gy + 1) {
     let cy = -halfExt + (f32(gy) + 0.5) * cellSize;
@@ -260,13 +194,12 @@ fn prepareNeedsStep(
     for (var gx: i32 = minX; gx <= maxX; gx = gx + 1) {
       let cellIdx = rowOff + u32(gx);
       let dVal = readNeedsDensity(cellIdx);
-      if (abs(dVal) <= 0.01) {
+      let yVal = readNeedsYield(cellIdx);
+      if (abs(dVal) <= 0.01 && yVal <= 0.01) {
         continue;
       }
       let cx = -halfExt + (f32(gx) + 0.5) * cellSize;
       let dx = x - cx;
-      let d2 = dx * dx + dy * dy;
-      let yVal = readNeedsYield(cellIdx);
 
       if (out.siteCount < MAX_LOCAL_RESOURCE_PIXELS) {
         (*siteX)[out.siteCount] = cx;
@@ -275,21 +208,19 @@ fn prepareNeedsStep(
         out.siteCount = out.siteCount + 1u;
       }
 
-      let cueR = computeNeedsPixelReward(dVal, yVal, 0.0);
-      cueSum = cueSum + cellW * cueR * exp(-halfC2 * d2);
-
-      let dist = sqrt(d2);
-      if (dist < contactR) {
-        let isStubborn = dVal < 0.0;
-        let falloff = 1.0 - dist / contactR;
-        let gainRate = select(0.44, 0.52, isStubborn);
-        intake = intake + gainRate * yVal * min(1.0, abs(dVal) * 1.4) * (0.25 + 0.75 * falloff) * siteWork;
+      if (abs(dVal) > 0.01) {
+        let dist = hypot(dx, dy);
+        if (dist < contactR) {
+          let isStubborn = dVal < 0.0;
+          let falloff = 1.0 - dist / contactR;
+          let gainRate = select(0.44, 0.52, isStubborn);
+          intake = intake + gainRate * yVal * min(1.0, abs(dVal) * 1.4) * (0.25 + 0.75 * falloff) * siteWork;
+        }
       }
     }
   }
 
   out.intake = min(0.65, intake);
-  out.seeking = u * (1.0 - clamp(cueSum, 0.0, 1.0));
   return out;
 }
 
@@ -1493,14 +1424,8 @@ ${SPARSE_GPU_RSOC_WGSL}
   let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
   let needsEnabled = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
   let urgency = select(0.0, clamp(0.65 - 0.35 * clamp(a.stateTag.x, 0.0, 1.0), 0.25, 0.70), needsEnabled);
-  let localCue = select(0.0, computeNeedsLocalCue(arenaR, x, y), needsEnabled);
-  let vPref = computeNeedsTargetSpeed(
-    sim.f8.z * velScale * actionAim * authJacobian,
-    sim.f8.z * velScale,
-    urgency,
-    localCue,
-    needsEnabled,
-  );
+  let baseVPref = sim.f8.z * velScale * actionAim * authJacobian;
+  let vPref = select(baseVPref, baseVPref * clamp(1.0 - urgency, 0.0, 1.0), needsEnabled);
 
   // 7. Kinetic self-propulsion speed well (auto-derived from LEVEL1C_TERMS)
 ${SPARSE_GPU_LOCAL_SPEED_WGSL}
@@ -1571,7 +1496,6 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
 
   // 10b. Opt-in Needs foraging layer (auto-derived from LEVEL1C_TERMS, scope: "sites")
   var needsIntake: f32 = 0.0;
-  var needsSeeking: f32 = 0.0;
   if (needsEnabled) {
     var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     var siteY: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
@@ -1593,7 +1517,6 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
     let kappaGNeed = prep.kappaGNeed;
     let siteCount = prep.siteCount;
     needsIntake = prep.intake;
-    needsSeeking = prep.seeking;
 ${SPARSE_GPU_SITE_TERMS_WGSL}
   }
 
@@ -1636,7 +1559,7 @@ ${SPARSE_GPU_SITE_TERMS_WGSL}
   let gateLogitNext = clamp(gateLogit + dq, GATE_LOGIT_MIN, GATE_LOGIT_MAX);
 
   // Spatial + velocity action
-  let effNoiseX = select(0.0, sim.f9.y + select(0.0, NEEDS_SEEKING_NOISE * needsSeeking, needsEnabled), sim.f9.y > 0.0);
+  let effNoiseX = sim.f9.y;
   var ax = -sim.f9.x * dFdx * velScale - 1.15 * dFdvx * velScale + nX1 * effNoiseX * 4.0 * velScale;
   var ay = -sim.f9.x * dFdy * velScale - 1.15 * dFdvy * velScale + nX2 * effNoiseX * 4.0 * velScale;
   let maxAcc = 9.0 * velScale;

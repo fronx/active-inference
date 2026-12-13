@@ -48,7 +48,9 @@ export const NEEDS_GATE_URGENCY = 1.6;
 export const NEEDS_STUBBORN_SOCIAL_COEF = 0.75;
 export const NEEDS_INTEROCEPTIVE_ERR = 1.8;
 export const NEEDS_HARVEST_PREC = 6.0;
-export const NEEDS_SEEKING_NOISE = 0.14;
+export const NEEDS_EPISTEMIC_WEIGHT = 0.42;
+export const NEEDS_OBS_CLEAR_RATE = 4.5;
+export const NEEDS_UNCERTAINTY_RECOVER_RATE = 0.04;
 export const NEEDS_REGROW_RATE = 0.008;
 
 export type ResourceSiteKind = 0 | 1; // 0 = soft (solo), 1 = stubborn (team)
@@ -62,6 +64,10 @@ export interface ResourceGrid {
   readonly density: Float32Array;
   /** 0..1 active Hill harvest yield at each pixel */
   readonly yieldGrid: Float32Array;
+  /** 0..1 epistemic novelty/uncertainty per pixel (1 = unexplored, 0 = recently observed) */
+  readonly uncertainty: Float32Array;
+  /** 1 inside active arena bounds, 0 outside */
+  readonly inArena: Uint8Array;
   /** Cumulative resource mass drained */
   harvestWork: number;
 }
@@ -102,21 +108,25 @@ function fbm2D(x: number, y: number, seed: number): number {
 }
 
 /**
- * Expected utility / reward for an individual resource pixel, interlocking social
- * responsiveness with stubborn collective thresholds so coordinated hierarchies
- * mobilize along stubborn seams while solo agents feed on soft emerald pixels.
+ * Expected utility / EFE reward for an individual resource pixel:
+ * - On occupied pixels (`|density| > 0.01`): pragmatic foraging reward, interlocking
+ *   social responsiveness with stubborn collective thresholds.
+ * - On barren/depleted pixels (`|density| <= 0.01`): pure epistemic novelty gain
+ *   `NEEDS_EPISTEMIC_WEIGHT * uncertainty` so unmet need drives deterministic exploration.
  */
 export function computeNeedsPixelReward(
   density: number,
-  yieldVal: number,
+  yieldOrUncertainty: number,
   socialResp: number,
 ): number {
   const mag = clamp(Math.abs(density), 0, 1);
-  if (mag <= 0.01) return 0;
+  if (mag <= 0.01) {
+    return NEEDS_EPISTEMIC_WEIGHT * clamp(yieldOrUncertainty, 0, 1);
+  }
   const isStubborn = density < 0;
   const feas = isStubborn
     ? 0.04 +
-      1.35 * clamp(yieldVal, 0, 1) +
+      1.35 * clamp(yieldOrUncertainty, 0, 1) +
       NEEDS_STUBBORN_SOCIAL_COEF * clamp(socialResp, 0, 1)
     : 1.05;
   return (isStubborn ? 1.35 : 1.0) * mag * feas;
@@ -180,79 +190,6 @@ export function computeNeedsKappa(
     kappaNeed: (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * u) / cDist,
     kappaGNeed: NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u * u,
   };
-}
-
-/**
- * Computes local resource density/yield scent `[0..1]` inside agent `(x, y)`'s
- * finite `7x7` myopic stencil on `grid`.
- */
-export function computeNeedsLocalCue(
-  x: number,
-  y: number,
-  grid: ResourceGrid,
-  arenaRadius: number,
-): number {
-  const dim = grid.dim;
-  const halfExt = Math.max(0.25, grid.halfExtent);
-  const cellSize = (2 * halfExt) / dim;
-  const gxC = clamp(Math.floor((x + halfExt) / cellSize), 0, dim - 1);
-  const gyC = clamp(Math.floor((y + halfExt) / cellSize), 0, dim - 1);
-
-  const dimScale = Math.max(1, dim / RESOURCE_GRID_DIM);
-  const cDist = (NEEDS_DIST_WEIGHT / Math.max(0.6, arenaRadius)) * dimScale;
-  const halfC2 = 0.5 * cDist * cDist;
-  const cellW = computeNeedsCellWeight(cellSize, cDist);
-
-  let cueSum = 0;
-  const minY = Math.max(0, gyC - RESOURCE_STENCIL_HALF);
-  const maxY = Math.min(dim - 1, gyC + RESOURCE_STENCIL_HALF);
-  const minX = Math.max(0, gxC - RESOURCE_STENCIL_HALF);
-  const maxX = Math.min(dim - 1, gxC + RESOURCE_STENCIL_HALF);
-
-  for (let gy = minY; gy <= maxY; gy++) {
-    const cy = -halfExt + (gy + 0.5) * cellSize;
-    const dy = y - cy;
-    const rowOff = gy * dim;
-    for (let gx = minX; gx <= maxX; gx++) {
-      const idx = rowOff + gx;
-      const d = grid.density[idx]!;
-      if (Math.abs(d) <= 0.01) continue;
-      const cx = -halfExt + (gx + 0.5) * cellSize;
-      const dx = x - cx;
-      const reward = computeNeedsPixelReward(d, grid.yieldGrid[idx]!, 0);
-      cueSum += cellW * reward * Math.exp(-halfC2 * (dx * dx + dy * dy));
-    }
-  }
-  return clamp(cueSum, 0, 1);
-}
-
-/**
- * Mark Solms's SEEKING drive: unmet metabolic need (`urgency`) amplified when
- * the local environment offers little resolution (`1 - localCue`).
- */
-export function computeNeedsSeeking(urgency: number, localCue: number): number {
-  return clamp(urgency, 0, 1) * (1 - clamp(localCue, 0, 1));
-}
-
-/**
- * Computes preferred speed blending exploratory SEEKING sweep in barren terrain
- * (`localCue ~ 0`) with consummatory calming on contact (`localCue -> 1`).
- */
-export function computeNeedsTargetSpeed(
-  baseVPref: number,
-  cruiseSpeed: number,
-  urgency: number,
-  localCue: number,
-): number {
-  const u = clamp(urgency, 0, 1);
-  const cue = clamp(localCue, 0, 1);
-  const seeking = u * (1 - cue);
-  const seekingSpeed =
-    seeking > 0.02
-      ? cruiseSpeed * (0.45 + 0.85 * seeking) * Math.min(1, seeking * 3.0)
-      : 0;
-  const consummatoryCalm = 1 - 0.58 * cue * Math.min(1, u * 2.2);
-  return Math.max(baseVPref * consummatoryCalm, seekingSpeed);
 }
 
 /**
@@ -363,6 +300,8 @@ export function createInitialResourceGrid(
     capacity: new Float32Array(totalCells),
     density: new Float32Array(totalCells),
     yieldGrid: new Float32Array(totalCells),
+    uncertainty: new Float32Array(totalCells),
+    inArena: new Uint8Array(totalCells),
     harvestWork: 0,
   };
 
@@ -385,6 +324,8 @@ export function createInitialResourceGrid(
       }
 
       const idx = rowOff + gx;
+      grid.inArena[idx] = 1;
+      grid.uncertainty[idx] = 1.0;
       const u = px / freq;
       const v = py / freq;
       const nSoft = fbm2D(u + 11.3, v - 7.1, seed);
@@ -432,8 +373,9 @@ export function stepResourceGrid(
   const dimScale = Math.max(1, dim / RESOURCE_GRID_DIM);
 
   const beakR = 1.25 * cellSize;
+  const obsR = 2.0 * cellSize;
   const coopR = Math.max(3.0 * cellSize, (0.16 * (Math.max(0.5, arenaRadius) / 0.92)) / dimScale);
-  const coopSpan = Math.min(6, Math.ceil(coopR / cellSize));
+  const coopSpan = Math.min(6, Math.ceil(Math.max(coopR, obsR) / cellSize));
 
   for (let i = 0; i < n; i++) {
     const a = agents[i]!;
@@ -452,11 +394,17 @@ export function stepResourceGrid(
       const rowOff = gy * dim;
       for (let gx = minX; gx <= maxX; gx++) {
         const idx = rowOff + gx;
-        const dVal = grid.density[idx]!;
-        if (Math.abs(dVal) <= 0.01) continue;
         const cx = -halfExt + (gx + 0.5) * cellSize;
         const dx = a.x - cx;
         const dist = Math.hypot(dx, dy);
+        if (dist < obsR && grid.inArena[idx] === 1) {
+          grid.uncertainty[idx] = Math.max(
+            0,
+            grid.uncertainty[idx]! - NEEDS_OBS_CLEAR_RATE * (0.35 + 0.65 * (1 - dist / obsR)) * dt,
+          );
+        }
+        const dVal = grid.density[idx]!;
+        if (Math.abs(dVal) <= 0.01) continue;
         if (dVal > 0) {
           if (dist < beakR) {
             cellWorkScratch[idx]! += a.work * (0.25 + 0.75 * (1 - dist / beakR));
@@ -469,6 +417,9 @@ export function stepResourceGrid(
   }
 
   for (let idx = 0; idx < totalCells; idx++) {
+    if (grid.inArena[idx] === 1 && grid.uncertainty[idx]! < 1) {
+      grid.uncertainty[idx] = Math.min(1, grid.uncertainty[idx]! + NEEDS_UNCERTAINTY_RECOVER_RATE * dt);
+    }
     const capVal = grid.capacity[idx]!;
     if (Math.abs(capVal) <= 0.01) {
       grid.yieldGrid[idx] = 0;
@@ -506,14 +457,18 @@ export function stepResourceGrid(
   }
 }
 
+export type PackableResourceGrid = Omit<ResourceGrid, "uncertainty" | "inArena"> & {
+  readonly uncertainty?: Float32Array;
+};
+
 /**
  * Packs `NeedsUniforms` into a `Float32Array(NEEDS_UNIFORM_FLOATS)` storage buffer for GPU upload:
- * header `(enabled, dim, halfExtent, etaWorld)` + `density[MAX_CELLS]` + `yieldGrid[MAX_CELLS]`.
+ * header `(enabled, dim, halfExtent, etaWorld)` + `density[MAX_CELLS]` + `yieldOrUncertainty[MAX_CELLS]`.
  */
 export function packNeedsUniforms(
   out: Float32Array,
   enabled: boolean,
-  grid: ResourceGrid | null,
+  grid: PackableResourceGrid | null,
   etaWorld: number,
 ): Float32Array {
   if (out.length < NEEDS_UNIFORM_FLOATS) {
@@ -527,7 +482,13 @@ export function packNeedsUniforms(
   out[3] = etaWorld;
   if (enabled && grid) {
     out.set(grid.density, 4);
-    out.set(grid.yieldGrid, 4 + RESOURCE_GRID_MAX_CELLS);
+    const cells = grid.dim * grid.dim;
+    const baseY = 4 + RESOURCE_GRID_MAX_CELLS;
+    const unc = grid.uncertainty;
+    for (let idx = 0; idx < cells; idx++) {
+      out[baseY + idx] =
+        Math.abs(grid.density[idx]!) > 0.01 ? grid.yieldGrid[idx]! : (unc?.[idx] ?? 0);
+    }
   } else {
     out.fill(0, 4);
   }
@@ -541,7 +502,7 @@ export function packNeedsUniforms(
 export function packDenseNeedsUniforms(
   out: Float32Array,
   enabled: boolean,
-  grid: ResourceGrid | null,
+  grid: PackableResourceGrid | null,
   etaWorld: number,
 ): Float32Array {
   if (out.length < NEEDS_EXACT_UNIFORM_FLOATS) {
@@ -556,7 +517,13 @@ export function packDenseNeedsUniforms(
   out[3] = etaWorld;
   if (usable && grid) {
     out.set(grid.density, 4);
-    out.set(grid.yieldGrid, 4 + RESOURCE_GRID_EXACT_MAX_CELLS);
+    const cells = grid.dim * grid.dim;
+    const baseY = 4 + RESOURCE_GRID_EXACT_MAX_CELLS;
+    const unc = grid.uncertainty;
+    for (let idx = 0; idx < cells; idx++) {
+      out[baseY + idx] =
+        Math.abs(grid.density[idx]!) > 0.01 ? grid.yieldGrid[idx]! : (unc?.[idx] ?? 0);
+    }
   } else {
     out.fill(0, 4);
   }

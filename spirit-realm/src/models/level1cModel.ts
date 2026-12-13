@@ -230,7 +230,7 @@ export const LEVEL1C_TERMS = {
   }),
   needs_foraging: exprTerm({
     id: "needs_foraging",
-    label: "Myopic Local-Pixel Expected Free Energy Foraging & Epistemic Gate Drive",
+    label: "Myopic Expected Free Energy SEEK (Pragmatic Foraging & Epistemic Novelty)",
     scope: "sites",
     formula: `
       -kappa_need * sum(s in sites,

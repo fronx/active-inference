@@ -2794,6 +2794,8 @@ export class WebGpuLevel1cEngine {
             capacity: new Float32Array(st.resourceGrid.capacity),
             density: new Float32Array(st.resourceGrid.density),
             yieldGrid: new Float32Array(st.resourceGrid.yieldGrid),
+            uncertainty: new Float32Array(st.resourceGrid.uncertainty),
+            inArena: new Uint8Array(st.resourceGrid.inArena),
             harvestWork: st.resourceGrid.harvestWork,
           }
         : createInitialResourceGrid(this.geom.arenaRadius, this.seed, this.geom.arenaAspect);

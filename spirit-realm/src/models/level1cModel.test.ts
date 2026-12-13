@@ -45,9 +45,6 @@ import {
 } from "./level1cModel.js";
 import {
   computeNeedsKappa,
-  computeNeedsLocalCue,
-  computeNeedsSeeking,
-  computeNeedsTargetSpeed,
   createInitialResourceGrid,
   evalSiteYield,
   NEEDS_FORAGE_HORIZON_FRAC,
@@ -55,6 +52,7 @@ import {
   SOFT_SITE_THRESHOLD,
   STUBBORN_SITE_THRESHOLD,
   stampOrganicPatch,
+  type ResourceGrid,
 } from "./level1cNeeds.js";
 
 const MODELS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -574,7 +572,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       const rtBase = new Level1cRuntime(mBase.state, mBase.energy, () => 0.5);
       const rtExtra = new Level1cRuntime(mExtra.state, mExtra.energy, () => 0.5);
 
-      const dt = 0.01;
+      const dt = 0.001;
       rtBase.step(dt);
       rtExtra.step(dt);
 
@@ -646,7 +644,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
       const rtBase = new Level1cRuntime(mBase.state, mBase.energy, () => 0.5);
       const rtExtra = new Level1cRuntime(mExtra.state, mExtra.energy, () => 0.5);
 
-      const dt = 0.01;
+      const dt = 0.001;
       rtBase.step(dt);
       rtExtra.step(dt);
 
@@ -821,14 +819,30 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     const hungryEntry = Array.from({ length: n }, () => false);
     const exitedSatiated = new Set<number>();
 
+    const localFoodDensity = (x: number, y: number, grid: ResourceGrid) => {
+      const halfExt = grid.halfExtent;
+      const cs = (2 * halfExt) / grid.dim;
+      const gxC = Math.min(grid.dim - 1, Math.max(0, Math.floor((x + halfExt) / cs)));
+      const gyC = Math.min(grid.dim - 1, Math.max(0, Math.floor((y + halfExt) / cs)));
+      let sum = 0;
+      let cnt = 0;
+      for (let gy = Math.max(0, gyC - 1); gy <= Math.min(grid.dim - 1, gyC + 1); gy++) {
+        for (let gx = Math.max(0, gxC - 1); gx <= Math.min(grid.dim - 1, gxC + 1); gx++) {
+          sum += Math.abs(grid.density[gy * grid.dim + gx]!);
+          cnt += 1;
+        }
+      }
+      return cnt > 0 ? sum / cnt : 0;
+    };
+
     for (let s = 0; s < 300; s++) {
       m.step(0.025);
       for (let i = 0; i < n; i++) {
         const a = m.state.agents[i]!;
-        const cue = computeNeedsLocalCue(a.x, a.y, m.state.resourceGrid, m.state.params.arenaRadius);
-        if (cue > 0.45 && a.vitality < 0.85) {
+        const fd = localFoodDensity(a.x, a.y, m.state.resourceGrid);
+        if (fd > 0.25 && a.vitality < 0.85) {
           hungryEntry[i] = true;
-        } else if (cue < 0.15 && hungryEntry[i] && a.vitality > 0.85) {
+        } else if (fd < 0.08 && hungryEntry[i] && a.vitality > 0.85) {
           exitedSatiated.add(i);
           hungryEntry[i] = false;
         }
@@ -844,6 +858,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     grid.capacity.fill(0);
     grid.density.fill(0);
     grid.yieldGrid.fill(0);
+    grid.uncertainty.fill(0);
     stampOrganicPatch(grid, 0.55, 0, 0.14, 0, 1.0);
 
     const nearX = 0.55 - Math.max(0.08, NEEDS_FORAGE_HORIZON_FRAC * 0.92);
@@ -903,12 +918,58 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(grid.capacity[touchedIdx]!).toBe(capBefore);
   });
 
-  it("Solms SEEKING vs. Consummatory drive: barren hunger boosts speed & SEEKING, food contact calms", () => {
-    expect(computeNeedsSeeking(0.7, 0.0)).toBeGreaterThan(0.65);
-    expect(computeNeedsSeeking(0.7, 0.9)).toBeLessThan(0.1);
-    expect(computeNeedsTargetSpeed(0.4, 0.4, 0.7, 0.0)).toBeGreaterThan(
-      computeNeedsTargetSpeed(0.4, 0.4, 0.7, 0.9),
+  it("Pure EFE Epistemic SEEK: barren uncertainty gradient drives deterministic exploration with exact < 1e-6 FD gradients", () => {
+    const mGrad = new Level1cModel({ nAgents: 1, needsEnabled: true, arenaRadius: 0.92 }, 19);
+    const gGrid = mGrad.state.resourceGrid;
+    gGrid.capacity.fill(0);
+    gGrid.density.fill(0);
+    gGrid.yieldGrid.fill(0);
+    gGrid.uncertainty.fill(0);
+    const gCs = (2 * gGrid.halfExtent) / gGrid.dim;
+    for (let gy = 0; gy < gGrid.dim; gy++) {
+      for (let gx = 0; gx < gGrid.dim; gx++) {
+        const px = -gGrid.halfExtent + (gx + 0.5) * gCs;
+        const idx = gy * gGrid.dim + gx;
+        if (px > 0 && gGrid.inArena[idx] === 1) {
+          gGrid.uncertainty[idx] = 1.0;
+        }
+      }
+    }
+    mGrad.configureAgent(0, { x: 0.025, y: 0.025, vx: 0, vy: 0, vitality: 0.25 });
+    mGrad.updateGeometryAndFieldState();
+    const grad = mGrad.evalTermBreakdown(0).terms.find((t) => t.id === "needs_foraging")!.grad!;
+    expect(-grad.dFdx).toBeGreaterThan(0.2);
+
+    const rep = mGrad.verifyAgentGradients(0, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
+    expect(rep.ok, `Epistemic SEEK FD failed: worst=${rep.worstCoord} err=${rep.maxAbsErr}`).toBe(true);
+    expect(rep.maxAbsErr).toBeLessThan(1e-6);
+
+    const mExplore = new Level1cModel(
+      { nAgents: 1, needsEnabled: true, noiseX: 0, noiseB: 0, cruiseSpeed: 0.48 },
+      42,
     );
+    const eGrid = mExplore.state.resourceGrid;
+    eGrid.capacity.fill(0);
+    eGrid.density.fill(0);
+    eGrid.yieldGrid.fill(0);
+    mExplore.configureAgent(0, { x: 0, y: 0, vx: 0, vy: 0, vitality: 0.25 });
+    mExplore.updateGeometryAndFieldState();
+
+    let dist = 0;
+    let px = 0;
+    let py = 0;
+    for (let s = 0; s < 200; s++) {
+      mExplore.step(0.025);
+      const a = mExplore.state.agents[0]!;
+      dist += Math.hypot(a.x - px, a.y - py);
+      px = a.x;
+      py = a.y;
+    }
+    expect(dist).toBeGreaterThan(0.4);
+    const eCs = (2 * eGrid.halfExtent) / eGrid.dim;
+    const ox = Math.min(eGrid.dim - 1, Math.max(0, Math.floor((0 + eGrid.halfExtent) / eCs)));
+    const oy = Math.min(eGrid.dim - 1, Math.max(0, Math.floor((0 + eGrid.halfExtent) / eCs)));
+    expect(eGrid.uncertainty[oy * eGrid.dim + ox]!).toBeLessThan(0.9);
   });
 
   it("preserves exact < 1e-6 FD gradients when ResourceGrid scales to higher dim (128x128)", () => {

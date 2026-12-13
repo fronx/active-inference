@@ -31,20 +31,15 @@ import {
 import { exactBernoulliKLLogitGradW } from "../../../../packages/aif-ts/src/spatial/sparseChannel.js";
 import {
   MAX_LOCAL_RESOURCE_PIXELS,
-  NEEDS_SEEKING_NOISE,
   RESOURCE_STENCIL_HALF,
   computeNeedsAgentWork,
   computeNeedsCellWeight,
   computeNeedsKappa,
   computeNeedsLaplaceTerms,
-  computeNeedsLocalCue,
   computeNeedsPixelReward,
-  computeNeedsSeeking,
-  computeNeedsTargetSpeed,
   createInitialResourceGrid,
   recommendedResourceGridDim,
   stepResourceGrid,
-  type ResourceGrid,
   type SiteGatherSample,
 } from "../level1cNeeds.js";
 import {
@@ -124,17 +119,14 @@ function compileDualDomainJS<TFn extends (...args: never[]) => void>(
   };
 }
 
-/** Shared helper computing target speed with optional Needs hunger mobilization lift. */
+/** Shared helper computing target speed (scaled by vitality when Needs are enabled). */
 export function computeAgentTargetSpeed(
   a: Level1cAgentState,
   P: Level1cParams,
-  grid?: ResourceGrid,
 ): number {
   const baseVPref = P.cruiseSpeed * a.actionAim * a.authJacobian;
-  if (!P.needsEnabled || !grid) return baseVPref;
-  const urgency = clamp(1 - a.vitality, 0, 1);
-  const localCue = computeNeedsLocalCue(a.x, a.y, grid, P.arenaRadius);
-  return computeNeedsTargetSpeed(baseVPref, P.cruiseSpeed, urgency, localCue);
+  if (!P.needsEnabled) return baseVPref;
+  return baseVPref * clamp(a.vitality, 0, 1);
 }
 
 /**
@@ -188,7 +180,6 @@ export class Level1cRuntime {
     dFdy: 0,
     dFdg: 0,
     intake: 0,
-    seeking: 0,
     urgency: 0,
     vitality: 0.78,
   };
@@ -1103,7 +1094,7 @@ export class Level1cRuntime {
       );
       const speechPrec = a.piAuth + (a.piConformity * INV_Z0) * sumKW;
       a.authJacobian = speechPrec > 1e-8 ? a.piAuth / speechPrec : 1.0;
-      a.vPref = computeAgentTargetSpeed(a, P, this.state.resourceGrid);
+      a.vPref = computeAgentTargetSpeed(a, P);
     }
 
     fld.gridC.fill(0);
@@ -1256,7 +1247,7 @@ export class Level1cRuntime {
       a.responsiveness = Math.tanh(a.worldResp + P.wSoc * a.socialResp);
       a.empowerment = clamp(a.actionAim * a.responsiveness, 0, 1);
       a.agencyDeficit = Math.max(0, a.ePref - a.empowerment);
-      a.vPref = computeAgentTargetSpeed(a, P, this.state.resourceGrid);
+      a.vPref = computeAgentTargetSpeed(a, P);
     }
   }
 
@@ -1371,12 +1362,10 @@ export class Level1cRuntime {
       this.state.params.arenaRadius,
       dim,
     );
-    const halfC2 = 0.5 * cDist * cDist;
     const cellW = computeNeedsCellWeight(cellSize, cDist);
     const scratch = this.needsStepScratch;
     zeroCoordAcc(scratch);
     scratch.intake = 0;
-    scratch.seeking = 0;
     scratch.urgency = urgency;
 
     const siteKernels = this.siteKernels;
@@ -1399,7 +1388,6 @@ export class Level1cRuntime {
 
     let siteCount = 0;
     let intake = 0;
-    let cueSum = 0;
 
     for (let gy = minY; gy <= maxY; gy++) {
       const cy = -halfExt + (gy + 0.5) * cellSize;
@@ -1408,29 +1396,29 @@ export class Level1cRuntime {
       for (let gx = minX; gx <= maxX; gx++) {
         const cellIdx = rowOff + gx;
         const dVal = grid.density[cellIdx]!;
-        if (Math.abs(dVal) <= 0.01) continue;
+        const uVal = grid.uncertainty[cellIdx] ?? 0;
+        if (Math.abs(dVal) <= 0.01 && uVal <= 0.01) continue;
         const cx = -halfExt + (gx + 0.5) * cellSize;
         const dx = a.x - cx;
-        const d2 = dx * dx + dy * dy;
         const yVal = grid.yieldGrid[cellIdx]!;
+        const auxVal = Math.abs(dVal) > 0.01 ? yVal : uVal;
 
         if (anySiteEnabled && siteCount < MAX_LOCAL_RESOURCE_PIXELS) {
           this.siteX[siteCount] = cx;
           this.siteY[siteCount] = cy;
-          this.siteReward[siteCount] = cellW * computeNeedsPixelReward(dVal, yVal, a.socialResp);
+          this.siteReward[siteCount] = cellW * computeNeedsPixelReward(dVal, auxVal, a.socialResp);
           siteCount += 1;
         }
 
-        const cueR = computeNeedsPixelReward(dVal, yVal, 0);
-        cueSum += cellW * cueR * Math.exp(-halfC2 * d2);
-
-        const dist = Math.sqrt(d2);
-        if (dist < contactR) {
-          const isStubborn = dVal < 0;
-          const falloff = 1 - dist / contactR;
-          const gainRate = isStubborn ? 0.52 : 0.44;
-          intake +=
-            gainRate * yVal * Math.min(1, Math.abs(dVal) * 1.4) * (0.25 + 0.75 * falloff) * work;
+        if (Math.abs(dVal) > 0.01) {
+          const dist = Math.hypot(dx, dy);
+          if (dist < contactR) {
+            const isStubborn = dVal < 0;
+            const falloff = 1 - dist / contactR;
+            const gainRate = isStubborn ? 0.52 : 0.44;
+            intake +=
+              gainRate * yVal * Math.min(1, Math.abs(dVal) * 1.4) * (0.25 + 0.75 * falloff) * work;
+          }
         }
       }
     }
@@ -1475,7 +1463,6 @@ export class Level1cRuntime {
     }
 
     scratch.intake = intake;
-    scratch.seeking = computeNeedsSeeking(urgency, clamp(cueSum, 0, 1));
     const speedFrac = a.vel.norm() / Math.max(0.08, cruiseSpeed);
     const drain = 0.02 + 0.014 * Math.min(2.0, speedFrac);
     scratch.vitality = clamp(a.vitality + dt * (intake - drain), 0.04, 1.0);
@@ -1830,10 +1817,7 @@ export class Level1cRuntime {
 
       let ax = -P.mobilityX * dFdx - 1.15 * dFdvx;
       let ay = -P.mobilityX * dFdy - 1.15 * dFdvy;
-      const effNoiseX =
-        P.noiseX > 0
-          ? P.noiseX + (P.needsEnabled ? NEEDS_SEEKING_NOISE * this.needsStepScratch.seeking : 0)
-          : 0;
+      const effNoiseX = P.noiseX;
       if (effNoiseX > 0) {
         ax += (this.rng() - 0.5) * 2 * effNoiseX * 4;
         ay += (this.rng() - 0.5) * 2 * effNoiseX * 4;
@@ -2331,10 +2315,7 @@ export class Level1cRuntime {
 
       let ax = -P.mobilityX * dFdx - 1.15 * dFdvx;
       let ay = -P.mobilityX * dFdy - 1.15 * dFdvy;
-      const effNoiseX =
-        P.noiseX > 0
-          ? P.noiseX + (P.needsEnabled ? NEEDS_SEEKING_NOISE * this.needsStepScratch.seeking : 0)
-          : 0;
+      const effNoiseX = P.noiseX;
       if (effNoiseX > 0) {
         ax += (this.rng() - 0.5) * 2 * effNoiseX * 4;
         ay += (this.rng() - 0.5) * 2 * effNoiseX * 4;

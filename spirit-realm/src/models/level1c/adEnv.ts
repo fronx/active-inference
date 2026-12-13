@@ -460,11 +460,13 @@ export function createLevel1cExprEnv(
             for (let gx = minX; gx <= maxX; gx++) {
               const cellIdx = rowOff + gx;
               const d = grid.density[cellIdx]!;
-              if (Math.abs(d) <= 0.01) continue;
+              const unc = grid.uncertainty[cellIdx] ?? 0;
+              if (Math.abs(d) <= 0.01 && unc <= 0.01) continue;
+              const auxVal = Math.abs(d) > 0.01 ? grid.yieldGrid[cellIdx]! : unc;
               const cx = -halfExt + (gx + 0.5) * cellSize;
               out.push({
                 scalars: {
-                  R_s: cellW * computeNeedsPixelReward(d, grid.yieldGrid[cellIdx]!, a.socialResp),
+                  R_s: cellW * computeNeedsPixelReward(d, auxVal, a.socialResp),
                 },
                 vectors: { x_s: { x: cx, y: cy } },
               });

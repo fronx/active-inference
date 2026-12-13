@@ -33,7 +33,8 @@ import {
   computeNeedsCellWeight,
   computeNeedsDistScale,
   computeNeedsPerchPrecision,
-  computeNeedsPixelReward,
+  computeNeedsPixelEpistemicReward,
+  computeNeedsPixelPragmaticReward,
 } from "../level1cNeeds.js";
 import { infoGainPriorLogit } from "./topology.js";
 import { effectiveSpaceRadius, level1cCellAreaWeight, level1cKalmanGain } from "./worldField.js";
@@ -106,7 +107,7 @@ export const LEVEL1C_ENV_SCHEMA = {
       scalars: ["c_other", "lam_g", "den_other", "alpha_other"],
       vectors: ["x_g"],
     },
-    sites: { scalars: ["R_s"], vectors: ["x_s"] },
+    sites: { scalars: ["R_s", "E_s"], vectors: ["x_s"] },
   },
 } as const satisfies ExprEnvSchema;
 
@@ -475,7 +476,8 @@ export function createLevel1cExprEnv(
               const cx = -halfExt + (gx + 0.5) * cellSize;
               out.push({
                 scalars: {
-                  R_s: cellW * computeNeedsPixelReward(d, auxVal, a.socialResp, P.etaW),
+                  R_s: cellW * computeNeedsPixelPragmaticReward(d, auxVal, a.socialResp, P.etaW),
+                  E_s: cellW * computeNeedsPixelEpistemicReward(d, unc),
                 },
                 vectors: { x_s: { x: cx, y: cy } },
               });

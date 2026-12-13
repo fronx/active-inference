@@ -150,16 +150,23 @@ fn evalSiteYieldWgsl(work: f32, threshold: f32, etaWorld: f32) -> f32 {
   return wn / max(wn + kn, 1e-8);
 }
 
-fn computeNeedsPixelReward(dVal: f32, yVal: f32, socialResp: f32, etaW: f32) -> f32 {
+fn computeNeedsPixelPragmatic(dVal: f32, yVal: f32, socialResp: f32, etaW: f32) -> f32 {
   let mag = clamp(abs(dVal), 0.0, 1.0);
   if (mag <= 0.01) {
-    return NEEDS_EPISTEMIC_WEIGHT * clamp(yVal, 0.0, 1.0);
+    return 0.0;
   }
   if (dVal > 0.0) {
     return mag * evalSiteYieldWgsl(1.0, SOFT_SITE_THRESHOLD, etaW);
   }
   let teamYield = evalSiteYieldWgsl(1.0 + 3.0 * clamp(socialResp, 0.0, 1.0), STUBBORN_SITE_THRESHOLD, etaW);
   return mag * max(clamp(yVal, 0.0, 1.0), teamYield);
+}
+
+fn computeNeedsPixelEpistemic(dVal: f32, yVal: f32) -> f32 {
+  if (abs(dVal) <= 0.01) {
+    return NEEDS_EPISTEMIC_WEIGHT * clamp(yVal, 0.0, 1.0);
+  }
+  return 0.0;
 }
 
 fn prepareNeedsStep(
@@ -177,6 +184,7 @@ fn prepareNeedsStep(
   siteX: ptr<function, array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>>,
   siteY: ptr<function, array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>>,
   siteReward: ptr<function, array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>>,
+  siteEpistemic: ptr<function, array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>>,
 ) -> NeedsStepMeta {
   var out: NeedsStepMeta;
   let v = clamp(prevVitality, 0.0, 1.0);
@@ -224,7 +232,8 @@ fn prepareNeedsStep(
       if (out.siteCount < MAX_LOCAL_RESOURCE_PIXELS) {
         (*siteX)[out.siteCount] = cx;
         (*siteY)[out.siteCount] = cy;
-        (*siteReward)[out.siteCount] = cellW * computeNeedsPixelReward(dVal, yVal, socialResp, etaW);
+        (*siteReward)[out.siteCount] = cellW * computeNeedsPixelPragmatic(dVal, yVal, socialResp, etaW);
+        (*siteEpistemic)[out.siteCount] = cellW * computeNeedsPixelEpistemic(dVal, yVal);
         out.siteCount = out.siteCount + 1u;
       }
 
@@ -233,14 +242,14 @@ fn prepareNeedsStep(
         if (dist < contactR) {
           let isStubborn = dVal < 0.0;
           let falloff = 1.0 - dist / contactR;
-          let gainRate = select(0.44, 0.52, isStubborn);
+          let gainRate = select(NEEDS_SOFT_GAIN_RATE, NEEDS_STUBBORN_GAIN_RATE, isStubborn);
           intake = intake + gainRate * yVal * min(1.0, abs(dVal) * 1.4) * (0.25 + 0.75 * falloff) * siteWork;
         }
       }
     }
   }
 
-  out.intake = min(0.65, intake);
+  out.intake = min(NEEDS_MAX_INTAKE_RATE, intake);
   return out;
 }
 `;
@@ -1758,6 +1767,7 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
     var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     var siteY: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     var siteReward: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
+    var siteEpistemic: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     let prep = prepareNeedsStep(
       arenaR,
       prevVitality,
@@ -1773,6 +1783,7 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
       &siteX,
       &siteY,
       &siteReward,
+      &siteEpistemic,
     );
     let cDist = prep.cDist;
     let cV = prep.cV;
@@ -2304,7 +2315,9 @@ fn vs_agents(
 
   // GPU mode passes geomExposure <= 1.0; external CPU mode passes 2.0/4.0/6.0 + morph
   let tagZ = a.stateTag.z;
-  var wingMorph = smoothstep(0.05, 0.24, speed);
+  let renderVelScale = exp(0.55 * log(max(1.0, ren.r1.z)));
+  let speedN = speed / renderVelScale;
+  var wingMorph = smoothstep(0.05, 0.24, speedN);
   var corePx = baseR * (0.88 + 0.30 * emp);
   var ringOut = vec4<f32>(0.0, 0.0, -1.0, agentVit);
   if (tagZ > 1.5) {

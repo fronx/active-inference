@@ -33,13 +33,17 @@ import {
   MAX_LOCAL_RESOURCE_PIXELS,
   NEEDS_BIO_PREC,
   NEEDS_DEAD_VITALITY_EPS,
+  NEEDS_MAX_INTAKE_RATE,
+  NEEDS_SOFT_GAIN_RATE,
+  NEEDS_STUBBORN_GAIN_RATE,
   RESOURCE_STENCIL_HALF,
   computeNeedsAgentWork,
   computeNeedsBioDrive,
   computeNeedsCellWeight,
   computeNeedsDistScale,
   computeNeedsPerchPrecision,
-  computeNeedsPixelReward,
+  computeNeedsPixelEpistemicReward,
+  computeNeedsPixelPragmaticReward,
   createInitialResourceGrid,
   recommendedResourceGridDim,
   stepResourceGrid,
@@ -169,6 +173,7 @@ export class Level1cRuntime {
   private readonly siteX = new Float64Array(MAX_LOCAL_RESOURCE_PIXELS);
   private readonly siteY = new Float64Array(MAX_LOCAL_RESOURCE_PIXELS);
   private readonly siteReward = new Float64Array(MAX_LOCAL_RESOURCE_PIXELS);
+  private readonly siteEpistemic = new Float64Array(MAX_LOCAL_RESOURCE_PIXELS);
   private readonly needsStepScratch = {
     totalF: 0,
     dFdbx: 0,
@@ -346,6 +351,7 @@ export class Level1cRuntime {
       siteX: Float64Array,
       siteY: Float64Array,
       siteR: Float64Array,
+      siteE: Float64Array,
       acc: Level1cRuntime["needsStepScratch"],
     ) => void;
     readonly grad: (
@@ -359,6 +365,7 @@ export class Level1cRuntime {
       siteX: Float64Array,
       siteY: Float64Array,
       siteR: Float64Array,
+      siteE: Float64Array,
       acc: Level1cRuntime["needsStepScratch"],
     ) => void;
   }>;
@@ -737,6 +744,7 @@ export class Level1cRuntime {
       siteX: Float64Array,
       siteY: Float64Array,
       siteR: Float64Array,
+      siteE: Float64Array,
       acc: Level1cRuntime["needsStepScratch"],
     ) => void;
 
@@ -751,6 +759,7 @@ export class Level1cRuntime {
       xs: "siteX[sIdx]",
       ys: "siteY[sIdx]",
       R_s: "siteR[sIdx]",
+      E_s: "siteE[sIdx]",
       c_dist: "cDist",
       c_v: "cV",
       lambda_bio: "lambdaBio",
@@ -779,6 +788,7 @@ export class Level1cRuntime {
               "siteX",
               "siteY",
               "siteR",
+              "siteE",
               "acc",
             ],
             expr: term.expr,
@@ -1431,13 +1441,14 @@ export class Level1cRuntime {
         const cx = -halfExt + (gx + 0.5) * cellSize;
         const dx = a.x - cx;
         const yVal = grid.yieldGrid[cellIdx]!;
-        const auxVal = Math.abs(dVal) > 0.01 ? yVal : uVal;
 
         if (anySiteEnabled && siteCount < MAX_LOCAL_RESOURCE_PIXELS) {
           this.siteX[siteCount] = cx;
           this.siteY[siteCount] = cy;
           this.siteReward[siteCount] =
-            cellW * computeNeedsPixelReward(dVal, auxVal, a.socialResp, this.state.params.etaW);
+            cellW * computeNeedsPixelPragmaticReward(dVal, yVal, a.socialResp, this.state.params.etaW);
+          this.siteEpistemic[siteCount] =
+            cellW * computeNeedsPixelEpistemicReward(dVal, uVal);
           siteCount += 1;
         }
 
@@ -1446,14 +1457,14 @@ export class Level1cRuntime {
           if (dist < contactR) {
             const isStubborn = dVal < 0;
             const falloff = 1 - dist / contactR;
-            const gainRate = isStubborn ? 0.52 : 0.44;
+            const gainRate = isStubborn ? NEEDS_STUBBORN_GAIN_RATE : NEEDS_SOFT_GAIN_RATE;
             intake +=
               gainRate * yVal * Math.min(1, Math.abs(dVal) * 1.4) * (0.25 + 0.75 * falloff) * work;
           }
         }
       }
     }
-    intake = Math.min(0.65, intake);
+    intake = Math.min(NEEDS_MAX_INTAKE_RATE, intake);
 
     if (anySiteEnabled) {
       const P = this.state.params;
@@ -1473,6 +1484,7 @@ export class Level1cRuntime {
             this.siteX,
             this.siteY,
             this.siteReward,
+            this.siteEpistemic,
             scratch,
           );
         } else {
@@ -1487,6 +1499,7 @@ export class Level1cRuntime {
             this.siteX,
             this.siteY,
             this.siteReward,
+            this.siteEpistemic,
             scratch,
           );
         }

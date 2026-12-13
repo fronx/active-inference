@@ -507,7 +507,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     let prevX = startX;
     let prevY = startY;
 
-    for (let s = 0; s < 350; s++) {
+    for (let s = 0; s < 500; s++) {
       model.step(0.025);
       const cur = model.state.agents[0]!;
       expect(Number.isFinite(cur.x)).toBe(true);
@@ -1441,7 +1441,7 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
 
   it("Perching & variational braking: computeNeedsPerchFactor tapers with speed and needs_foraging emits exact < 1e-6 velocity gradients", () => {
     expect(computeNeedsPerchFactor(0, 0.48)).toBe(1);
-    expect(computeNeedsPerchFactor(0.48, 0.48)).toBeLessThan(0.2);
+    expect(computeNeedsPerchFactor(0.48, 0.48)).toBeLessThan(0.05);
     expect(computeNeedsPerchFactor(0.2, 0.48)).toBeGreaterThan(computeNeedsPerchFactor(0.48, 0.48));
 
     const m = new Level1cModel({ nAgents: 1, needsEnabled: true, cruiseSpeed: 0.48 }, 31);
@@ -1462,6 +1462,43 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     const rep = m.verifyAgentGradients(0, { eps: 1e-6, tol: 1e-6, checkPerTerm: true });
     expect(rep.ok, `Perching FD failed: worst=${rep.worstCoord} err=${rep.maxAbsErr}`).toBe(true);
     expect(rep.maxAbsErr).toBeLessThan(1e-6);
+
+    const runTrajectory = (withFood: boolean, clearUnc: boolean, steps: number) => {
+      const mRun = new Level1cModel(
+        { nAgents: 1, needsEnabled: true, cruiseSpeed: 0.48, noiseX: 0, noiseB: 0 },
+        31,
+      );
+      const rg = mRun.state.resourceGrid;
+      rg.capacity.fill(0);
+      rg.density.fill(0);
+      rg.yieldGrid.fill(0);
+      if (clearUnc) rg.uncertainty.fill(0);
+      if (withFood) {
+        stampOrganicPatch(rg, 0, 0, 0.25, 0, 1);
+      }
+      mRun.configureAgent(0, { x: 0, y: 0, vx: 0.4, vy: 0, vitality: 0.45 });
+      for (let stepIdx = 0; stepIdx < steps; stepIdx++) {
+        mRun.step(0.025);
+      }
+      const agent = mRun.state.agents[0]!;
+      return {
+        spd: Math.hypot(agent.vx, agent.vy),
+        x: agent.x,
+        vitality: agent.vitality,
+      };
+    };
+
+    const food15 = runTrajectory(true, true, 15);
+    const cleared15 = runTrajectory(false, true, 15);
+    const food40 = runTrajectory(true, true, 40);
+    const barren120 = runTrajectory(false, false, 120);
+
+    expect(food15.spd).toBeLessThan(0.1);
+    expect(cleared15.spd).toBeGreaterThan(food15.spd * 2);
+    expect(food40.spd).toBeLessThan(0.15);
+    expect(food40.vitality).toBeGreaterThan(0.60);
+    expect(food40.vitality).toBeLessThan(0.85);
+    expect(barren120.spd).toBeGreaterThan(0.2);
   });
 
   it("Pure metabolic starvation: barren agents deplete to vitality = 0, stay dead without respawn, and revive when Needs turns OFF", () => {

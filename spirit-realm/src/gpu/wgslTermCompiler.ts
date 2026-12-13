@@ -108,6 +108,7 @@ export const WGSL_SITE_SYMBOL_MAP: Readonly<Record<string, string>> = {
   xs: "siteX[sIdx]",
   ys: "siteY[sIdx]",
   R_s: "siteReward[sIdx]",
+  E_s: "siteEpistemic[sIdx]",
   c_dist: "cDist",
   c_v: "cV",
   lambda_bio: "lambdaBio",

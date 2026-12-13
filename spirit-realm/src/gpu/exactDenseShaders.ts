@@ -1663,6 +1663,7 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
     var siteX: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     var siteY: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     var siteReward: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
+    var siteEpistemic: array<f32, ${MAX_LOCAL_RESOURCE_PIXELS}>;
     let prep = prepareNeedsStep(
       arenaR,
       prevVitality,
@@ -1678,6 +1679,7 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
       &siteX,
       &siteY,
       &siteReward,
+      &siteEpistemic,
     );
     let cDist = prep.cDist;
     let cV = prep.cV;

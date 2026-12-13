@@ -52,8 +52,11 @@ export const NEEDS_EPISTEMIC_WEIGHT = 0.58;
 export const NEEDS_OBS_CLEAR_RATE = 4.5;
 export const NEEDS_UNCERTAINTY_RECOVER_RATE = 0.015;
 export const NEEDS_REGROW_RATE = 0.008;
-export const NEEDS_PERCH_SPEED_FRAC = 0.50;
-export const NEEDS_PERCH_BRAKE_FRAC = 0.65;
+export const NEEDS_PERCH_SPEED_FRAC = 0.35;
+export const NEEDS_PERCH_BRAKE_FRAC = 0.85;
+export const NEEDS_SOFT_GAIN_RATE = 0.16;
+export const NEEDS_STUBBORN_GAIN_RATE = 0.20;
+export const NEEDS_MAX_INTAKE_RATE = 0.24;
 export const NEEDS_DEAD_VITALITY_EPS = 0.001;
 
 export type ResourceSiteKind = 0 | 1; // 0 = soft (solo), 1 = stubborn (team)
@@ -111,11 +114,41 @@ function fbm2D(x: number, y: number, seed: number): number {
 }
 
 /**
+ * Pragmatic food utility for an individual resource pixel (`|density| > 0.01`),
+ * evaluated by the world's Hill function `evalSiteYield`.
+ */
+export function computeNeedsPixelPragmaticReward(
+  density: number,
+  yieldVal: number,
+  socialResp: number,
+  etaWorld = 0.55,
+): number {
+  const mag = clamp(Math.abs(density), 0, 1);
+  if (mag <= 0.01) {
+    return 0;
+  }
+  if (density > 0) {
+    return mag * evalSiteYield(1, SOFT_SITE_THRESHOLD, etaWorld);
+  }
+  const teamYield = evalSiteYield(1 + 3 * clamp(socialResp, 0, 1), STUBBORN_SITE_THRESHOLD, etaWorld);
+  return mag * Math.max(clamp(yieldVal, 0, 1), teamYield);
+}
+
+/**
+ * Pure epistemic novelty gain (`NEEDS_EPISTEMIC_WEIGHT * uncertainty`) for
+ * barren/depleted resource pixels (`|density| <= 0.01`).
+ */
+export function computeNeedsPixelEpistemicReward(
+  density: number,
+  uncertainty: number,
+): number {
+  return Math.abs(density) <= 0.01 ? NEEDS_EPISTEMIC_WEIGHT * clamp(uncertainty, 0, 1) : 0;
+}
+
+/**
  * Expected utility / EFE reward for an individual resource pixel:
- * - On occupied pixels (`|density| > 0.01`): pragmatic yield evaluated by the
- *   world's own Hill function `evalSiteYield`, interlocking collective teamwork.
- * - On barren/depleted pixels (`|density| <= 0.01`): pure epistemic novelty gain
- *   `NEEDS_EPISTEMIC_WEIGHT * uncertainty` so unmet need drives deterministic exploration.
+ * sum of pragmatic food utility (`computeNeedsPixelPragmaticReward`) and
+ * barren epistemic novelty gain (`computeNeedsPixelEpistemicReward`).
  */
 export function computeNeedsPixelReward(
   density: number,
@@ -123,15 +156,10 @@ export function computeNeedsPixelReward(
   socialResp: number,
   etaWorld = 0.55,
 ): number {
-  const mag = clamp(Math.abs(density), 0, 1);
-  if (mag <= 0.01) {
-    return NEEDS_EPISTEMIC_WEIGHT * clamp(yieldOrUncertainty, 0, 1);
-  }
-  if (density > 0) {
-    return mag * evalSiteYield(1, SOFT_SITE_THRESHOLD, etaWorld);
-  }
-  const teamYield = evalSiteYield(1 + 3 * clamp(socialResp, 0, 1), STUBBORN_SITE_THRESHOLD, etaWorld);
-  return mag * Math.max(clamp(yieldOrUncertainty, 0, 1), teamYield);
+  return (
+    computeNeedsPixelPragmaticReward(density, yieldOrUncertainty, socialResp, etaWorld) +
+    computeNeedsPixelEpistemicReward(density, yieldOrUncertainty)
+  );
 }
 
 /**

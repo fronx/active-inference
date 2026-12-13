@@ -242,8 +242,9 @@ export const LEVEL1C_TERMS = {
     formula: `
       -lambda_bio * g_i * (
         U_seek
-        + (1 / c_dist) * ((1 - beta_perch) + beta_perch * exp(-0.5 * c_v * c_v * ||v_i||^2)) * sum(s in sites,
-          R_s * exp(-0.5 * c_dist * c_dist * ||x_i - x_s||^2)
+        + sum(s in sites,
+          ((1 / c_dist) * (R_s + E_s) + beta_perch * R_s * exp(-0.5 * c_v * c_v * ||v_i||^2))
+          * exp(-0.5 * c_dist * c_dist * ||x_i - x_s||^2)
         )
       )
     `,

@@ -355,6 +355,8 @@ function hoverKey(t: RealmHoverTarget | null): string {
       return `agent:${t.id}`;
     case "edge":
       return `edge:${t.from}:${t.to}`;
+    case "site":
+      return `site:${t.id}`;
     case "reality":
       return "reality";
   }

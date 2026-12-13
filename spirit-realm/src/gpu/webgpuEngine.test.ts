@@ -237,6 +237,7 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
       conformityPressure: 0.68,
       agencyDrive: 0.77,
       terrainMode: "pockets_and_basins",
+      needsEnabled: false,
       loopEnabled: true,
     };
     const patch = didacticControlsToLevel1cPatch(controls);

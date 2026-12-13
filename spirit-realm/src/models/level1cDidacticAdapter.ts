@@ -899,6 +899,7 @@ export class Level1cDidacticController {
         conformityPressure: a.conformityPressure + (b.conformityPressure - a.conformityPressure) * s,
         agencyDrive: a.agencyDrive + (b.agencyDrive - a.agencyDrive) * s,
         terrainMode: s < 0.15 ? a.terrainMode : b.terrainMode,
+        needsEnabled: s < 0.15 ? a.needsEnabled : b.needsEnabled,
         loopEnabled: true,
       };
       this.setControls(blended, false);

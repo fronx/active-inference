@@ -102,6 +102,10 @@ interface Level1cMetricsSnapshot {
   followerEmpowerment: number;
   meanAgreeDist: number;
   meanDisagreeDist: number;
+  nearTrustAmbiguity: number;
+  nearCrispTrustFrac: number;
+  nearInTrust: number;
+  nearOutTrust: number;
   inTrust: Float64Array;
   outTrust: Float64Array;
 }
@@ -146,6 +150,13 @@ function computeLevel1cMetrics(model: Level1cModel): Level1cMetricsSnapshot {
   let agreeN = 0;
   let disD = 0;
   let disN = 0;
+  let ambSum = 0;
+  let nearCount = 0;
+  let crispCount = 0;
+  let nearInSum = 0;
+  let nearInCount = 0;
+  let nearOutSum = 0;
+  let nearOutCount = 0;
   const inTrust = new Float64Array(N);
   const outTrust = new Float64Array(N);
 
@@ -160,13 +171,24 @@ function computeLevel1cMetrics(model: Level1cModel): Level1cMetricsSnapshot {
       const b = agents[j]!;
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       const K = Math.exp(-(d * d) * inv2rs2);
+      const bDist = Math.hypot(a.bx - b.bx, a.by - b.by);
       if (K > 0.15) {
         kS += K;
         outS += KW[i * N + j]!;
         inS += KW[j * N + i]!;
+        const w = W[i * N + j]!;
+        ambSum += w * (1 - w);
+        nearCount += 1;
+        if (w < 0.15 || w > 0.85) crispCount += 1;
+        if (bDist < 0.45) {
+          nearInSum += w;
+          nearInCount += 1;
+        } else if (bDist > 0.9) {
+          nearOutSum += w;
+          nearOutCount += 1;
+        }
       }
       if (j > i) {
-        const bDist = Math.hypot(a.bx - b.bx, a.by - b.by);
         if (bDist < 0.45) {
           agreeD += d;
           agreeN += 1;
@@ -317,6 +339,10 @@ function computeLevel1cMetrics(model: Level1cModel): Level1cMetricsSnapshot {
     followerEmpowerment,
     meanAgreeDist: agreeN > 0 ? agreeD / agreeN : 0,
     meanDisagreeDist: disN > 0 ? disD / disN : 0,
+    nearTrustAmbiguity: nearCount > 0 ? ambSum / nearCount : 0,
+    nearCrispTrustFrac: nearCount > 0 ? crispCount / nearCount : 0,
+    nearInTrust: nearInCount > 0 ? nearInSum / nearInCount : 0,
+    nearOutTrust: nearOutCount > 0 ? nearOutSum / nearOutCount : 0,
     inTrust,
     outTrust,
   };
@@ -420,7 +446,7 @@ function runCanonicalCheck(
   }
 
   if (checkId === "binary_tribes") {
-    // Uniform neutral grain so +/- e_1 binary polarization & spatial segregation emerge socially
+    // Rotationally invariant Us-vs-Everyone-Else sectarian polarization across 3+ 2D tribes
     const model = new Level1cModel(
       {
         ...BASE_LEVEL1C_CHECK_PARAMS,
@@ -454,22 +480,19 @@ function runCanonicalCheck(
     }
     const avgAln = alnSum / alnN;
     const m = computeLevel1cMetrics(model);
-    const meanAbsBy =
-      model.state.agents.reduce((s, a) => s + Math.abs(a.by), 0) / model.state.agents.length;
-    const minBx = Math.min(...model.state.agents.map((a) => a.bx));
-    const maxBx = Math.max(...model.state.agents.map((a) => a.bx));
+    const trustGap = m.nearInTrust - m.nearOutTrust;
     const passed =
       m.clusterCount >= 2 &&
-      m.dimensionality < 0.08 &&
-      m.globalConsensus < 0.65 &&
-      meanAbsBy < 0.1 &&
-      minBx < -0.55 &&
-      maxBx > 0.55 &&
-      m.meanDisagreeDist > m.meanAgreeDist + 0.65 &&
+      m.dimensionality > 0.14 &&
+      m.globalConsensus < 0.8 &&
+      m.nearTrustAmbiguity < 0.14 &&
+      m.nearCrispTrustFrac > 0.45 &&
+      trustGap > 0.55 &&
+      m.meanDisagreeDist > m.meanAgreeDist + 0.44 &&
       avgAln > 0.6;
     return {
       passed,
-      detail: `c=${m.clusterCount} dim=${m.dimensionality.toFixed(2)} cons=${m.globalConsensus.toFixed(2)} |by|=${meanAbsBy.toFixed(2)} bx=[${minBx.toFixed(2)},${maxBx.toFixed(2)}] sep=${(m.meanDisagreeDist - m.meanAgreeDist).toFixed(2)} aln=${avgAln.toFixed(2)}`,
+      detail: `c=${m.clusterCount} dim=${m.dimensionality.toFixed(2)} cons=${m.globalConsensus.toFixed(2)} amb=${m.nearTrustAmbiguity.toFixed(3)} crisp=${m.nearCrispTrustFrac.toFixed(2)} gap=${trustGap.toFixed(2)} sep=${(m.meanDisagreeDist - m.meanAgreeDist).toFixed(2)} aln=${avgAln.toFixed(2)}`,
     };
   }
 

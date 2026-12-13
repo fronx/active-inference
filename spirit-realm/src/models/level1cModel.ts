@@ -44,8 +44,6 @@ import {
   BELIEF_BOUND_K,
   BELIEF_BOUND_R,
   BETA_OCC,
-  BIN_K,
-  BIN_M,
   BODY_K,
   GATE_LOGIT_MAX,
   GATE_LOGIT_MIN,
@@ -261,11 +259,16 @@ export const LEVEL1C_TERMS = {
   }),
   binary_worldview: exprTerm({
     id: "binary_worldview",
-    label: "Optional Binary Either-Or Worldview Prior",
-    scope: "local",
+    label: "Us-vs-Everyone-Else Binary Trust & Out-Group Rejection Prior",
+    scope: "peer",
     zeroGuard: "g_bin",
-    constants: { k: BIN_K, m: BIN_M },
-    formula: `g_bin * (0.5 * b_i.x^2 - (m / k) * logCosh(k * b_i.x) + 0.75 * b_i.y^2)`,
+    constants: { alpha_bin: 2.4, beta_out: 0.75 },
+    formula: `
+      (g_bin / Z_0) * sum(j in peers,
+        let E_b = 0.5 * pi_bms * ||b_i - s_j||^2;
+        K_ij * (alpha_bin * W_ij * (1 - W_ij) + beta_out * (1 - W_ij) * welsch(E_b))
+      )
+    `,
   }),
 } as const;
 

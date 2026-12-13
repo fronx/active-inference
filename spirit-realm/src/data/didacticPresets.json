@@ -60,7 +60,7 @@
     {
       "id": "tribes",
       "label": "Tribes",
-      "summary": "Two rival belief camps dividing terrain and defending opposing ground.",
+      "summary": "Rival belief tribes with binary us-vs-everyone-else trust dividing terrain and shunning out-groups.",
       "basePresetId": "territorial_competition",
       "warmupSteps": 24
     },
@@ -172,7 +172,7 @@
     },
     "binary": {
       "key": "binary",
-      "label": "Snap into either-or poles",
+      "label": "Snap into us-vs-all tribes",
       "clearSelection": true,
       "targetControls": { "binaryThinking": 0.9, "disagreementSensitivity": 0.72 },
       "duration": 1.4

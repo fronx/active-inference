@@ -172,10 +172,12 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).toContain("Auto-derived from LEVEL1C_TERMS.world_likelihood");
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS via compileExpr.ts");
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.social_belief_bms");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.binary_worldview (peers)");
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.body_space_arena");
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("Auto-derived from LEVEL1C_TERMS.agency_empowerment");
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).toContain("needs_foraging");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS via compileExpr.ts");
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.binary_worldview (peers)");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.world_likelihood");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.body_space_arena");
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).toContain("Auto-derived from LEVEL1C_TERMS.agency_empowerment");

@@ -1634,7 +1634,7 @@ export const LEVEL_1C_LOO_MATRIX: readonly LooAblationRow[] = [
     id: "kRing",
     label: "Conviction Ring k_ring = 0",
     tier: "T2_EXPLICIT_PRIOR",
-    brokenPhenomena: ["plurality_2d"],
+    brokenPhenomena: ["plurality_2d", "binary_tribes"],
   },
   {
     id: "gBinary",

@@ -1211,4 +1211,206 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     }
     expect(extraCornerCells).toBeGreaterThan(0);
   });
+
+  it("Us-vs-Everyone-Else binary_worldview (gBinary > 0): exact < 1e-6 FD across all 10 coords including W, crisp 0/1 trust snapping, physical out-group separation, and 3+ 2D tribes without 1D collapse", () => {
+    const baseCfg = {
+      nAgents: 24,
+      presetLayout: "default" as const,
+      senseRadius: 0.36,
+      bodyRadius: 0.145,
+      arenaRadius: 0.92,
+      piBms: 14.0,
+      c0: 0.78,
+      eOut: 1.2,
+      sigmaSoc2: 2.2,
+      piConformity: 0.5,
+      piAuth: 1.2,
+      piSelf: 0.42,
+      priorLearnRate: 0.04,
+      kRing: 1.4,
+      gBinary: 2.2,
+      piWorld: 0.08,
+      worldRadius: 0.22,
+      etaW: 1.38,
+      terrainMode: "uniform" as const,
+      lambdaBase: 0.9,
+      envGrainMode: "uniform" as const,
+      envAmp: 0.08,
+      cruiseSpeed: 0.38,
+      velAlign: 4.5,
+      mobilityX: 0.55,
+      noiseX: 0.015,
+      noiseB: 0.14,
+    };
+
+    const mBin = new Level1cModel(baseCfg, 42);
+    const mNoBin = new Level1cModel({ ...baseCfg, gBinary: 0 }, 42);
+
+    for (let k = 0; k < 400; k++) {
+      mBin.step(0.025);
+      mNoBin.step(0.025);
+    }
+
+    // 1. Exact < 1e-6 FD gradients across all 10 coordinate groups (including W_ij for peer-scoped binary_worldview)
+    const coordPrefixes = new Set<string>();
+    for (const agentId of [0, 7, 15]) {
+      const rep = mBin.verifyAgentGradients(agentId, {
+        eps: 1e-6,
+        tol: 1e-6,
+        checkPerTerm: true,
+        includeTrust: true,
+      });
+      expect(
+        rep.ok,
+        `binary_worldview FD failed on agent ${agentId}: worst=${rep.worstCoord} err=${rep.maxAbsErr}`,
+      ).toBe(true);
+      expect(rep.maxAbsErr).toBeLessThan(1e-6);
+      const binTerm = rep.termReports!.find((t) => t.termId === "binary_worldview")!;
+      expect(binTerm.ok).toBe(true);
+      expect(binTerm.maxAbsErr).toBeLessThan(1e-6);
+      for (const c of rep.coords) {
+        if (c.name.startsWith("W[")) coordPrefixes.add("W");
+        else coordPrefixes.add(c.name.slice(c.name.lastIndexOf(".") + 1));
+      }
+    }
+    expect(Array.from(coordPrefixes).sort()).toEqual([
+      "W",
+      "bx",
+      "by",
+      "g",
+      "sx",
+      "sy",
+      "vx",
+      "vy",
+      "x",
+      "y",
+    ]);
+
+    // 2. Measure 2D dimensionality, cluster count, crisp 0/1 trust snapping, and out-group spatial separation
+    const analyze = (m: Level1cModel) => {
+      const agents = m.state.agents;
+      const N = agents.length;
+      const P = m.state.params;
+      const W = m.state.channel!.weights;
+      const inv2rs2 = 1 / (2 * P.senseRadius * P.senseRadius);
+      const KW = new Float64Array(N * N);
+
+      let meanBx = 0;
+      let meanBy = 0;
+      for (let i = 0; i < N; i++) {
+        meanBx += agents[i]!.bx;
+        meanBy += agents[i]!.by;
+        for (let j = 0; j < N; j++) {
+          if (i === j) continue;
+          const d2 = (agents[i]!.x - agents[j]!.x) ** 2 + (agents[i]!.y - agents[j]!.y) ** 2;
+          KW[i * N + j] = Math.exp(-d2 * inv2rs2) * W[i * N + j]!;
+        }
+      }
+      meanBx /= N;
+      meanBy /= N;
+
+      let covXX = 0;
+      let covXY = 0;
+      let covYY = 0;
+      for (let i = 0; i < N; i++) {
+        const dx = agents[i]!.bx - meanBx;
+        const dy = agents[i]!.by - meanBy;
+        covXX += dx * dx;
+        covXY += dx * dy;
+        covYY += dy * dy;
+      }
+      covXX /= N;
+      covXY /= N;
+      covYY /= N;
+      const tr = covXX + covYY;
+      const disc = Math.sqrt(Math.max(0, (covXX - covYY) ** 2 + 4 * covXY * covXY));
+      const lam1 = 0.5 * (tr + disc);
+      const lam2 = 0.5 * Math.max(0, tr - disc);
+      const dimensionality = lam1 > 0.03 ? Math.min(1, Math.max(0, lam2 / lam1)) : 0;
+
+      let ambNear = 0;
+      let nNear = 0;
+      let inSum = 0;
+      let inN = 0;
+      let outSum = 0;
+      let outN = 0;
+      let agreeD = 0;
+      let agreeN = 0;
+      let disD = 0;
+      let disN = 0;
+      for (let i = 0; i < N; i++) {
+        const a = agents[i]!;
+        for (let j = 0; j < N; j++) {
+          if (i === j) continue;
+          const b = agents[j]!;
+          const w = W[i * N + j]!;
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          const K = Math.exp(-(d * d) * inv2rs2);
+          const bDist = Math.hypot(a.bx - b.bx, a.by - b.by);
+          if (K > 0.15) {
+            ambNear += w * (1 - w);
+            nNear += 1;
+            if (bDist < 0.45) {
+              inSum += w;
+              inN += 1;
+            } else if (bDist > 0.9) {
+              outSum += w;
+              outN += 1;
+            }
+          }
+          if (j > i) {
+            if (bDist < 0.45) {
+              agreeD += d;
+              agreeN += 1;
+            } else if (bDist > 0.9) {
+              disD += d;
+              disN += 1;
+            }
+          }
+        }
+      }
+
+      const vis = new Uint8Array(N);
+      let clusterCount = 0;
+      for (let i = 0; i < N; i++) {
+        if (vis[i]) continue;
+        const q = [i];
+        vis[i] = 1;
+        let sz = 0;
+        while (q.length > 0) {
+          const u = q.pop()!;
+          sz += 1;
+          for (let v = 0; v < N; v++) {
+            if (!vis[v] && u !== v && 0.5 * (KW[u * N + v]! + KW[v * N + u]!) > 0.22) {
+              vis[v] = 1;
+              q.push(v);
+            }
+          }
+        }
+        if (sz >= 2) clusterCount += 1;
+      }
+
+      return {
+        clusterCount,
+        dimensionality,
+        ambNear: nNear > 0 ? ambNear / nNear : 0,
+        inTrust: inN > 0 ? inSum / inN : 0,
+        outTrust: outN > 0 ? outSum / outN : 0,
+        spatialSep: (disN > 0 ? disD / disN : 0) - (agreeN > 0 ? agreeD / agreeN : 0),
+      };
+    };
+
+    const sBin = analyze(mBin);
+    const sNoBin = analyze(mNoBin);
+    const meanAbsBy =
+      mBin.state.agents.reduce((s, a) => s + Math.abs(a.by), 0) / mBin.state.agents.length;
+
+    expect(sBin.clusterCount).toBeGreaterThanOrEqual(3);
+    expect(sBin.dimensionality).toBeGreaterThan(0.12);
+    expect(meanAbsBy).toBeGreaterThan(0.15);
+    expect(sBin.ambNear).toBeLessThan(0.14);
+    expect(sBin.ambNear).toBeLessThan(sNoBin.ambNear * 0.65);
+    expect(sBin.inTrust - sBin.outTrust).toBeGreaterThan(0.55);
+    expect(sBin.spatialSep).toBeGreaterThan(0.44);
+  });
 });

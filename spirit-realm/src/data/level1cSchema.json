@@ -225,13 +225,14 @@
   {
     "key": "gBinary",
     "kind": "number",
-    "label": "Binary Well (g_bin)",
+    "label": "Us-vs-Everyone-Else Prior (g_bin)",
     "group": "Regime Priors",
     "min": 0,
     "max": 3.0,
     "step": 0.1,
-    "leftHint": "Isotropic 2D",
-    "rightHint": "Either-Or Tribes",
+    "leftHint": "Nuanced Trust",
+    "rightHint": "Us vs. All Tribes",
+    "description": "Rotationally invariant relational binary trust & out-group rejection prior: snaps trust W_ij toward 0 or 1 and drives ideological & spatial avoidance of all out-groups without collapsing 2D belief space.",
     "provenance": "T2_REGIME_PRIOR"
   },
   {

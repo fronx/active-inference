@@ -1051,8 +1051,8 @@ export function RealmCanvas({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.strokeStyle = snap.binaryActive ? "rgba(251, 113, 133, 0.42)" : "rgba(148, 163, 184, 0.16)";
-      ctx.lineWidth = snap.binaryActive ? 1.6 : 1.0;
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+      ctx.lineWidth = 1.0;
       ctx.beginPath();
       ctx.moveTo(ox - unitR * 1.24, oy);
       ctx.lineTo(ox + unitR * 1.24, oy);
@@ -1078,9 +1078,9 @@ export function RealmCanvas({
       ctx.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
       ctx.fillStyle = "rgba(148, 163, 184, 0.65)";
       ctx.textAlign = "left";
-      ctx.fillText(snap.binaryActive ? "+e₁ (Pole A)" : "+b₁", ox + unitR * 1.26, oy + 3);
+      ctx.fillText("+b₁", ox + unitR * 1.26, oy + 3);
       ctx.textAlign = "right";
-      ctx.fillText(snap.binaryActive ? "−e₁ (Pole B)" : "−b₁", ox - unitR * 1.26, oy + 3);
+      ctx.fillText("−b₁", ox - unitR * 1.26, oy + 3);
       ctx.textAlign = "center";
       ctx.fillText("+b₂", ox, oy - unitR * 1.19);
       ctx.fillText("−b₂", ox, oy + unitR * 1.24);

@@ -327,7 +327,7 @@ export function addAgentsToState(
 export function triggerDidacticEventOnState(
   state: Level1cState,
   runtime: Level1cRuntime,
-  rng: () => number,
+  _rng: () => number,
   setParamsInPlace: (patch: Partial<Level1cParams>) => void,
   kind: "wedge" | "expose_apex",
 ): { readonly focalId: number | null; readonly patchUpdated: boolean } {
@@ -336,17 +336,11 @@ export function triggerDidacticEventOnState(
   if (n === 0) return { focalId: null, patchUpdated: false };
 
   if (kind === "wedge") {
-    const binary = state.params.gBinary > 0.35;
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
-      if (binary) {
-        const sign = a.x >= 0 ? 1 : -1;
-        a.belief.set(sign * 0.85, (rng() - 0.5) * 0.14);
-      } else {
-        const k = i % 3;
-        const ang = (k * 2 * Math.PI) / 3 + 0.2;
-        a.belief.set(Math.cos(ang) * 0.82, Math.sin(ang) * 0.82);
-      }
+      const k = i % 3;
+      const ang = (k * 2 * Math.PI) / 3 + 0.2;
+      a.belief.set(Math.cos(ang) * 0.82, Math.sin(ang) * 0.82);
       a.anchor.copy(a.belief);
       a.speech.copy(a.belief);
     }

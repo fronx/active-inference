@@ -79,8 +79,8 @@ function drawBeliefPip(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  ctx.strokeStyle = snap.binaryActive ? "rgba(251, 113, 133, 0.45)" : "rgba(148, 163, 184, 0.16)";
-  ctx.lineWidth = snap.binaryActive ? 1.4 : 0.9;
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+  ctx.lineWidth = 0.9;
   ctx.beginPath();
   ctx.moveTo(cx - unitR * 1.18, cy);
   ctx.lineTo(cx + unitR * 1.18, cy);
@@ -110,9 +110,9 @@ function drawBeliefPip(
   ctx.font = "600 8.5px ui-monospace, SFMono-Regular, monospace";
   ctx.fillStyle = "rgba(148, 163, 184, 0.58)";
   ctx.textAlign = "right";
-  ctx.fillText(snap.binaryActive ? "+e₁" : "+b₁", w - 6, cy - 4);
+  ctx.fillText("+b₁", w - 6, cy - 4);
   ctx.textAlign = "left";
-  ctx.fillText(snap.binaryActive ? "−e₁" : "−b₁", 6, cy - 4);
+  ctx.fillText("−b₁", 6, cy - 4);
   ctx.restore();
 
   const { agents, edges, metrics } = snap;

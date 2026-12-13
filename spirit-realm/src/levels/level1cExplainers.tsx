@@ -276,12 +276,13 @@ export function buildLevel1cExplainer(
 
     case "binary":
       return {
-        title: "Black-and-white thinking",
+        title: "Black-and-white thinking (Us vs. everyone else)",
         plain: [
-          "Beliefs live on an isotropic 2D plane where any hue and nuance is possible. Raising this setting turns on a double-well regime prior along one axis, pulling beliefs into two opposing poles.",
+          "Rather than collapsing everyone onto a single left-right axis, this rotationally invariant relational prior lets arbitrarily many distinct groups practice binary thinking: 'we are the good ones, everyone else is the bad ones to stay away from.'",
+          "The concave α_bin W_ij(1 − W_ij) term destabilizes lukewarm middle-ground trust toward crisp 0 or 1, while β_out(1 − W_ij) welsch(E_b) sharpens ideological and spatial avoidance against all out-groups without sacrificing 2D belief diversity.",
         ],
-        low: "Nuanced 2D pluralism: beliefs can explore 360° around the conviction ring.",
-        high: "Either-or polarization: middle ground destabilizes and camps lock into ±e₁.",
+        low: "Nuanced relational trust: intermediate trust weights persist and diverse 2D views coexist smoothly.",
+        high: "Us-vs-everyone-else polarization: trust snaps toward 0 or 1 and 3+ distinct tribes physically and ideologically separate from all out-groups.",
         liveDiagram: (
           <BeliefCompass2DSvg
             snapshot={snapshot}
@@ -296,16 +297,24 @@ export function buildLevel1cExplainer(
             <>
               <MVar v="F" sub="bin" />
               <MOp>=</MOp>
-              <MVar v="g" sub="bin" />
-              (<MFrac num="1" den="2" compact /><MVar v="b" sub="x" sup="2" /><MOp>−</MOp><MFrac num="m" den="k" compact /><MOp>ln cosh</MOp>(k<MVar v="b" sub="x" />)<MOp>+</MOp><MFrac num="3" den="4" compact /><MVar v="b" sub="y" sup="2" />)
+              <MFrac num={<MVar v="g" sub="bin" />} den={<MVar v="Z" sub="0" />} compact />
+              <MOp>Σ</MOp>
+              <MVar v="K" sub="ij" />
+              [
+              <MVar v="α" sub="bin" />
+              <MVar v="W" sub="ij" />(1<MOp>−</MOp><MVar v="W" sub="ij" />)
+              <MOp>+</MOp>
+              <MVar v="β" sub="out" />(1<MOp>−</MOp><MVar v="W" sub="ij" />)
+              (1<MOp>−</MOp><MOp>exp</MOp>(<MOp>−</MOp><MVar v="E" sub="b" />))
+              ]
             </>
           ),
           symbols: [
-            { sym: <MVar v="g" sub="bin" />, meaning: "Strength of the double-well prior.", now: (p.gBinary ?? 0).toFixed(2) },
-            { sym: <MVar v="b" sub="x" />, meaning: "Primary polarized axis (±0.88 attractor)." },
-            { sym: <MVar v="b" sub="y" />, meaning: "Orthogonal nuance squeezed toward 0." },
+            { sym: <MVar v="g" sub="bin" />, meaning: "Strength of the Us-vs-Everyone-Else relational binary prior.", now: (p.gBinary ?? 0).toFixed(2) },
+            { sym: <MVar v="α" sub="bin" />, meaning: "Concave trust-snapping weight destabilizing W_ij ≈ 0.5 toward 0 or 1.", now: "2.40" },
+            { sym: <MVar v="β" sub="out" />, meaning: "Out-group rejection weight driving ideological & spatial avoidance of all out-groups.", now: "0.75" },
           ],
-          fits: "An explicit T2 generative-model prior inside Model (μ).",
+          fits: "An explicit T2 rotationally invariant relational prior across peer links inside Model (μ) and Sensation (o).",
         },
       };
 

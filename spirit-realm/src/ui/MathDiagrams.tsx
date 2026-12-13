@@ -135,7 +135,7 @@ export function BeliefCompass2DSvg({
     <div className="sr-diagram-card">
       <div className="sr-diagram-head">
         <span>Live 2D Belief Space (b ∈ ℝ²)</span>
-        <span className="sr-mono" style={{ color: bin > 0.45 ? "#fda4af" : "#67e8f9" }}>
+        <span className="sr-mono" style={{ color: bin > 0.35 ? "#fda4af" : "#67e8f9" }}>
           2D Spread {Math.round(snapshot.metrics.dimensionality * 100)}%
         </span>
       </div>
@@ -150,17 +150,6 @@ export function BeliefCompass2DSvg({
         />
         <line x1={cx - rad - 6} y1={cy} x2={cx + rad + 6} y2={cy} stroke="rgba(148,163,184,0.16)" />
         <line x1={cx} y1={cy - rad - 4} x2={cx} y2={cy + rad + 4} stroke="rgba(148,163,184,0.16)" />
-
-        {bin > 0.05 && (
-          <line
-            x1={cx - rad * 1.05}
-            y1={cy}
-            x2={cx + rad * 1.05}
-            y2={cy}
-            stroke={`rgba(244, 63, 94, ${0.25 + 0.6 * bin})`}
-            strokeWidth={1.2 + 1.6 * bin}
-          />
-        )}
 
         {snapshot.agents.map((a) => {
           if (!a.alive) return null;
@@ -192,14 +181,14 @@ export function BeliefCompass2DSvg({
         <text x={12} y={36} fontSize="8.5" fill="#94a3b8">
           Radius = Conviction
         </text>
-        <text x={12} y={88} fontSize="8.5" fill={bin > 0.45 ? "#fda4af" : "#6ee7b7"}>
-          {bin > 0.45 ? "Binary Axis Active" : "Open 360° Pluralism"}
+        <text x={12} y={88} fontSize="8.5" fill={bin > 0.35 ? "#fda4af" : "#6ee7b7"}>
+          {bin > 0.35 ? "Us vs. Everyone Else Active" : "Open 360° Pluralism"}
         </text>
-        <text x={280} y={55} textAnchor="end" fontSize="8" fill="#fda4af">
-          +e₁
+        <text x={280} y={55} textAnchor="end" fontSize="8" fill="#94a3b8">
+          +b₁
         </text>
-        <text x={cx - rad - 10} y={55} textAnchor="end" fontSize="8" fill="#67e8f9">
-          −e₁
+        <text x={cx - rad - 10} y={55} textAnchor="end" fontSize="8" fill="#94a3b8">
+          −b₁
         </text>
       </svg>
     </div>

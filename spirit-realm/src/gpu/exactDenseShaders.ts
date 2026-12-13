@@ -1276,16 +1276,10 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   if ((flags & ${SIM_FLAG_EVENT_WEDGE}u) != 0u) {
-    if (sim.f4.z > 0.35) {
-      let dir = select(-1.0, 1.0, x >= 0.0);
-      bx = clamp(dir * 0.85, -1.1, 1.1);
-      by = clamp(0.07 * randSigned(i * 29u + sim.u0.y * 13u + 7u), -1.1, 1.1);
-    } else {
-      let kTri = f32(i % 3u);
-      let angTri = (kTri * 2.0 * PI_VAL) / 3.0 + 0.2;
-      bx = cos(angTri) * 0.82;
-      by = sin(angTri) * 0.82;
-    }
+    let kTri = f32(i % 3u);
+    let angTri = (kTri * 2.0 * PI_VAL) / 3.0 + 0.2;
+    bx = cos(angTri) * 0.82;
+    by = sin(angTri) * 0.82;
     sx = bx;
     sy = by;
     b0x = bx;

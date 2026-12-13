@@ -46,6 +46,7 @@ import {
   SIM_UNIFORM_WGSL,
   WGSL_LEVEL1C_CONSTANTS,
   WGSL_SIM_UNIFORMS_STRUCT,
+  wgslF32,
 } from "./simUniforms.js";
 
 export { SIM_UNIFORM_BYTES, SIM_UNIFORM_FLOATS };
@@ -621,6 +622,9 @@ fn step_world_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 const U = SIM_UNIFORM_WGSL;
 
+const BIN_ALPHA_WGSL = wgslF32(LEVEL1C_TERMS.binary_worldview.constants?.alpha_bin ?? 2.4);
+const BIN_BETA_WGSL = wgslF32(LEVEL1C_TERMS.binary_worldview.constants?.beta_out ?? 0.75);
+
 const SPARSE_GPU_LOCAL_GRAD_TARGETS: Readonly<Record<string, string>> = {
   bx: "dFdbx",
   by: "dFdby",
@@ -1133,9 +1137,10 @@ fn step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // One-shot didactic events (Shock / Expose leader)
   if ((flags & ${SIM_FLAG_EVENT_WEDGE}u) != 0u) {
-    let dir = select(-1.0, 1.0, x >= 0.0);
-    bx = clamp(dir * 0.86 + 0.12 * randSigned(i * 17u + sim.u0.y * 31u + 3u), -1.1, 1.1);
-    by = clamp(0.18 * randSigned(i * 29u + sim.u0.y * 13u + 7u), -1.1, 1.1);
+    let kTri = f32(i % 3u);
+    let angTri = (kTri * 6.2831853) / 3.0 + 0.2;
+    bx = cos(angTri) * 0.82;
+    by = sin(angTri) * 0.82;
     sx = bx;
     sy = by;
     b0x = bx;
@@ -1364,9 +1369,17 @@ ${SPARSE_GPU_BODY_PAIR_WGSL}
         let dsy = sy - b.beliefSpeech.w;
         let errS = 0.5 * ap.piConformity * (dsx * dsx + dsy * dsy);
 
-        // Variational fixed-point trust posterior W*_ij = sigma(ell_prior - K*(eIn - eOut*psi + errS))
-        let ellStar = clamp(ellPrior - K * (eIn - ap.eOut * psi + errS), -6.0, 6.0);
-        let w = clamp(sigmoid(ellStar), 1e-6, 1.0 - 1e-6);
+        // Variational fixed-point trust posterior W*_ij (including Us-vs-Everyone-Else binary sharpening)
+        let gBin = ${U.gBinary};
+        let effEOut = ap.eOut + gBin * ${BIN_BETA_WGSL};
+        let baseEllStar = ellPrior - K * (eIn - effEOut * psi + errS);
+        var w = clamp(sigmoid(clamp(baseEllStar, -6.0, 6.0)), 1e-6, 1.0 - 1e-6);
+        if (gBin > 0.0) {
+          for (var fp: u32 = 0u; fp < 2u; fp = fp + 1u) {
+            let binShift = gBin * ${BIN_ALPHA_WGSL} * (1.0 - 2.0 * w);
+            w = clamp(sigmoid(clamp(baseEllStar - K * binShift, -6.0, 6.0)), 1e-6, 1.0 - 1e-6);
+          }
+        }
 
         sumKW = sumKW + K * w;
         sumKWSurprise = sumKWSurprise + K * w * db2;
@@ -1387,7 +1400,7 @@ ${SPARSE_GPU_PEER_SOCIAL_WGSL}
         let igJToI = bayesianInfoGain2D(sigJ2, sigma2, bp.sigmaSoc2);
         let igIToJ = bayesianInfoGain2D(sigma2, sigJ2, bp.sigmaSoc2);
         let ellPriorJI = clamp(PRIOR_LOGIT_BIAS + bp.igWeight * (igJToI - igIToJ), -5.5, 5.5);
-        let wji = sigmoid(clamp(ellPriorJI - K * (errBJI + errV - bp.c0 - bp.eOut * psiJI), -6.0, 6.0));
+        let wji = sigmoid(clamp(ellPriorJI - K * (errBJI + errV - bp.c0 - (bp.eOut + gBin * ${BIN_BETA_WGSL}) * psiJI), -6.0, 6.0));
         let respJI = kalmanGain(sigJ2, sigma2, bp.sigmaSoc2);
         let peerPrec = max(0.25, bp.piSelf + piWorld * clamp(b.stateTag.z, 0.1, 1.0) * sigmoid(b.anchorMeta.w) + bp.piBms * 0.45);
 ${SPARSE_GPU_RSOC_WGSL}

@@ -296,6 +296,53 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
         expect(noComments, `${suiteName}.${shaderName} must not use JS Math.*`).not.toMatch(
           /\bMath\./,
         );
+
+        // Guard against WGSL same-scope `let`/`var` redeclarations (which fail runtime Dawn compilation)
+        const scopeStack: Set<string>[] = [new Set()];
+        let pendingForVar: string | null = null;
+        let parenDepth = 0;
+        let stmt = "";
+        for (let idx = 0; idx < noComments.length; idx++) {
+          const ch = noComments[idx]!;
+          if (ch === "(") {
+            parenDepth += 1;
+            stmt += ch;
+          } else if (ch === ")") {
+            parenDepth = Math.max(0, parenDepth - 1);
+            stmt += ch;
+            if (parenDepth === 0) {
+              const forM = /\bfor\s*\(\s*var\s+([A-Za-z_][A-Za-z0-9_]*)\b/.exec(stmt);
+              if (forM) {
+                pendingForVar = forM[1]!;
+              }
+            }
+          } else if (ch === "{" && parenDepth === 0) {
+            const inner = new Set<string>();
+            if (pendingForVar !== null) {
+              inner.add(pendingForVar);
+              pendingForVar = null;
+            }
+            scopeStack.push(inner);
+            stmt = "";
+          } else if (ch === "}" && parenDepth === 0) {
+            if (scopeStack.length > 1) scopeStack.pop();
+            stmt = "";
+          } else if (ch === ";" && parenDepth === 0) {
+            const declM = /^\s*(?:let|var(?:<[^>]+>)?)\s+([A-Za-z_][A-Za-z0-9_]*)\b/.exec(stmt);
+            if (declM) {
+              const ident = declM[1]!;
+              const curScope = scopeStack[scopeStack.length - 1]!;
+              expect(
+                curScope.has(ident),
+                `${suiteName}.${shaderName} redeclares '${ident}' in same block scope`,
+              ).toBe(false);
+              curScope.add(ident);
+            }
+            stmt = "";
+          } else {
+            stmt += ch;
+          }
+        }
       }
     }
 

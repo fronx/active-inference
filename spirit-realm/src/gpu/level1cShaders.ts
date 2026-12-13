@@ -1676,7 +1676,6 @@ ${SPARSE_GPU_RSOC_WGSL}
   let totalBeliefPrec = max(1e-4, ap.piSelf + piWorld * effExposure + (ap.piBms * INV_Z0) * effSumKW);
   let speechPrec = ap.piAuth + (ap.piConformity * INV_Z0) * effSumKW;
   let authJacobian = select(1.0, ap.piAuth / speechPrec, speechPrec > 1e-6);
-  let needsEnabled = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
   let urgency = select(0.0, clamp(1.0 - prevVitality, 0.0, 1.0), needsEnabled);
   let baseVPref = sim.f8.z * velScale * actionAim * authJacobian;
   let vPref = baseVPref;

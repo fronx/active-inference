@@ -322,7 +322,8 @@ export function createInitialResourceGrid(arenaRadius = 0.92, seed = 42): Resour
   };
 
   const cellSize = (2 * halfExtent) / RESOURCE_GRID_DIM;
-  const freq = 0.24 * (rScale / 0.92);
+  const macroBoost = rScale > 2.0 ? 1.35 : 1.0;
+  const freq = 0.24 * macroBoost * (rScale / 0.92);
   const maxR = 0.88 * rScale;
 
   for (let gy = 0; gy < RESOURCE_GRID_DIM; gy++) {

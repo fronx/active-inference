@@ -1936,6 +1936,8 @@ export class WebGpuLevel1cEngine {
     this.simTime = 0;
     this.stepIdx = 0;
     this.outsiderCursor = 0;
+    this.ensureResourceGrid(true);
+    this.uploadNeedsUniforms();
   }
 
   public getCount(): number {
@@ -2028,10 +2030,22 @@ export class WebGpuLevel1cEngine {
     this.uploadInitialState();
   }
 
+  private ensureResourceGrid(forceReset = false): ResourceGrid {
+    const expectedHalfExt = Math.max(0.5, this.geom.arenaRadius) * 1.1;
+    if (
+      forceReset ||
+      !this.exactResourceGrid ||
+      Math.abs(this.exactResourceGrid.halfExtent - expectedHalfExt) > 1e-3
+    ) {
+      this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius, this.seed);
+    }
+    return this.exactResourceGrid;
+  }
+
   private uploadNeedsUniforms(): void {
     const enabled = Boolean(this.params.needsEnabled);
-    if (enabled && !this.exactResourceGrid) {
-      this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
+    if (enabled) {
+      this.ensureResourceGrid();
     }
     packNeedsUniforms(
       this.needsUniformF32,
@@ -2053,7 +2067,7 @@ export class WebGpuLevel1cEngine {
     this.loopEnabled = loopEnabled;
     if (nowNeeds !== wasNeeds) {
       if (nowNeeds) {
-        this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
+        this.ensureResourceGrid(true);
         if (this.computeMode === "exact") {
           const initVit = this.count === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
           for (let i = 0; i < this.count; i++) {
@@ -3323,9 +3337,7 @@ export class WebGpuLevel1cEngine {
     this.frameCounter += 1;
 
     if (this.params.needsEnabled && safeDt > 0) {
-      if (!this.exactResourceGrid) {
-        this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
-      }
+      const resourceGrid = this.ensureResourceGrid();
       if (this.subsampleValid) {
         const subN = SUBSAMPLE_COUNT;
         while (this.exactSiteSamples.length < subN) {
@@ -3348,7 +3360,7 @@ export class WebGpuLevel1cEngine {
         this.exactSiteSamples.length = 0;
       }
       stepResourceGrid(
-        this.exactResourceGrid,
+        resourceGrid,
         this.exactSiteSamples,
         safeDt,
         this.params.etaW,
@@ -3504,9 +3516,7 @@ export class WebGpuLevel1cEngine {
     this.frameCounter += 1;
 
     if (this.params.needsEnabled && safeDt > 0) {
-      if (!this.exactResourceGrid) {
-        this.exactResourceGrid = createInitialResourceGrid(this.geom.arenaRadius);
-      }
+      const resourceGrid = this.ensureResourceGrid();
       const n = this.count;
       while (this.exactSiteSamples.length < n) {
         this.exactSiteSamples.push({ x: 0, y: 0, work: 0 });
@@ -3525,7 +3535,7 @@ export class WebGpuLevel1cEngine {
         s.work = computeNeedsAgentWork(actionAim, gate);
       }
       stepResourceGrid(
-        this.exactResourceGrid,
+        resourceGrid,
         this.exactSiteSamples,
         safeDt,
         this.params.etaW,

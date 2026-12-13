@@ -613,4 +613,32 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
       expect(Number.isFinite(buf[i]!)).toBe(true);
     }
   });
+
+  it("scales 100k WebGPU resource grid across the full arenaRadius with outer-quadrant macro forms", () => {
+    const geom100k = computeGpuScaleGeometry(100_000);
+    const grid = createInitialResourceGrid(geom100k.arenaRadius, 42);
+    const expectedHalfExt = geom100k.arenaRadius * 1.1;
+    expect(grid.halfExtent).toBeCloseTo(expectedHalfExt, 4);
+
+    const buf = new Float32Array(NEEDS_UNIFORM_FLOATS);
+    packNeedsUniforms(buf, true, grid, 0.72);
+    expect(buf[2]).toBeCloseTo(expectedHalfExt, 3);
+
+    const cellSize = (2 * grid.halfExtent) / grid.dim;
+    const outerRadius = 0.5 * geom100k.arenaRadius;
+    const quadrants = [false, false, false, false];
+    for (let gy = 0; gy < grid.dim; gy++) {
+      const py = -grid.halfExtent + (gy + 0.5) * cellSize;
+      for (let gx = 0; gx < grid.dim; gx++) {
+        const px = -grid.halfExtent + (gx + 0.5) * cellSize;
+        if (Math.hypot(px, py) <= outerRadius) continue;
+        const d = grid.density[gy * grid.dim + gx]!;
+        if (Math.abs(d) > 0.01) {
+          const q = (px >= 0 ? 1 : 0) + (py >= 0 ? 2 : 0);
+          quadrants[q] = true;
+        }
+      }
+    }
+    expect(quadrants).toEqual([true, true, true, true]);
+  });
 });

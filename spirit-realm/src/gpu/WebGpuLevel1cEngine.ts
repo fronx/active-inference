@@ -80,6 +80,10 @@ import {
   OVERRIDE_UNSET,
 } from "./exactDenseShaders.js";
 import {
+  SIM_UNIFORM_BYTES,
+  packSimUniformFloats,
+} from "./simUniforms.js";
+import {
   AGENT_STRIDE_BYTES,
   AGENT_STRIDE_FLOATS,
   CLEAR_HASH_WGSL,
@@ -113,7 +117,6 @@ import {
   SIM_FLAG_PAINT_ACTIVE,
   SIM_FLAG_PATCH_ACTIVE,
   SIM_FLAG_RECORD_TRAIL,
-  SIM_UNIFORM_BYTES,
   STEP_AGENTS_WGSL,
   STEP_WORLD_FIELD_WGSL,
   SUBSAMPLE_COUNT,
@@ -394,92 +397,82 @@ export function packSimUniforms(
     outU32[3] = ((terrainCode & 0xffff) | ((hDim & 0xffff) << 16)) >>> 0;
   }
 
-  // Slot 1 (f0)
-  outF32[4] = safeNum(input.dt, 0.016);
-  outF32[5] = safeNum(input.time, 0);
-  outF32[6] = safeNum(G.arenaRadius, 8.26);
-  outF32[7] = safeNum(G.gridHalfExtent, 9.5);
-
-  // Slot 2 (f1)
-  outF32[8] = safeNum(G.senseRadius, 0.12);
-  outF32[9] = safeNum(G.bodyRadius, 0.06);
-  outF32[10] = safeNum(G.spaceRadius, 0.11);
-  outF32[11] = safeNum(G.worldRadius, 0.34);
-
-  // Slot 3 (f2)
-  outF32[12] = safeNum(P.piBms, 2.0);
-  outF32[13] = safeNum(P.c0, 0.75);
-  outF32[14] = safeNum(P.eOut, 0.1);
-  outF32[15] = Math.max(1e-4, safeNum(P.sigmaSoc2, 1.0));
-
-  // Slot 4 (f3)
-  outF32[16] = safeNum(P.igWeight, 1.0);
-  outF32[17] = safeNum(P.piConformity, 0.5);
-  outF32[18] = Math.max(0.05, safeNum(P.piAuth, 1.2));
-  outF32[19] = safeNum(P.piSelf, 0.45);
-
-  // Slot 5 (f4)
-  outF32[20] = safeNum(P.priorLearnRate, 0.04);
-  outF32[21] = safeNum(P.kRing, 1.6);
-  outF32[22] = safeNum(P.gBinary, 0.0);
-  outF32[23] = safeNum(P.piWorld, 0.6);
-
-  // Slot 6 (f5)
-  outF32[24] = safeNum(P.etaW, 1.25);
-  outF32[25] = Math.max(0.05, safeNum(P.lambdaBase, 1.1));
-  outF32[26] = Math.max(0.05, safeNum(P.lambdaLow, 0.28));
-  outF32[27] = Math.max(0.05, safeNum(P.lambdaHigh, 1.4));
-
-  // Slot 7 (f6)
-  outF32[28] = safeNum(P.envAmp, 0.28);
-  outF32[29] = safeNum(P.envGrainAngle, 0.4);
-  outF32[30] = safeNum(P.envDriftSpeed, 0.06);
-  outF32[31] = safeNum(P.gammaW, 4.6);
-
-  // Slot 8 (f7)
-  outF32[32] = safeNum(P.wSoc, 2.6);
-  outF32[33] = safeNum(P.kappaE, 14.0);
-  outF32[34] = safeNum(P.ePref, 0.51);
-  outF32[35] = safeNum(P.kappaG, 0.08);
-
-  // Slot 9 (f8)
-  outF32[36] = clamp(safeNum(P.g0, 0.55), 0.04, 0.96);
-  outF32[37] = safeNum(P.kappaQ, 2.5);
-  outF32[38] = safeNum(P.cruiseSpeed, 0.36);
-  outF32[39] = safeNum(P.velAlign, 4.0);
-
-  // Slot 10 (f9)
-  outF32[40] = safeNum(P.mobilityX, 0.55);
-  outF32[41] = safeNum(P.noiseX, 0.01);
-  outF32[42] = safeNum(P.noiseB, 0.06);
-  outF32[43] = safeNum(G.velScale, 1.0);
-
-  // Slot 11 (f10): Scale patch radius smoothly if user kept small default radius
+  // Scale patch radius smoothly if user kept small default radius
   const patchScale = Math.max(1.0, G.arenaRadius / 1.0);
   const effPatchRadius =
     P.patchRadius < G.arenaRadius * 0.05 ? P.patchRadius * patchScale : P.patchRadius;
-  outF32[44] = safeNum(P.patchX, 0);
-  outF32[45] = safeNum(P.patchY, 0);
-  outF32[46] = Math.max(0.08, safeNum(effPatchRadius, G.arenaRadius * 0.22));
-  outF32[47] = safeNum(P.patchStrength, 3.4);
 
-  // Slot 12 (f11)
-  outF32[48] = safeNum(P.patchBx, -0.82);
-  outF32[49] = safeNum(P.patchBy, 0.2);
-  outF32[50] = Math.max(1e-4, safeNum(G.fieldSplatNorm, 1.0));
-  outF32[51] = safeNum(input.grainPhase1, 0.5);
+  packSimUniformFloats(outF32, {
+    dt: safeNum(input.dt, 0.016),
+    time: safeNum(input.time, 0),
+    arenaRadius: safeNum(G.arenaRadius, 8.26),
+    gridHalfExtent: safeNum(G.gridHalfExtent, 9.5),
 
-  // Slot 13 (f12)
-  outF32[52] = safeNum(input.grainPhase2, 1.1);
-  outF32[53] = safeNum(input.grainPhase3, 2.3);
-  outF32[54] = safeNum(input.paint?.x ?? 0, 0);
-  outF32[55] = safeNum(input.paint?.y ?? 0, 0);
+    senseRadius: safeNum(G.senseRadius, 0.12),
+    bodyRadius: safeNum(G.bodyRadius, 0.06),
+    spaceRadius: safeNum(G.spaceRadius, 0.11),
+    worldRadius: safeNum(G.worldRadius, 0.34),
 
-  // Slot 14 (f13)
-  outF32[56] = Math.max(0.05, safeNum(input.paint?.radius ?? 0.24, 0.24));
-  outF32[57] = safeNum(input.paint?.strength ?? 0, 0);
-  outF32[58] = safeNum(input.paint?.bx ?? 0.76, 0.76);
-  outF32[59] = safeNum(input.paint?.by ?? 0, 0);
+    piBms: safeNum(P.piBms, 2.0),
+    c0: safeNum(P.c0, 0.75),
+    eOut: safeNum(P.eOut, 0.1),
+    sigmaSoc2: Math.max(1e-4, safeNum(P.sigmaSoc2, 1.0)),
+
+    igWeight: safeNum(P.igWeight, 1.0),
+    piConformity: safeNum(P.piConformity, 0.5),
+    piAuth: Math.max(0.05, safeNum(P.piAuth, 1.2)),
+    piSelf: safeNum(P.piSelf, 0.45),
+
+    priorLearnRate: safeNum(P.priorLearnRate, 0.04),
+    kRing: safeNum(P.kRing, 1.6),
+    gBinary: safeNum(P.gBinary, 0.0),
+    piWorld: safeNum(P.piWorld, 0.6),
+
+    etaW: safeNum(P.etaW, 1.25),
+    lambdaBase: Math.max(0.05, safeNum(P.lambdaBase, 1.1)),
+    lambdaLow: Math.max(0.05, safeNum(P.lambdaLow, 0.28)),
+    lambdaHigh: Math.max(0.05, safeNum(P.lambdaHigh, 1.4)),
+
+    envAmp: safeNum(P.envAmp, 0.28),
+    envGrainAngle: safeNum(P.envGrainAngle, 0.4),
+    envDriftSpeed: safeNum(P.envDriftSpeed, 0.06),
+    gammaW: safeNum(P.gammaW, 4.6),
+
+    wSoc: safeNum(P.wSoc, 2.6),
+    kappaE: safeNum(P.kappaE, 14.0),
+    ePref: safeNum(P.ePref, 0.51),
+    kappaG: safeNum(P.kappaG, 0.08),
+
+    g0: clamp(safeNum(P.g0, 0.55), 0.04, 0.96),
+    kappaQ: safeNum(P.kappaQ, 2.5),
+    cruiseSpeed: safeNum(P.cruiseSpeed, 0.36),
+    velAlign: safeNum(P.velAlign, 4.0),
+
+    mobilityX: safeNum(P.mobilityX, 0.55),
+    noiseX: safeNum(P.noiseX, 0.01),
+    noiseB: safeNum(P.noiseB, 0.06),
+    velScale: safeNum(G.velScale, 1.0),
+
+    patchX: safeNum(P.patchX, 0),
+    patchY: safeNum(P.patchY, 0),
+    patchRadius: Math.max(0.08, safeNum(effPatchRadius, G.arenaRadius * 0.22)),
+    patchStrength: safeNum(P.patchStrength, 3.4),
+
+    patchBx: safeNum(P.patchBx, -0.82),
+    patchBy: safeNum(P.patchBy, 0.2),
+    fieldSplatNorm: Math.max(1e-4, safeNum(G.fieldSplatNorm, 1.0)),
+    grainPhase1: safeNum(input.grainPhase1, 0.5),
+
+    grainPhase2: safeNum(input.grainPhase2, 1.1),
+    grainPhase3: safeNum(input.grainPhase3, 2.3),
+    paintX: safeNum(input.paint?.x ?? 0, 0),
+    paintY: safeNum(input.paint?.y ?? 0, 0),
+
+    paintRadius: Math.max(0.05, safeNum(input.paint?.radius ?? 0.24, 0.24)),
+    paintStrength: safeNum(input.paint?.strength ?? 0, 0),
+    paintBx: safeNum(input.paint?.bx ?? 0.76, 0.76),
+    paintBy: safeNum(input.paint?.by ?? 0, 0),
+  });
 }
 
 export interface RenderUniformExactOptions {

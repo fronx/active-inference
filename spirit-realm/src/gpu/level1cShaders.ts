@@ -26,7 +26,17 @@ import {
   findAggBody,
   unwrapLet,
 } from "../../../packages/aif-ts/src/math/compileExpr.js";
+import { collectFreeSymbols } from "../../../packages/aif-ts/src/math/expr.js";
 import { LEVEL1C_TERMS } from "../models/level1cModel.js";
+import {
+  SIM_UNIFORM_BYTES,
+  SIM_UNIFORM_FLOATS,
+  SIM_UNIFORM_WGSL,
+  WGSL_LEVEL1C_CONSTANTS,
+  WGSL_SIM_UNIFORMS_STRUCT,
+} from "./simUniforms.js";
+
+export { SIM_UNIFORM_BYTES, SIM_UNIFORM_FLOATS };
 
 export const HASH_DIM = 128;
 export const HASH_CELLS = HASH_DIM * HASH_DIM; // 16,384
@@ -41,10 +51,6 @@ export const SUBSAMPLE_COUNT = 128;
 /** Bytes per `Agent` struct (`4 x vec4<f32>` = 64 bytes, 16-byte aligned). */
 export const AGENT_STRIDE_BYTES = 64;
 export const AGENT_STRIDE_FLOATS = 16;
-
-/** Bytes in `SimUniforms` (`15 x vec4` = 240 bytes, 16-byte aligned). */
-export const SIM_UNIFORM_BYTES = 240;
-export const SIM_UNIFORM_FLOATS = 60;
 
 /** Bytes in `RenderUniforms` (`7 x vec4` = 112 bytes, 16-byte aligned). */
 export const RENDER_UNIFORM_BYTES = 112;
@@ -86,23 +92,7 @@ const FIELD_DIM: u32 = ${FIELD_DIM}u;
 const FIELD_CELLS: u32 = ${FIELD_CELLS}u;
 const FIELD_ATOMIC_SCALE: f32 = ${FIELD_ATOMIC_SCALE}.0;
 
-struct SimUniforms {
-  u0: vec4<u32>,   // count, stepIdx, flags, (terrainMode & 0xffff) | ((hashDim & 0xffff) << 16)
-  f0: vec4<f32>,   // dt, time, arenaRadius, gridHalfExtent
-  f1: vec4<f32>,   // senseRadius, bodyRadius, spaceRadius, worldRadius
-  f2: vec4<f32>,   // piBms, c0, eOut, sigmaSoc2
-  f3: vec4<f32>,   // igWeight, piConformity, piAuth, piSelf
-  f4: vec4<f32>,   // priorLearnRate, kRing, gBinary, piWorld
-  f5: vec4<f32>,   // etaW, lambdaBase, lambdaLow, lambdaHigh
-  f6: vec4<f32>,   // envAmp, envGrainAngle, envDriftSpeed, gammaW
-  f7: vec4<f32>,   // wSoc, kappaE, ePref, kappaG
-  f8: vec4<f32>,   // g0, kappaQ, cruiseSpeed, velAlign
-  f9: vec4<f32>,   // mobilityX, noiseX, noiseB, velScale
-  f10: vec4<f32>,  // patchX, patchY, patchRadius, patchStrength
-  f11: vec4<f32>,  // patchBx, patchBy, fieldSplatNorm, grainPhase1
-  f12: vec4<f32>,  // grainPhase2, grainPhase3, paintX, paintY
-  f13: vec4<f32>,  // paintRadius, paintStrength, paintBx, paintBy
-};
+${WGSL_SIM_UNIFORMS_STRUCT}
 
 struct Agent {
   posVel: vec4<f32>,       // x, y, vx, vy
@@ -479,93 +469,112 @@ fn step_world_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 // 6. Level 1c Active Inference Physics Compute Shader (1 Thread per Agent)
 // ---------------------------------------------------------------------------
 
-/** Auto-derived WGSL blocks for all 11 Level 1c terms in the 1M-scale spatial-hash kernel. */
+const U = SIM_UNIFORM_WGSL;
+
+const SPARSE_GPU_LOCAL_VECTORS = {
+  b_i: { x: "bx", y: "by" },
+  b0_i: { x: "b0x", y: "b0y" },
+  s_i: { x: "sx", y: "sy" },
+  v_i: { x: "vx", y: "vy" },
+  x_i: { x: "x", y: "y" },
+} as const;
+
+const SPARSE_GPU_LOCAL_WRT = ["bx", "by", "sx", "sy", "vx", "vy", "x", "y", "g_i"] as const;
+
+const SPARSE_GPU_LOCAL_SYMBOL_MAP: Readonly<Record<string, string>> = {
+  bx: "bx",
+  by: "by",
+  b0x: "b0x",
+  b0y: "b0y",
+  sx: "sx",
+  sy: "sy",
+  vx: "vxN",
+  vy: "vyN",
+  x: "x",
+  y: "y",
+  g_i: "gate",
+  ell_g0: "ellG0",
+  pi_self: "ap.piSelf",
+  pi_auth: "ap.piAuth",
+  k_ring: U.kRing,
+  g_bin: U.gBinary,
+  v_pref: "vPrefN",
+  kappa_g: U.kappaG,
+  pi_w: U.piWorld,
+  pi_c: "ap.piConformity",
+  pi_bms: "ap.piBms",
+  c_0: "ap.c0",
+  E_out: "ap.eOut",
+  A_aim: "actionAim",
+  E_pref: "ap.ePref",
+  kappa_E: U.kappaE,
+  gamma_w: U.gammaW,
+  w_soc: U.wSoc,
+  R_arena: "arenaR",
+  r_body: "bodyR",
+};
+
+const SPARSE_GPU_LOCAL_GRAD_TARGETS: Readonly<Record<string, string>> = {
+  bx: "dFdbx",
+  by: "dFdby",
+  sx: "dFdsx",
+  sy: "dFdsy",
+  vx: "dFdvx",
+  vy: "dFdvy",
+  x: "dFdx",
+  y: "dFdy",
+  g_i: "dFdg",
+};
+
+const SPARSE_GPU_LOCAL_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "local");
+const SPARSE_GPU_PRE_LOCAL = SPARSE_GPU_LOCAL_TERMS.filter(
+  (t) => !collectFreeSymbols(t.expr!).has("v_pref"),
+);
+const SPARSE_GPU_POST_LOCAL = SPARSE_GPU_LOCAL_TERMS.filter((t) =>
+  collectFreeSymbols(t.expr!).has("v_pref"),
+);
+
+/** Auto-derived WGSL blocks for all `scope: "local"` Level 1c terms in the 1M-scale spatial-hash kernel. */
 const SPARSE_GPU_LOCAL_BELIEF_WGSL = [
   "  // Auto-derived from LEVEL1C_TERMS via compileExpr.ts",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.identity_anchor.expr!,
-    constants: LEVEL1C_TERMS.identity_anchor.constants,
-    vectors: { b_i: { x: "bx", y: "by" }, b0_i: { x: "b0x", y: "b0y" } },
-    wrt: ["bx", "by"],
-    symbolMap: { pi_self: "ap.piSelf", bx: "bx", by: "by", b0x: "b0x", b0y: "b0y" },
-    target: "wgsl",
-    includeEnergy: false,
-    gradTargets: { bx: "dFdbx", by: "dFdby" },
-    indent: "  ",
-    tempPrefix: "_id",
-  }),
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.authenticity_cost.expr!,
-    constants: LEVEL1C_TERMS.authenticity_cost.constants,
-    vectors: { s_i: { x: "sx", y: "sy" }, b_i: { x: "bx", y: "by" } },
-    wrt: ["sx", "sy", "bx", "by"],
-    symbolMap: { pi_auth: "ap.piAuth", sx: "sx", sy: "sy", bx: "bx", by: "by" },
-    target: "wgsl",
-    includeEnergy: false,
-    gradTargets: { sx: "dFdsx", sy: "dFdsy", bx: "dFdbx", by: "dFdby" },
-    indent: "  ",
-    tempPrefix: "_au",
-  }),
-  "  let kRing = sim.f4.y;",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.conviction_ring.expr!,
-    constants: LEVEL1C_TERMS.conviction_ring.constants,
-    vectors: { b_i: { x: "bx", y: "by" } },
-    wrt: ["bx", "by"],
-    symbolMap: { k_ring: "kRing", bx: "bx", by: "by" },
-    target: "wgsl",
-    includeEnergy: false,
-    gradTargets: { bx: "dFdbx", by: "dFdby" },
-    guard: "kRing > 0.0",
-    indent: "  ",
-    tempPrefix: "_rg",
-  }),
-  "  let gBinary = sim.f4.z;",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.binary_worldview.expr!,
-    constants: LEVEL1C_TERMS.binary_worldview.constants,
-    vectors: { b_i: { x: "bx", y: "by" } },
-    wrt: ["bx", "by"],
-    symbolMap: { g_bin: "gBinary", bx: "bx", by: "by" },
-    target: "wgsl",
-    includeEnergy: false,
-    gradTargets: { bx: "dFdbx", by: "dFdby" },
-    guard: "gBinary > 0.0",
-    indent: "  ",
-    tempPrefix: "_bn",
-  }),
   "  let g0c = clamp(ap.g0, 0.04, 0.96);",
   "  let ellG0 = log(g0c / (1.0 - g0c));",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.sensory_gate_kl.expr!,
-    constants: LEVEL1C_TERMS.sensory_gate_kl.constants,
-    vectors: {},
-    wrt: ["g_i"],
-    symbolMap: { kappa_g: "sim.f7.w", g_i: "gate", ell_g0: "ellG0" },
-    target: "wgsl",
-    includeEnergy: false,
-    gradTargets: { g_i: "dFdg" },
-    indent: "  ",
-    tempPrefix: "_gt",
-  }),
+  ...SPARSE_GPU_PRE_LOCAL.map((t, idx) =>
+    emitClosedFormBlock({
+      expr: t.expr!,
+      constants: t.constants,
+      vectors: SPARSE_GPU_LOCAL_VECTORS,
+      wrt: SPARSE_GPU_LOCAL_WRT,
+      symbolMap: SPARSE_GPU_LOCAL_SYMBOL_MAP,
+      target: "wgsl",
+      includeEnergy: false,
+      gradTargets: SPARSE_GPU_LOCAL_GRAD_TARGETS,
+      guard: t.zeroGuard ? `${SPARSE_GPU_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+      indent: "  ",
+      tempPrefix: `_loc${idx}_`,
+    }),
+  ),
 ].join("\n");
 
 const SPARSE_GPU_LOCAL_SPEED_WGSL = [
   "  let vxN = vx / velScale;",
   "  let vyN = vy / velScale;",
   "  let vPrefN = vPref / velScale;",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.kinetic_self_propulsion.expr!,
-    constants: LEVEL1C_TERMS.kinetic_self_propulsion.constants,
-    vectors: { v_i: { x: "vx", y: "vy" } },
-    wrt: ["vx", "vy"],
-    symbolMap: { v_pref: "vPrefN", vx: "vxN", vy: "vyN" },
-    target: "wgsl",
-    includeEnergy: false,
-    gradTargets: { vx: "dFdvx", vy: "dFdvy" },
-    indent: "  ",
-    tempPrefix: "_sp",
-  }),
+  ...SPARSE_GPU_POST_LOCAL.map((t, idx) =>
+    emitClosedFormBlock({
+      expr: t.expr!,
+      constants: t.constants,
+      vectors: SPARSE_GPU_LOCAL_VECTORS,
+      wrt: SPARSE_GPU_LOCAL_WRT,
+      symbolMap: SPARSE_GPU_LOCAL_SYMBOL_MAP,
+      target: "wgsl",
+      includeEnergy: false,
+      gradTargets: SPARSE_GPU_LOCAL_GRAD_TARGETS,
+      guard: t.zeroGuard ? `${SPARSE_GPU_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+      indent: "  ",
+      tempPrefix: `_spd${idx}_`,
+    }),
+  ),
 ].join("\n");
 
 const SPARSE_GPU_EVAL_DELTA_PHI_BODY_WGSL = emitClosedFormBlock({
@@ -823,13 +832,13 @@ const SPARSE_GPU_PATCH_WGSL = [
     symbolMap: {
       x: "x",
       y: "y",
-      xp: "sim.f10.x",
-      yp: "sim.f10.y",
+      xp: U.patchX,
+      yp: U.patchY,
       bx: "bx",
       by: "by",
-      bxp: "sim.f11.x",
-      byp: "sim.f11.y",
-      pi_patch: "sim.f10.w",
+      bxp: U.patchBx,
+      byp: U.patchBy,
+      pi_patch: U.patchStrength,
       r_p: "pRad",
     },
     target: "wgsl",
@@ -860,25 +869,7 @@ const SPARSE_GPU_BOUNDS_LOCAL_WGSL = [
 export const STEP_AGENTS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
 
-const Z0: f32 = 6.0;
-const INV_Z0: f32 = 0.16666667;
-const SIGMA_REF2: f32 = 0.3;
-const MIN_SIG2: f32 = 0.015;
-const MAX_SIG2: f32 = 0.9;
-const RING_R0: f32 = 0.78;
-const BIN_M: f32 = 0.88;
-const BIN_K: f32 = 4.0;
-const BODY_K: f32 = 56.0;
-const SPACE_K: f32 = 16.0;
-const ARENA_K: f32 = 9.0;
-const BELIEF_BOUND_R: f32 = 1.15;
-const BELIEF_BOUND_K: f32 = 8.0;
-const SPEED_WELL_K: f32 = 28.0;
-const GATE_LOGIT_MIN: f32 = -4.5;
-const GATE_LOGIT_MAX: f32 = 4.5;
-const BETA_OCC: f32 = 2.2;
-const OCC_EPS_D2: f32 = 0.0004;
-const PRIOR_LOGIT_BIAS: f32 = -0.15;
+${WGSL_LEVEL1C_CONSTANTS}
 const MAX_NEIGHBORS: u32 = ${MAX_NEIGHBORS}u;
 
 var<private> RAY_UX: array<f32, 8> = array<f32, 8>(

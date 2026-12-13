@@ -111,6 +111,8 @@ export class Level1cRuntime {
     dFdsy: 0,
     dFdvx: 0,
     dFdvy: 0,
+    dFdx: 0,
+    dFdy: 0,
     dFdg: 0,
   };
   private readonly pairAcc = {
@@ -132,18 +134,23 @@ export class Level1cRuntime {
   private readonly rSocAcc = { h: 0, dhDk: 0 };
   private readonly agencyAcc = { totalF: 0, dFdRw: 0, dFdRsoc: 0 };
 
-  private readonly kIdFull: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kIdGrad: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kAuthFull: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kAuthGrad: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kRingFull: (a: Level1cAgentState, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kRingGrad: (a: Level1cAgentState, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kBinFull: (a: Level1cAgentState, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kBinGrad: (a: Level1cAgentState, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kSpeedFull: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kSpeedGrad: (a: Level1cAgentState, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kGateFull: (gVal: number, ellG0: number, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
-  private readonly kGateGrad: (gVal: number, ellG0: number, P: Level1cParams, acc: Level1cRuntime["localAcc"]) => void;
+  private readonly localKernels: ReadonlyArray<{
+    readonly id: string;
+    readonly full: (
+      a: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      ellG0: number,
+      acc: Level1cRuntime["localAcc"],
+    ) => void;
+    readonly grad: (
+      a: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      ellG0: number,
+      acc: Level1cRuntime["localAcc"],
+    ) => void;
+  }>;
 
   private readonly kBmsFull: (
     a: Level1cAgentState,
@@ -278,143 +285,109 @@ export class Level1cRuntime {
     this.energy = energy;
     this.rng = rng;
 
-    const gradTargets = {
+    const localGradTargets = {
       bx: "acc.dFdbx",
       by: "acc.dFdby",
       sx: "acc.dFdsx",
       sy: "acc.dFdsy",
       vx: "acc.dFdvx",
       vy: "acc.dFdvy",
+      x: "acc.dFdx",
+      y: "acc.dFdy",
       g_i: "acc.dFdg",
     };
+    const localVectors = {
+      b_i: { x: "bx", y: "by" },
+      b0_i: { x: "b0x", y: "b0y" },
+      s_i: { x: "sx", y: "sy" },
+      v_i: { x: "vx", y: "vy" },
+      x_i: { x: "x", y: "y" },
+    };
+    const localWrt = ["bx", "by", "sx", "sy", "vx", "vy", "x", "y", "g_i"];
+    const localSymbolMap: Readonly<Record<string, string>> = {
+      bx: "a.bx",
+      by: "a.by",
+      b0x: "a.b0x",
+      b0y: "a.b0y",
+      sx: "a.sx",
+      sy: "a.sy",
+      vx: "a.vx",
+      vy: "a.vy",
+      x: "a.x",
+      y: "a.y",
+      g_i: "gVal",
+      ell_g0: "ellG0",
+      pi_self: "a.piSelf",
+      pi_auth: "a.piAuth",
+      k_ring: "P.kRing",
+      g_bin: "P.gBinary",
+      v_pref: "a.vPref",
+      kappa_g: "P.kappaG",
+      pi_w: "P.piWorld",
+      pi_c: "a.piConformity",
+      pi_bms: "a.piBms",
+      c_0: "a.c0",
+      E_out: "a.eOut",
+      A_aim: "a.actionAim",
+      E_pref: "a.ePref",
+      kappa_E: "P.kappaE",
+      gamma_w: "P.gammaW",
+      w_soc: "P.wSoc",
+      R_arena: "P.arenaRadius",
+      r_body: "P.bodyRadius",
+    };
+
+    type LocalFn = (
+      a: Level1cAgentState,
+      P: Level1cParams,
+      gVal: number,
+      ellG0: number,
+      acc: Level1cRuntime["localAcc"],
+    ) => void;
+
+    this.localKernels = energy.terms
+      .filter((t) => t.scope === "local")
+      .map((term) => {
+        if (!term.expr) {
+          throw new Error(`Missing Expr AST for compiled local term "${term.id}".`);
+        }
+        const guard = term.zeroGuard
+          ? `${localSymbolMap[term.zeroGuard] ?? term.zeroGuard} > 0`
+          : undefined;
+        return {
+          id: term.id,
+          full: compileClosedFormJS<LocalFn>({
+            argNames: ["a", "P", "gVal", "ellG0", "acc"],
+            expr: term.expr,
+            constants: term.constants,
+            vectors: localVectors,
+            wrt: localWrt,
+            symbolMap: localSymbolMap,
+            energyTarget: "acc.totalF",
+            gradTargets: localGradTargets,
+            guard,
+          }),
+          grad: compileClosedFormJS<LocalFn>({
+            argNames: ["a", "P", "gVal", "ellG0", "acc"],
+            expr: term.expr,
+            constants: term.constants,
+            vectors: localVectors,
+            wrt: localWrt,
+            symbolMap: localSymbolMap,
+            includeEnergy: false,
+            gradTargets: localGradTargets,
+            guard,
+          }),
+        };
+      });
 
     const reqExpr = (id: string) => {
       const term = energy.getTerm(id);
       if (!term?.expr) {
-        throw new Error(`Missing Expr AST for compiled local term "${id}".`);
+        throw new Error(`Missing Expr AST for compiled term "${id}".`);
       }
       return { expr: term.expr, constants: term.constants };
     };
-
-    const idSpec = reqExpr("identity_anchor");
-    this.kIdFull = compileClosedFormJS({
-      argNames: ["a", "acc"],
-      ...idSpec,
-      vectors: { b_i: { x: "bx", y: "by" }, b0_i: { x: "b0x", y: "b0y" } },
-      wrt: ["bx", "by"],
-      symbolMap: { pi_self: "a.piSelf", bx: "a.bx", by: "a.by", b0x: "a.b0x", b0y: "a.b0y" },
-      energyTarget: "acc.totalF",
-      gradTargets,
-    });
-    this.kIdGrad = compileClosedFormJS({
-      argNames: ["a", "acc"],
-      ...idSpec,
-      vectors: { b_i: { x: "bx", y: "by" }, b0_i: { x: "b0x", y: "b0y" } },
-      wrt: ["bx", "by"],
-      symbolMap: { pi_self: "a.piSelf", bx: "a.bx", by: "a.by", b0x: "a.b0x", b0y: "a.b0y" },
-      includeEnergy: false,
-      gradTargets,
-    });
-
-    const authSpec = reqExpr("authenticity_cost");
-    this.kAuthFull = compileClosedFormJS({
-      argNames: ["a", "acc"],
-      ...authSpec,
-      vectors: { s_i: { x: "sx", y: "sy" }, b_i: { x: "bx", y: "by" } },
-      wrt: ["sx", "sy", "bx", "by"],
-      symbolMap: { pi_auth: "a.piAuth", sx: "a.sx", sy: "a.sy", bx: "a.bx", by: "a.by" },
-      energyTarget: "acc.totalF",
-      gradTargets,
-    });
-    this.kAuthGrad = compileClosedFormJS({
-      argNames: ["a", "acc"],
-      ...authSpec,
-      vectors: { s_i: { x: "sx", y: "sy" }, b_i: { x: "bx", y: "by" } },
-      wrt: ["sx", "sy", "bx", "by"],
-      symbolMap: { pi_auth: "a.piAuth", sx: "a.sx", sy: "a.sy", bx: "a.bx", by: "a.by" },
-      includeEnergy: false,
-      gradTargets,
-    });
-
-    const ringSpec = reqExpr("conviction_ring");
-    this.kRingFull = compileClosedFormJS({
-      argNames: ["a", "P", "acc"],
-      ...ringSpec,
-      vectors: { b_i: { x: "bx", y: "by" } },
-      wrt: ["bx", "by"],
-      symbolMap: { k_ring: "P.kRing", bx: "a.bx", by: "a.by" },
-      energyTarget: "acc.totalF",
-      gradTargets,
-    });
-    this.kRingGrad = compileClosedFormJS({
-      argNames: ["a", "P", "acc"],
-      ...ringSpec,
-      vectors: { b_i: { x: "bx", y: "by" } },
-      wrt: ["bx", "by"],
-      symbolMap: { k_ring: "P.kRing", bx: "a.bx", by: "a.by" },
-      includeEnergy: false,
-      gradTargets,
-    });
-
-    const binSpec = reqExpr("binary_worldview");
-    this.kBinFull = compileClosedFormJS({
-      argNames: ["a", "P", "acc"],
-      ...binSpec,
-      vectors: { b_i: { x: "bx", y: "by" } },
-      wrt: ["bx", "by"],
-      symbolMap: { g_bin: "P.gBinary", bx: "a.bx", by: "a.by" },
-      energyTarget: "acc.totalF",
-      gradTargets,
-    });
-    this.kBinGrad = compileClosedFormJS({
-      argNames: ["a", "P", "acc"],
-      ...binSpec,
-      vectors: { b_i: { x: "bx", y: "by" } },
-      wrt: ["bx", "by"],
-      symbolMap: { g_bin: "P.gBinary", bx: "a.bx", by: "a.by" },
-      includeEnergy: false,
-      gradTargets,
-    });
-
-    const speedSpec = reqExpr("kinetic_self_propulsion");
-    this.kSpeedFull = compileClosedFormJS({
-      argNames: ["a", "acc"],
-      ...speedSpec,
-      vectors: { v_i: { x: "vx", y: "vy" } },
-      wrt: ["vx", "vy"],
-      symbolMap: { v_pref: "a.vPref", vx: "a.vx", vy: "a.vy" },
-      energyTarget: "acc.totalF",
-      gradTargets,
-    });
-    this.kSpeedGrad = compileClosedFormJS({
-      argNames: ["a", "acc"],
-      ...speedSpec,
-      vectors: { v_i: { x: "vx", y: "vy" } },
-      wrt: ["vx", "vy"],
-      symbolMap: { v_pref: "a.vPref", vx: "a.vx", vy: "a.vy" },
-      includeEnergy: false,
-      gradTargets,
-    });
-
-    const gateSpec = reqExpr("sensory_gate_kl");
-    this.kGateFull = compileClosedFormJS({
-      argNames: ["gVal", "ellG0", "P", "acc"],
-      ...gateSpec,
-      vectors: {},
-      wrt: ["g_i"],
-      symbolMap: { kappa_g: "P.kappaG", g_i: "gVal", ell_g0: "ellG0" },
-      energyTarget: "acc.totalF",
-      gradTargets,
-    });
-    this.kGateGrad = compileClosedFormJS({
-      argNames: ["gVal", "ellG0", "P", "acc"],
-      ...gateSpec,
-      vectors: {},
-      wrt: ["g_i"],
-      symbolMap: { kappa_g: "P.kappaG", g_i: "gVal", ell_g0: "ellG0" },
-      includeEnergy: false,
-      gradTargets,
-    });
 
     // Pairwise & field terms compiled from the same declarative `Expr` specs
     const bmsSpec = reqExpr("social_belief_bms");
@@ -1164,15 +1137,9 @@ export class Level1cRuntime {
 
     const useBms = !P.commCut && !this.energy.isDisabled("social_belief_bms");
     const useConf = !P.commCut && !this.energy.isDisabled("social_conformity");
-    const useGateKl = !this.energy.isDisabled("sensory_gate_kl");
     const useAgency = !this.energy.isDisabled("agency_empowerment") && P.kappaE > 0;
-    const useSpeed = !this.energy.isDisabled("kinetic_self_propulsion");
-    const useAuth = !this.energy.isDisabled("authenticity_cost");
     const useWorld = !this.energy.isDisabled("world_likelihood");
     const useBounds = !this.energy.isDisabled("body_space_arena");
-    const useIdentity = !this.energy.isDisabled("identity_anchor");
-    const useRing = !this.energy.isDisabled("conviction_ring") && P.kRing > 0;
-    const useBinary = !this.energy.isDisabled("binary_worldview") && P.gBinary > 0;
 
     const wA = level1cCellAreaWeight(fld);
     const invRw2 = 1 / (P.worldRadius * P.worldRadius);
@@ -1212,15 +1179,16 @@ export class Level1cRuntime {
       lAcc.dFdsy = 0;
       lAcc.dFdvx = 0;
       lAcc.dFdvy = 0;
+      lAcc.dFdx = 0;
+      lAcc.dFdy = 0;
       lAcc.dFdg = 0;
-      if (useIdentity) this.kIdFull(a, lAcc);
-      if (useAuth) this.kAuthFull(a, lAcc);
-      if (useRing) this.kRingFull(a, P, lAcc);
-      if (useBinary) this.kBinFull(a, P, lAcc);
-      if (useSpeed) this.kSpeedFull(a, lAcc);
-      if (useGateKl) {
-        const g0i = clamp(a.g0, 0.04, 0.96);
-        this.kGateFull(gVal, Math.log(g0i / (1 - g0i)), P, lAcc);
+      const g0i = clamp(a.g0, 0.04, 0.96);
+      const ellG0 = Math.log(g0i / (1 - g0i));
+      const localKernels = this.localKernels;
+      for (let li = 0; li < localKernels.length; li++) {
+        const lk = localKernels[li]!;
+        if (this.energy.isDisabled(lk.id)) continue;
+        lk.full(a, P, gVal, ellG0, lAcc);
       }
 
       let totalF = lAcc.totalF;
@@ -1228,8 +1196,8 @@ export class Level1cRuntime {
       let dFdby = lAcc.dFdby;
       let dFdsx = lAcc.dFdsx;
       let dFdsy = lAcc.dFdsy;
-      let dFdx = 0;
-      let dFdy = 0;
+      let dFdx = lAcc.dFdx;
+      let dFdy = lAcc.dFdy;
       let dFdvx = lAcc.dFdvx;
       let dFdvy = lAcc.dFdvy;
       let dFdg = lAcc.dFdg;
@@ -1581,15 +1549,9 @@ export class Level1cRuntime {
 
     const useBms = !P.commCut && !this.energy.isDisabled("social_belief_bms");
     const useConf = !P.commCut && !this.energy.isDisabled("social_conformity");
-    const useGateKl = !this.energy.isDisabled("sensory_gate_kl");
     const useAgency = !this.energy.isDisabled("agency_empowerment") && P.kappaE > 0;
-    const useSpeed = !this.energy.isDisabled("kinetic_self_propulsion");
-    const useAuth = !this.energy.isDisabled("authenticity_cost");
     const useWorld = !this.energy.isDisabled("world_likelihood");
     const useBounds = !this.energy.isDisabled("body_space_arena");
-    const useIdentity = !this.energy.isDisabled("identity_anchor");
-    const useRing = !this.energy.isDisabled("conviction_ring") && P.kRing > 0;
-    const useBinary = !this.energy.isDisabled("binary_worldview") && P.gBinary > 0;
 
     const wA = level1cCellAreaWeight(fld);
     const invRw2 = 1 / (P.worldRadius * P.worldRadius);
@@ -1638,23 +1600,24 @@ export class Level1cRuntime {
       lAcc.dFdsy = 0;
       lAcc.dFdvx = 0;
       lAcc.dFdvy = 0;
+      lAcc.dFdx = 0;
+      lAcc.dFdy = 0;
       lAcc.dFdg = 0;
-      if (useIdentity) this.kIdGrad(a, lAcc);
-      if (useAuth) this.kAuthGrad(a, lAcc);
-      if (useRing) this.kRingGrad(a, P, lAcc);
-      if (useBinary) this.kBinGrad(a, P, lAcc);
-      if (useSpeed) this.kSpeedGrad(a, lAcc);
-      if (useGateKl) {
-        const g0i = clamp(a.g0, 0.04, 0.96);
-        this.kGateGrad(gVal, Math.log(g0i / (1 - g0i)), P, lAcc);
+      const g0i = clamp(a.g0, 0.04, 0.96);
+      const ellG0 = Math.log(g0i / (1 - g0i));
+      const localKernels = this.localKernels;
+      for (let li = 0; li < localKernels.length; li++) {
+        const lk = localKernels[li]!;
+        if (this.energy.isDisabled(lk.id)) continue;
+        lk.grad(a, P, gVal, ellG0, lAcc);
       }
 
       let dFdbx = lAcc.dFdbx;
       let dFdby = lAcc.dFdby;
       let dFdsx = lAcc.dFdsx;
       let dFdsy = lAcc.dFdsy;
-      let dFdx = 0;
-      let dFdy = 0;
+      let dFdx = lAcc.dFdx;
+      let dFdy = lAcc.dFdy;
       let dFdvx = lAcc.dFdvx;
       let dFdvy = lAcc.dFdvy;
       let dFdg = lAcc.dFdg;

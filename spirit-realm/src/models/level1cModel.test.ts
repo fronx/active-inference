@@ -20,6 +20,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { checkStrokeRatchet } from "../../../packages/aif-ts/src/workbench/ratchet.js";
+import { exprTerm } from "./level1c/adEnv.js";
+import { Level1cRuntime } from "./level1c/integrators.js";
 import {
   LEVEL1C_PASS0_EXPLORE_MILESTONE,
   LEVEL1C_PRESETS,
@@ -523,5 +525,49 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     }
     expect(modelA.state.agents[0]!.x).toBeCloseTo(modelB.state.agents[0]!.x, 12);
     expect(modelA.state.agents[0]!.bx).toBeCloseTo(modelB.state.agents[0]!.bx, 12);
+  });
+
+  it("auto-compiles new scope:\"local\" exprTerms into dense & sparse CPU runtimes without touching integrators.ts", () => {
+    const extraTerm = exprTerm({
+      id: "test_belief_position_cross",
+      label: "Synthetic Local Cross-Coupling",
+      provenance: "T2_REGIME_PRIOR",
+      scope: "local",
+      constants: { c_x: 0.35 },
+      formula: `0.5 * c_x * (b_i.x * x_i.x + b_i.y * x_i.y)^2`,
+    });
+
+    for (const nAgents of [6, LEVEL1C_SPARSE_THRESHOLD + 5]) {
+      const mBase = new Level1cModel({ nAgents }, 31);
+      const mExtra = new Level1cModel({ nAgents }, 31);
+      mExtra.energy.addTerm(extraTerm);
+
+      // Zero noise so velocity/belief step isolates pure compiled local gradient
+      mBase.setParamsInPlace({ noiseX: 0, noiseB: 0 });
+      mExtra.setParamsInPlace({ noiseX: 0, noiseB: 0 });
+
+      const gExpected = createLevel1cGrad(1);
+      extraTerm.grad(mExtra.state, { agentIndex: 0 }, gExpected);
+
+      const rtBase = new Level1cRuntime(mBase.state, mBase.energy, () => 0.5);
+      const rtExtra = new Level1cRuntime(mExtra.state, mExtra.energy, () => 0.5);
+
+      const dt = 0.01;
+      rtBase.step(dt);
+      rtExtra.step(dt);
+
+      const aBase = mBase.state.agents[0]!;
+      const aExtra = mExtra.state.agents[0]!;
+      const dvxDiff = aExtra.vx - aBase.vx;
+      const dvyDiff = aExtra.vy - aBase.vy;
+      expect(dvxDiff).toBeCloseTo(-dt * mExtra.state.params.mobilityX * gExpected.dFdx, 10);
+      expect(dvyDiff).toBeCloseTo(-dt * mExtra.state.params.mobilityX * gExpected.dFdy, 10);
+
+      const rep = mExtra.verifyAgentGradients(0, { checkPerTerm: true });
+      expect(rep.ok, `Synthetic local term FD failed: worst=${rep.worstCoord} err=${rep.maxAbsErr}`).toBe(
+        true,
+      );
+      expect(rep.maxAbsErr).toBeLessThan(1e-6);
+    }
   });
 });

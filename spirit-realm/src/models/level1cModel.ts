@@ -140,6 +140,7 @@ export const LEVEL1C_TERMS = {
   social_belief_bms: exprTerm({
     id: "social_belief_bms",
     label: "Markov-Blanket BMS, Velocity Alignment & IG_2D Trust KL",
+    scope: "peer",
     constants: { Z_0: Z0 },
     formula: `
       (1 / Z_0) * sum(j in peers,
@@ -152,21 +153,25 @@ export const LEVEL1C_TERMS = {
   social_conformity: exprTerm({
     id: "social_conformity",
     label: "Trusted-Peer Public Speech Conformity",
+    scope: "peer",
     formula: `(pi_c / (2 * Z_0)) * sum(j in peers, K_ij * W_ij * ||s_i - s_j||^2)`,
   }),
   sensory_gate_kl: exprTerm({
     id: "sensory_gate_kl",
     label: "Active Sensory Gate Bernoulli KL Prior",
+    scope: "local",
     formula: `kappa_g * kl(g_i, ell_g0)`,
   }),
   authenticity_cost: exprTerm({
     id: "authenticity_cost",
     label: "Speech-Belief Authenticity Precision",
+    scope: "local",
     formula: `0.5 * pi_auth * ||s_i - b_i||^2`,
   }),
   world_likelihood: exprTerm({
     id: "world_likelihood",
     label: "Gated 8-Ray Horizon Transmittance World Likelihood",
+    scope: "field",
     constants: { beta_occ: BETA_OCC, eps_occ: OCC_EPS_D2, N_rays: OCC_RAYS },
     formula: `
       let g_c = clamp(g_i, 1e-7, 1 - 1e-7);
@@ -184,6 +189,7 @@ export const LEVEL1C_TERMS = {
   body_space_arena: exprTerm({
     id: "body_space_arena",
     label: "Solid-Body Exclusion, Personal Spacing & Arena Bounds",
+    scope: "body",
     constants: {
       k_space: SPACE_K,
       k_body: BODY_K,
@@ -203,6 +209,7 @@ export const LEVEL1C_TERMS = {
   agency_empowerment: exprTerm({
     id: "agency_empowerment",
     label: "Counterfactual Work & Kalman Empowerment Deficit",
+    scope: "field",
     constants: { Z_0: Z0 },
     formula: `
       let g_c = clamp(g_i, 1e-7, 1 - 1e-7);
@@ -220,23 +227,29 @@ export const LEVEL1C_TERMS = {
   kinetic_self_propulsion: exprTerm({
     id: "kinetic_self_propulsion",
     label: "Zero-Constant Epistemic & Authorship Kinetic Speed",
+    scope: "local",
     constants: { k_v: SPEED_WELL_K },
     formula: `0.25 * k_v * (||v_i||^2 - v_pref^2)^2`,
   }),
   identity_anchor: exprTerm({
     id: "identity_anchor",
     label: "Slow Personal Identity Anchor Prior",
+    scope: "local",
     formula: `0.5 * pi_self * ||b_i - b0_i||^2`,
   }),
   conviction_ring: exprTerm({
     id: "conviction_ring",
     label: "Isotropic 2D Stance-Conviction Ring Prior",
+    scope: "local",
+    zeroGuard: "k_ring",
     constants: { r_0: RING_R0 },
     formula: `0.25 * k_ring * (||b_i||^2 - r_0^2)^2`,
   }),
   binary_worldview: exprTerm({
     id: "binary_worldview",
     label: "Optional Binary Either-Or Worldview Prior",
+    scope: "local",
+    zeroGuard: "g_bin",
     constants: { k: BIN_K, m: BIN_M },
     formula: `g_bin * (0.5 * b_i.x^2 - (m / k) * logCosh(k * b_i.x) + 0.75 * b_i.y^2)`,
   }),

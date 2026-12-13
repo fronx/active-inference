@@ -65,6 +65,8 @@ export interface ProvenanceTermDescriptor {
   readonly phenomena?: readonly string[];
 }
 
+export type EnergyTermScope = "local" | "peer" | "body" | "field";
+
 /**
  * A single composable factor F_k(state, ctx) of a Variational Free Energy functional.
  *
@@ -76,6 +78,8 @@ export interface EnergyTerm<S, C = undefined, G = Float64Array> {
   readonly id: string;
   readonly label: string;
   readonly provenance: ProvenanceTier;
+  readonly scope?: EnergyTermScope;
+  readonly zeroGuard?: string;
   readonly dof: number;
   readonly constants?: Readonly<Record<string, number>>;
   readonly equation: string;
@@ -732,6 +736,10 @@ export interface BoundExprTermSpec {
   readonly id: string;
   readonly label: string;
   readonly provenance?: ProvenanceTier;
+  /** Structural scope used by CPU & GPU compilers to auto-dispatch `local` vs `peer`/`body`/`field` terms. */
+  readonly scope?: EnergyTermScope;
+  /** Optional formula symbol name whose positivity skips evaluation (`symbol > 0`). */
+  readonly zeroGuard?: string;
   /** Pure mathematical formula parsed once into an `Expr` AST (single source of truth). */
   readonly formula: string;
   /** Declared fixed constants required by `formula`; audited and auto-counted into `dof`. */
@@ -806,6 +814,8 @@ export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
       id: spec.id,
       label: spec.label,
       ...(spec.provenance !== undefined ? { provenance: spec.provenance } : {}),
+      ...(spec.scope !== undefined ? { scope: spec.scope } : {}),
+      ...(spec.zeroGuard !== undefined ? { zeroGuard: spec.zeroGuard } : {}),
       dof,
       ...(constKeys.length > 0 ? { constants: audit.used } : {}),
       equation,

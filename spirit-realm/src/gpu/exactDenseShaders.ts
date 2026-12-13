@@ -26,6 +26,7 @@ import {
   unwrapLet,
 } from "../../../packages/aif-ts/src/math/compileExpr.js";
 import { LEVEL1C_TERMS } from "../models/level1cModel.js";
+import { SIM_UNIFORM_WGSL, WGSL_LEVEL1C_CONSTANTS } from "./simUniforms.js";
 import {
   AGENT_STRIDE_BYTES,
   FIELD_CELLS,
@@ -332,14 +333,7 @@ export const DENSE_PREPASS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
 ${WGSL_EXACT_STRUCTS}
 
-const INV_Z0: f32 = 0.16666667;
-const SIGMA_REF2: f32 = 0.3;
-const MIN_SIG2: f32 = 0.015;
-const MAX_SIG2: f32 = 0.9;
-const GATE_LOGIT_MIN: f32 = -4.5;
-const GATE_LOGIT_MAX: f32 = 4.5;
-const BETA_OCC: f32 = 2.2;
-const OCC_EPS_D2: f32 = 0.0004;
+${WGSL_LEVEL1C_CONSTANTS}
 
 var<private> RAY_UX: array<f32, 8> = array<f32, 8>(
   1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678, 0.0, 0.70710678
@@ -668,90 +662,88 @@ fn dense_splat_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 // 3. Exact-Dense Level 1c VFE Agent Physics + Trust + Telemetry (8 storage)
 // ---------------------------------------------------------------------------
 
-/** Auto-derived WGSL code for the 6 closed-form single-agent Level 1c VFE terms. */
+const U = SIM_UNIFORM_WGSL;
+
+const EXACT_DENSE_LOCAL_VECTORS = {
+  b_i: { x: "bx", y: "by" },
+  b0_i: { x: "b0x", y: "b0y" },
+  s_i: { x: "sx", y: "sy" },
+  v_i: { x: "vx", y: "vy" },
+  x_i: { x: "x", y: "y" },
+} as const;
+
+const EXACT_DENSE_LOCAL_WRT = ["bx", "by", "sx", "sy", "vx", "vy", "x", "y", "g_i"] as const;
+
+const EXACT_DENSE_LOCAL_SYMBOL_MAP: Readonly<Record<string, string>> = {
+  bx: "bx",
+  by: "by",
+  b0x: "b0x",
+  b0y: "b0y",
+  sx: "sx",
+  sy: "sy",
+  vx: "vxN",
+  vy: "vyN",
+  x: "x",
+  y: "y",
+  g_i: "gate",
+  ell_g0: "ellG0",
+  pi_self: "ap.piSelf",
+  pi_auth: "ap.piAuth",
+  k_ring: U.kRing,
+  g_bin: U.gBinary,
+  v_pref: "vPrefN",
+  kappa_g: U.kappaG,
+  pi_w: U.piWorld,
+  pi_c: "ap.piConformity",
+  pi_bms: "ap.piBms",
+  c_0: "ap.c0",
+  E_out: "ap.eOut",
+  A_aim: "actionAim",
+  E_pref: "ap.ePref",
+  kappa_E: U.kappaE,
+  gamma_w: U.gammaW,
+  w_soc: U.wSoc,
+  R_arena: "arenaR",
+  r_body: "bodyR",
+};
+
+const EXACT_DENSE_LOCAL_GRAD_TARGETS: Readonly<Record<string, string>> = {
+  bx: "acc.dFdbx",
+  by: "acc.dFdby",
+  sx: "acc.dFdsx",
+  sy: "acc.dFdsy",
+  vx: "acc.dFdvx",
+  vy: "acc.dFdvy",
+  x: "acc.dFdx",
+  y: "acc.dFdy",
+  g_i: "dFdg",
+};
+
+/** Auto-derived WGSL code for all `scope: "local"` Level 1c VFE terms. */
 export const EXACT_DENSE_LOCAL_TERMS_WGSL = [
   "  // Auto-derived from LEVEL1C_TERMS via compileExpr.ts",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.identity_anchor.expr!,
-    constants: LEVEL1C_TERMS.identity_anchor.constants,
-    vectors: { b_i: { x: "bx", y: "by" }, b0_i: { x: "b0x", y: "b0y" } },
-    wrt: ["bx", "by"],
-    symbolMap: { pi_self: "ap.piSelf", bx: "bx", by: "by", b0x: "b0x", b0y: "b0y" },
-    target: "wgsl",
-    energyTarget: "acc.totalF",
-    gradTargets: { bx: "acc.dFdbx", by: "acc.dFdby" },
-    indent: "  ",
-    tempPrefix: "_id",
-  }),
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.authenticity_cost.expr!,
-    constants: LEVEL1C_TERMS.authenticity_cost.constants,
-    vectors: { s_i: { x: "sx", y: "sy" }, b_i: { x: "bx", y: "by" } },
-    wrt: ["sx", "sy", "bx", "by"],
-    symbolMap: { pi_auth: "ap.piAuth", sx: "sx", sy: "sy", bx: "bx", by: "by" },
-    target: "wgsl",
-    energyTarget: "acc.totalF",
-    gradTargets: { sx: "acc.dFdsx", sy: "acc.dFdsy", bx: "acc.dFdbx", by: "acc.dFdby" },
-    indent: "  ",
-    tempPrefix: "_au",
-  }),
-  "  let kRing = sim.f4.y;",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.conviction_ring.expr!,
-    constants: LEVEL1C_TERMS.conviction_ring.constants,
-    vectors: { b_i: { x: "bx", y: "by" } },
-    wrt: ["bx", "by"],
-    symbolMap: { k_ring: "kRing", bx: "bx", by: "by" },
-    target: "wgsl",
-    energyTarget: "acc.totalF",
-    gradTargets: { bx: "acc.dFdbx", by: "acc.dFdby" },
-    guard: "kRing > 0.0",
-    indent: "  ",
-    tempPrefix: "_rg",
-  }),
-  "  let gBinary = sim.f4.z;",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.binary_worldview.expr!,
-    constants: LEVEL1C_TERMS.binary_worldview.constants,
-    vectors: { b_i: { x: "bx", y: "by" } },
-    wrt: ["bx", "by"],
-    symbolMap: { g_bin: "gBinary", bx: "bx", by: "by" },
-    target: "wgsl",
-    energyTarget: "acc.totalF",
-    gradTargets: { bx: "acc.dFdbx", by: "acc.dFdby" },
-    guard: "gBinary > 0.0",
-    indent: "  ",
-    tempPrefix: "_bn",
-  }),
   "  let vxN = vx / velScale;",
   "  let vyN = vy / velScale;",
   "  let vPrefN = vPref / velScale;",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.kinetic_self_propulsion.expr!,
-    constants: LEVEL1C_TERMS.kinetic_self_propulsion.constants,
-    vectors: { v_i: { x: "vx", y: "vy" } },
-    wrt: ["vx", "vy"],
-    symbolMap: { v_pref: "vPrefN", vx: "vxN", vy: "vyN" },
-    target: "wgsl",
-    energyTarget: "acc.totalF",
-    gradTargets: { vx: "acc.dFdvx", vy: "acc.dFdvy" },
-    indent: "  ",
-    tempPrefix: "_sp",
-  }),
   "  let g0c = clamp(ap.g0, 0.04, 0.96);",
   "  let ellG0 = log(g0c / (1.0 - g0c));",
-  emitClosedFormBlock({
-    expr: LEVEL1C_TERMS.sensory_gate_kl.expr!,
-    constants: LEVEL1C_TERMS.sensory_gate_kl.constants,
-    vectors: {},
-    wrt: ["g_i"],
-    symbolMap: { kappa_g: "sim.f7.w", g_i: "gate", ell_g0: "ellG0" },
-    target: "wgsl",
-    energyTarget: "acc.totalF",
-    gradTargets: { g_i: "dFdg" },
-    indent: "  ",
-    tempPrefix: "_gt",
-  }),
+  ...Object.values(LEVEL1C_TERMS)
+    .filter((t) => t.scope === "local")
+    .map((t, idx) =>
+      emitClosedFormBlock({
+        expr: t.expr!,
+        constants: t.constants,
+        vectors: EXACT_DENSE_LOCAL_VECTORS,
+        wrt: EXACT_DENSE_LOCAL_WRT,
+        symbolMap: EXACT_DENSE_LOCAL_SYMBOL_MAP,
+        target: "wgsl",
+        energyTarget: "acc.totalF",
+        gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
+        guard: t.zeroGuard ? `${EXACT_DENSE_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+        indent: "  ",
+        tempPrefix: `_loc${idx}_`,
+      }),
+    ),
 ].join("\n");
 
 /** Auto-derived WGSL blocks for pairwise & field terms in `DENSE_STEP_AGENTS_WGSL`. */
@@ -932,13 +924,13 @@ const EXACT_DENSE_PATCH_WGSL = [
     symbolMap: {
       x: "x",
       y: "y",
-      xp: "sim.f10.x",
-      yp: "sim.f10.y",
+      xp: U.patchX,
+      yp: U.patchY,
       bx: "bx",
       by: "by",
-      bxp: "sim.f11.x",
-      byp: "sim.f11.y",
-      pi_patch: "sim.f10.w",
+      bxp: U.patchBx,
+      byp: U.patchBy,
+      pi_patch: U.patchStrength,
       r_p: "pRad",
     },
     target: "wgsl",
@@ -989,8 +981,8 @@ const EXACT_DENSE_AGENCY_OUTER_WGSL = [
       kappa_E: "kappaE",
       E_pref: "ap.ePref",
       A_aim: "actionAim",
-      gamma_w: "sim.f6.w",
-      w_soc: "sim.f7.x",
+      gamma_w: U.gammaW,
+      w_soc: U.wSoc,
       R_w: "rWorldSum",
       R_soc: "acc.rSocSum",
     },
@@ -1027,22 +1019,7 @@ ${WGSL_COMMON_STRUCTS}
 ${WGSL_EXACT_STRUCTS}
 ${WGSL_NEEDS_UNIFORMS}
 
-const Z0: f32 = 6.0;
-const INV_Z0: f32 = 0.16666667;
-const MIN_SIG2: f32 = 0.015;
-const MAX_SIG2: f32 = 0.9;
-const RING_R0: f32 = 0.78;
-const BIN_M: f32 = 0.88;
-const BIN_K: f32 = 4.0;
-const BODY_K: f32 = 56.0;
-const SPACE_K: f32 = 16.0;
-const ARENA_K: f32 = 9.0;
-const BELIEF_BOUND_R: f32 = 1.15;
-const BELIEF_BOUND_K: f32 = 8.0;
-const SPEED_WELL_K: f32 = 28.0;
-const GATE_LOGIT_MIN: f32 = -4.5;
-const GATE_LOGIT_MAX: f32 = 4.5;
-const PRIOR_LOGIT_BIAS: f32 = -0.15;
+${WGSL_LEVEL1C_CONSTANTS}
 const PI_VAL: f32 = 3.14159265359;
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;

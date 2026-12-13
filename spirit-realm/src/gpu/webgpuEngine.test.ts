@@ -20,7 +20,16 @@ import {
   didacticControlsToLevel1cPatch,
   type DidacticControls,
 } from "../models/level1cDidacticAdapter.js";
-import { DEFAULT_LEVEL1C_PARAMS, type Level1cParams } from "../models/level1cModel.js";
+import {
+  DEFAULT_LEVEL1C_PARAMS,
+  type Level1cParams,
+} from "../models/level1cModel.js";
+import { BETA_OCC, BODY_K, SPACE_K, Z0 } from "../models/level1c/constants.js";
+import {
+  SIM_UNIFORM_INDEX,
+  SIM_UNIFORM_WGSL,
+  WGSL_LEVEL1C_CONSTANTS,
+} from "./simUniforms.js";
 import {
   createInitialResourceSites,
   NEEDS_UNIFORM_BYTES,
@@ -160,6 +169,17 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(EXACT_DENSE_WGSL_SHADERS.densePrepass).not.toMatch(/\bpow\(/);
     expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).not.toMatch(/\bpow\(/);
     expect(LEVEL1C_WGSL_SHADERS.stepAgents).not.toMatch(/\bpow\(/);
+
+    // Declarative SimUniforms & single-source constants from constants.ts
+    expect(WGSL_LEVEL1C_CONSTANTS).toContain(`const Z0: f32 = ${Z0}.0;`);
+    expect(WGSL_LEVEL1C_CONSTANTS).toContain(`const BODY_K: f32 = ${BODY_K}.0;`);
+    expect(WGSL_LEVEL1C_CONSTANTS).toContain(`const SPACE_K: f32 = ${SPACE_K}.0;`);
+    expect(WGSL_LEVEL1C_CONSTANTS).toContain(`const BETA_OCC: f32 = ${BETA_OCC};`);
+    expect(SIM_UNIFORM_INDEX.kRing).toBe(21);
+    expect(SIM_UNIFORM_WGSL.kRing).toBe("sim.f4.y");
+    expect(SIM_UNIFORM_WGSL.paintBy).toBe("sim.f13.w");
+    expect(EXACT_DENSE_WGSL_SHADERS.denseStepAgents).not.toMatch(/\bconst\s+(?:RING_R0|BIN_M|SPEED_WELL_K)\b/);
+    expect(LEVEL1C_WGSL_SHADERS.stepAgents).not.toMatch(/\bconst\s+(?:RING_R0|BIN_M|SPEED_WELL_K)\b/);
 
     // Balanced braces, zero WGSL reserved keywords & no module-scope `const ... : array<` that breaks Tint dynamic indexing
     for (const [name, src] of Object.entries(LEVEL1C_WGSL_SHADERS)) {

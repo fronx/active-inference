@@ -1593,6 +1593,7 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
 
   // 10b. Opt-in Needs layer (auto-derived from LEVEL1C_TERMS.needs_foraging)
   var vitalityOut: f32 = 0.0;
+  var needsIntake: f32 = 0.0;
   if (needsEnabled) {
     let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
     let kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / cDist;
@@ -1634,6 +1635,7 @@ ${EXACT_DENSE_BOUNDS_LOCAL_WGSL}
 
 ${EXACT_DENSE_SITE_TERMS_WGSL}
 
+    needsIntake = intake;
     let cruiseDen = max(0.08, sim.f8.z * velScale);
     let speedFrac = length(vec2<f32>(vx, vy)) / cruiseDen;
     let drain = 0.02 + 0.014 * min(2.0, speedFrac);
@@ -1714,8 +1716,10 @@ ${EXACT_DENSE_SITE_TERMS_WGSL}
 
   let piW = piWorld * effExposure;
   let socEnergy = (ap.piBms * INV_Z0) * (acc.sumKWSurprise * socialNorm);
-  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise;
-  let targetSig2 = clamp(vol / totalBeliefPrec, MIN_SIG2, MAX_SIG2);
+  let needsErrVol = select(0.0, NEEDS_INTEROCEPTIVE_ERR * urgency * urgency * urgency, needsEnabled);
+  let needsHarvPrec = select(0.0, NEEDS_HARVEST_PREC * needsIntake, needsEnabled);
+  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsErrVol;
+  let targetSig2 = clamp(vol / (totalBeliefPrec + needsHarvPrec), MIN_SIG2, MAX_SIG2);
   let sig2Next = select(
     clamp(sigma2 + dt * 1.6 * (targetSig2 - sigma2), MIN_SIG2, MAX_SIG2),
     clamp(pinnedSig2, MIN_SIG2, MAX_SIG2),

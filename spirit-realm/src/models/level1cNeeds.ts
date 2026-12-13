@@ -31,6 +31,8 @@ export const NEEDS_PULL_URGENCY = 2.5;
 export const NEEDS_GATE_BASE = 0.45;
 export const NEEDS_GATE_URGENCY = 1.55;
 export const NEEDS_STUBBORN_SOCIAL_COEF = 0.65;
+export const NEEDS_INTEROCEPTIVE_ERR = 1.8;
+export const NEEDS_HARVEST_PREC = 6.0;
 
 export type ResourceSiteKind = 0 | 1; // 0 = soft (solo), 1 = stubborn (team)
 
@@ -76,6 +78,22 @@ export function computeNeedsKappa(
     cDist,
     kappaNeed: (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * u) / cDist,
     kappaGNeed: NEEDS_GATE_BASE + NEEDS_GATE_URGENCY * u,
+  };
+}
+
+/**
+ * Compute pure-AIF interoceptive surprisal volume (`NEEDS_INTEROCEPTIVE_ERR * (1 - V)^3`)
+ * and pragmatic harvest confirmation precision (`NEEDS_HARVEST_PREC * intake`) for Laplace
+ * Empirical-Bayes posterior variance (`sigma_i^2`). Zero effect when Needs is OFF.
+ */
+export function computeNeedsLaplaceTerms(
+  urgency: number,
+  intake: number,
+): { readonly errVol: number; readonly harvestPrec: number } {
+  const u = clamp(urgency, 0, 1);
+  return {
+    errVol: NEEDS_INTEROCEPTIVE_ERR * u * u * u,
+    harvestPrec: NEEDS_HARVEST_PREC * Math.max(0, intake),
   };
 }
 

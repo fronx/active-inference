@@ -727,6 +727,46 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(hierHarvestWork + hierRelocs).toBeGreaterThan(cultHarvestWork + cultRelocs);
   });
 
+  it("Interoceptive Laplace variance: harvesting scout earns sharper precision and authority over a hungry core", () => {
+    const hierSpec = DIDACTIC_PRESETS.find((p) => p.id === "hierarchy")!;
+    const m = new Level1cModel({ ...hierSpec.params, nAgents: 10, needsEnabled: true }, 7);
+    const softSite = m.state.resourceSites.find((s) => s.kind === 0)!;
+    m.configureAgent(0, { x: 0, y: 0, vx: 0, vy: 0, sigma2: 0.04, vitality: 0.22 });
+    m.configureAgent(1, {
+      x: softSite.x * 0.65,
+      y: softSite.y * 0.65,
+      vx: 0,
+      vy: 0,
+      sigma2: 0.30,
+      vitality: 0.85,
+    });
+    softSite.x = m.state.agents[1]!.x;
+    softSite.y = m.state.agents[1]!.y;
+    for (let k = 2; k < 10; k++) {
+      m.configureAgent(k, { x: 0.1 * Math.cos(k), y: 0.1 * Math.sin(k), vitality: 0.35 });
+    }
+    m.reinitTrustFromState();
+    m.updateGeometryAndFieldState();
+
+    const wCoreToScoutInit = m.state.channel!.weights[0 * 10 + 1]!;
+    expect(wCoreToScoutInit).toBeLessThan(0.1);
+
+    for (let s = 0; s < 160; s++) {
+      m.step(0.025);
+    }
+
+    const core = m.state.agents[0]!;
+    const scout = m.state.agents[1]!;
+    const ch = m.state.channel!;
+    const wCoreToScoutEnd = ch.weights[0 * 10 + 1]!;
+    const wScoutToCoreEnd = ch.weights[1 * 10 + 0]!;
+
+    expect(scout.vitality).toBeGreaterThan(core.vitality);
+    expect(scout.sigma2).toBeLessThan(core.sigma2);
+    expect(wCoreToScoutEnd).toBeGreaterThan(0.55);
+    expect(wCoreToScoutEnd).toBeGreaterThan(wScoutToCoreEnd);
+  });
+
   it("rejects unbound symbols at exprTerm definition time and unwired non-local terms in Level1cRuntime", () => {
     expect(() =>
       exprTerm({

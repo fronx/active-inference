@@ -1333,6 +1333,7 @@ ${SPARSE_GPU_PATCH_WGSL}
 ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
 
   // 10b. Opt-in Needs foraging layer (auto-derived from LEVEL1C_TERMS, scope: "sites")
+  var needsIntake: f32 = 0.0;
   if (needsEnabled) {
     let cDist = NEEDS_DIST_WEIGHT / max(0.6, arenaR);
     let kappaNeed = (NEEDS_PULL_BASE + NEEDS_PULL_URGENCY * urgency) / cDist;
@@ -1348,6 +1349,10 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
       }
       let prt = needs.sites[sIdx].posRadThresh;
       let em = needs.sites[sIdx].energyMeta;
+      let sRad = max(0.05, prt.z);
+      let dxS = x - prt.x;
+      let dyS = y - prt.y;
+      let dS = sqrt(dxS * dxS + dyS * dyS);
       let eFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
       let lastYield = clamp(em.z, 0.0, 1.0);
       let isStubborn = em.w >= 0.5;
@@ -1359,6 +1364,12 @@ ${SPARSE_GPU_BOUNDS_LOCAL_WGSL}
       siteX[sIdx] = prt.x;
       siteY[sIdx] = prt.y;
       siteReward[sIdx] = select(1.0, 1.35, isStubborn) * eFrac * feas;
+      if (dS < sRad && em.x > 0.02) {
+        let falloff = 1.0 - dS / sRad;
+        let gainRate = select(0.34, 0.46, isStubborn);
+        let siteWork = (0.35 + 0.65 * gate) * (0.4 + 0.6 * actionAim);
+        needsIntake = needsIntake + gainRate * lastYield * (0.55 + 0.45 * falloff) * siteWork;
+      }
     }
 ${SPARSE_GPU_SITE_TERMS_WGSL}
   }
@@ -1424,8 +1435,10 @@ ${SPARSE_GPU_SITE_TERMS_WGSL}
   // 3-Constant Laplace-Curvature Empirical-Bayes Posterior Variance sigma2
   let piW = piWorld * effExposure;
   let socEnergy = (ap.piBms * INV_Z0) * (sumKWSurprise * socialNorm);
-  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise;
-  let targetSig2 = clamp(vol / totalBeliefPrec, MIN_SIG2, MAX_SIG2);
+  let needsErrVol = select(0.0, NEEDS_INTEROCEPTIVE_ERR * urgency * urgency * urgency, needsEnabled);
+  let needsHarvPrec = select(0.0, NEEDS_HARVEST_PREC * needsIntake, needsEnabled);
+  let vol = MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise + needsErrVol;
+  let targetSig2 = clamp(vol / (totalBeliefPrec + needsHarvPrec), MIN_SIG2, MAX_SIG2);
   let sig2Next = clamp(sigma2 + dt * 1.6 * (targetSig2 - sigma2), MIN_SIG2, MAX_SIG2);
 
   let maskGapNext = clamp(0.5 * length(vec2<f32>(sxNext - bxNext, syNext - byNext)), 0.0, 1.0);

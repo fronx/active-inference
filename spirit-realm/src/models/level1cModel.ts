@@ -282,7 +282,7 @@ export function buildLevel1cEnergy(
     id: "laplace_posterior_variance",
     label: "Laplace-Curvature Empirical-Bayes Posterior Variance",
     equation:
-      "sigma_i^2 -> clamp((sigma_min^2 + pi_w*(0.19 + 2.2*err_w) + 0.75*(Pi_bms/Z_0)*sum K*W*||b_i - s_j||^2 + err_patch) / P_bel,i)",
+      "sigma_i^2 -> clamp((sigma_min^2 + pi_w*(0.19 + 2.2*err_w) + 0.75*(Pi_bms/Z_0)*sum K*W*||b_i - s_j||^2 + err_patch + err_int) / (P_bel,i + P_harv))",
     provenance: "T0_PURE_AIF",
     dof: 3,
     exactGrad: false,

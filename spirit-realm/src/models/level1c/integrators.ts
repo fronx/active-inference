@@ -33,6 +33,7 @@ import {
   MAX_RESOURCE_SITES,
   computeNeedsAgentWork,
   computeNeedsKappa,
+  computeNeedsLaplaceTerms,
   computeNeedsSiteReward,
   createInitialResourceSites,
   stepResourceSites,
@@ -172,6 +173,8 @@ export class Level1cRuntime {
     dFdx: 0,
     dFdy: 0,
     dFdg: 0,
+    intake: 0,
+    urgency: 0,
     vitality: 0.78,
   };
   private readonly localAcc = {
@@ -1332,6 +1335,8 @@ export class Level1cRuntime {
     const { cDist, kappaNeed, kappaGNeed } = computeNeedsKappa(urgency, this.state.params.arenaRadius);
     const scratch = this.needsStepScratch;
     zeroCoordAcc(scratch);
+    scratch.intake = 0;
+    scratch.urgency = urgency;
 
     const siteKernels = this.siteKernels;
     let anySiteEnabled = false;
@@ -1402,6 +1407,7 @@ export class Level1cRuntime {
       }
     }
 
+    scratch.intake = intake;
     const speedFrac = a.vel.norm() / Math.max(0.08, cruiseSpeed);
     const drain = 0.02 + 0.014 * Math.min(2.0, speedFrac);
     scratch.vitality = clamp(a.vitality + dt * (intake - drain), 0.04, 1.0);
@@ -1794,9 +1800,20 @@ export class Level1cRuntime {
 
       const piW = P.piWorld * a.effExposure;
       const socEnergy = (a.piBms / Z0) * sumKWSurprise;
+      const needsLaplace = P.needsEnabled
+        ? computeNeedsLaplaceTerms(this.needsStepScratch.urgency, this.needsStepScratch.intake)
+        : null;
       const vol =
-        LEVEL1C_MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise;
-      const targetSig2 = clamp(vol / a.totalBeliefPrec, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
+        LEVEL1C_MIN_SIG2 +
+        piW * (0.19 + 2.2 * worldErr) +
+        0.75 * socEnergy +
+        patchSurprise +
+        (needsLaplace?.errVol ?? 0);
+      const targetSig2 = clamp(
+        vol / (a.totalBeliefPrec + (needsLaplace?.harvestPrec ?? 0)),
+        LEVEL1C_MIN_SIG2,
+        LEVEL1C_MAX_SIG2,
+      );
       if (this.draggedConfidence && this.draggedConfidence.ids.has(i)) {
         this.nSig2[i] = clamp(this.draggedConfidence.sigma2, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
       } else if (a.pinnedSigma2 !== null) {
@@ -2267,9 +2284,20 @@ export class Level1cRuntime {
 
       const piW = P.piWorld * a.effExposure;
       const socEnergy = (a.piBms / Z0) * sumKWSurprise;
+      const needsLaplace = P.needsEnabled
+        ? computeNeedsLaplaceTerms(this.needsStepScratch.urgency, this.needsStepScratch.intake)
+        : null;
       const vol =
-        LEVEL1C_MIN_SIG2 + piW * (0.19 + 2.2 * worldErr) + 0.75 * socEnergy + patchSurprise;
-      const targetSig2 = clamp(vol / a.totalBeliefPrec, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
+        LEVEL1C_MIN_SIG2 +
+        piW * (0.19 + 2.2 * worldErr) +
+        0.75 * socEnergy +
+        patchSurprise +
+        (needsLaplace?.errVol ?? 0);
+      const targetSig2 = clamp(
+        vol / (a.totalBeliefPrec + (needsLaplace?.harvestPrec ?? 0)),
+        LEVEL1C_MIN_SIG2,
+        LEVEL1C_MAX_SIG2,
+      );
       if (this.draggedConfidence && this.draggedConfidence.ids.has(i)) {
         this.nSig2[i] = clamp(this.draggedConfidence.sigma2, LEVEL1C_MIN_SIG2, LEVEL1C_MAX_SIG2);
       } else if (a.pinnedSigma2 !== null) {

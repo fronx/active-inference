@@ -11,6 +11,9 @@ import {
   simplifyExpr,
   toLatex,
   toUnicode,
+  validateExprBindings,
+  validateRuntimeEnvAgainstSchema,
+  type ExprEnvSchema,
   type ExprEvalEnv,
 } from "./expr.js";
 import { logCosh, sigmoid, welschPotential, welschWeight } from "./kalman.js";
@@ -449,5 +452,51 @@ describe("Symbolic Expr parser, simplifier, printers & AD evaluator", () => {
     const mml = formatMathML(e, domainOpts);
     expect(mml.main).toContain('<mi mathvariant="normal">ln</mi>');
     expect(mml.main).toContain("<msup><mi>e</mi>");
+  });
+
+  it("validates Expr binding schemas at import time with suggestions, domain checks, type checks, and runtime checks", () => {
+    const schema: ExprEnvSchema = {
+      scalars: ["kappa_g", "kappa_E", "pi_w"],
+      vectors: ["x_i", "b_i"],
+      domains: {
+        sites: { scalars: ["R_s"], vectors: ["x_s"] },
+      },
+    };
+
+    // Unbound symbol inside an aggregation domain + "did you mean?" hint
+    const astMissingSym = simplifyExpr(
+      parseExpr(`-(kappa_need / beta_need) * logSumExp(s in sites, beta_need * (R_s - ||x_i - x_s||))`),
+    );
+    expect(() =>
+      validateExprBindings(
+        astMissingSym,
+        schema,
+        { beta_need: 4.5 },
+        { termId: "needs_foraging", envLabel: "adEnv.ts (createEnv)" },
+      ),
+    ).toThrow(/\[needs_foraging\].*Unbound symbol "kappa_need".*did you mean.*"kappa_E".*"kappa_g".*adEnv\.ts/);
+
+    // Unknown domain name + "did you mean?" hint
+    const astBadDom = simplifyExpr(parseExpr(`sum(s in site, R_s)`));
+    expect(() =>
+      validateExprBindings(astBadDom, schema, {}, { termId: "bad_dom", envLabel: "adEnv.ts" }),
+    ).toThrow(/\[bad_dom\].*Unknown domain "site".*did you mean "sites".*Available domains: \[sites\]/);
+
+    // Scalar/vector misuse caught statically
+    expect(() =>
+      validateExprBindings(simplifyExpr(parseExpr(`||pi_w||`)), schema, {}, { termId: "bad_norm" }),
+    ).toThrow(/\[bad_norm\].*2D vector argument/);
+    expect(() =>
+      validateExprBindings(simplifyExpr(parseExpr(`x_i + 1`)), schema, {}, { termId: "bad_add" }),
+    ).toThrow(/\[bad_add\].*Cannot add scalar and vector/);
+
+    // Runtime schema drift detection
+    expect(() =>
+      validateRuntimeEnvAgainstSchema(
+        { scalars: { kappa_g: 1 }, vectors: { x_i: { x: 0, y: 0 } }, domains: {} },
+        schema,
+        "adEnv.ts",
+      ),
+    ).toThrow(/adEnv\.ts omitted key\(s\) declared in envSchema: \[.*scalars\.kappa_E.*vectors\.b_i.*domains\.sites.*\]/);
   });
 });

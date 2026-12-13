@@ -14,10 +14,12 @@ import {
   bin,
   call,
   collectFreeSymbols,
+  formatUnicode,
   lit,
   neg,
   posPart,
   simplifyExpr,
+  suggestSimilarSymbols,
   sym,
   type BuiltinFn,
   type Expr,
@@ -618,6 +620,10 @@ export interface ClosedFormCompileSpec {
   readonly gradTargets: Readonly<Record<string, string>>;
   /** Optional runtime guard expression (e.g. `kRing > 0.0`). */
   readonly guard?: string;
+  /** Optional diagnostic label (e.g. `"integrators.ts :: needs_foraging"`) shown in errors. */
+  readonly context?: string;
+  /** Permit WGSL `pow(...)` emission for non-integer exponents (default: `false`). */
+  readonly allowWgslPow?: boolean;
   readonly indent?: string;
   readonly tempPrefix?: string;
 }
@@ -694,6 +700,8 @@ function formatCodeNode(
   symbolMap: Readonly<Record<string, string>>,
   hoisted: ReadonlyMap<string, string>,
   skipSelfHoist = false,
+  context?: string,
+  allowWgslPow = false,
 ): string {
   if (!skipSelfHoist && !isTrivialAtom(e)) {
     const key = exprKey(e);
@@ -702,7 +710,8 @@ function formatCodeNode(
   }
 
   const fmtChild = (child: Expr): string =>
-    formatCodeNode(child, target, symbolMap, hoisted, false);
+    formatCodeNode(child, target, symbolMap, hoisted, false, context, allowWgslPow);
+  const ctxPrefix = context ? `[${context}] ` : "";
 
   switch (e.kind) {
     case "lit":
@@ -710,7 +719,15 @@ function formatCodeNode(
     case "sym": {
       const mapped = symbolMap[e.name];
       if (mapped === undefined) {
-        throw new Error(`Missing symbolMap entry for "${e.name}" during ${target.toUpperCase()} codegen.`);
+        const mappedKeys = Object.keys(symbolMap);
+        const suggestions = suggestSimilarSymbols(e.name, mappedKeys);
+        const didYouMean =
+          suggestions.length > 0
+            ? ` (did you mean ${suggestions.map((s) => `"${s}"`).join(" or ")}?)`
+            : "";
+        throw new Error(
+          `${ctxPrefix}Missing symbolMap entry for "${e.name}" during ${target.toUpperCase()} codegen${didYouMean}. Mapped keys: [${mappedKeys.join(", ")}].`,
+        );
       }
       return mapped;
     }
@@ -729,6 +746,11 @@ function formatCodeNode(
         if (p === 4) return `((${b} * ${b}) * (${b} * ${b}))`;
       }
       if (e.op === "^") {
+        if (target === "wgsl" && !allowWgslPow) {
+          throw new Error(
+            `${ctxPrefix}Unsupported non-integer WGSL exponentiation in "${formatUnicode(e).main}". Use small integer exponents (^2, ^3, ^4) so WGSL avoids pow(), or set allowWgslPow: true.`,
+          );
+        }
         const fn = target === "wgsl" ? "pow" : "Math.pow";
         return `${fn}(${fmtChild(e.left)}, ${fmtChild(e.right)})`;
       }
@@ -836,7 +858,15 @@ export function emitClosedFormBlock(spec: ClosedFormCompileSpec): string {
     if ((counts.get(key) ?? 0) < 2) continue;
     const varName = `${tempPrefix}${tempIdx}`;
     tempIdx += 1;
-    const rhs = formatCodeNode(node, spec.target, spec.symbolMap, hoisted, true);
+    const rhs = formatCodeNode(
+      node,
+      spec.target,
+      spec.symbolMap,
+      hoisted,
+      true,
+      spec.context,
+      spec.allowWgslPow,
+    );
     if (spec.target === "wgsl") {
       lines.push(`${innerIndent}let ${varName}: f32 = ${rhs};`);
     } else {
@@ -846,12 +876,28 @@ export function emitClosedFormBlock(spec: ClosedFormCompileSpec): string {
   }
 
   if (includeEnergy && spec.energyTarget) {
-    const eStr = formatCodeNode(primal, spec.target, spec.symbolMap, hoisted);
+    const eStr = formatCodeNode(
+      primal,
+      spec.target,
+      spec.symbolMap,
+      hoisted,
+      false,
+      spec.context,
+      spec.allowWgslPow,
+    );
     lines.push(`${innerIndent}${spec.energyTarget} = ${spec.energyTarget} + ${eStr};`);
   }
 
   for (const g of gradExprs) {
-    const gStr = formatCodeNode(g.expr, spec.target, spec.symbolMap, hoisted);
+    const gStr = formatCodeNode(
+      g.expr,
+      spec.target,
+      spec.symbolMap,
+      hoisted,
+      false,
+      spec.context,
+      spec.allowWgslPow,
+    );
     lines.push(`${innerIndent}${g.targetExpr} = ${g.targetExpr} + ${gStr};`);
   }
 
@@ -981,9 +1027,48 @@ export function extractAggSummand(expr: Expr, domain: string): Expr {
 
   const out = walk(expr);
   if (!out) {
-    throw new Error(`Could not extract linear summand for aggregation domain "${domain}".`);
+    const found = collectAggDomains(expr);
+    throw new Error(
+      `Could not extract linear summand for aggregation domain "${domain}". Found domains: [${found.join(", ")}].`,
+    );
   }
   return out;
+}
+
+function collectAggDomains(expr: Expr): string[] {
+  const domains: string[] = [];
+  const walk = (node: Expr): void => {
+    switch (node.kind) {
+      case "lit":
+      case "sym":
+        return;
+      case "neg":
+      case "norm":
+      case "posPart":
+        walk(node.arg);
+        return;
+      case "comp":
+        walk(node.vec);
+        return;
+      case "bin":
+        walk(node.left);
+        walk(node.right);
+        return;
+      case "call":
+        for (const a of node.args) walk(a);
+        return;
+      case "let":
+        walk(node.value);
+        walk(node.body);
+        return;
+      case "agg":
+        domains.push(node.domain);
+        walk(node.body);
+        return;
+    }
+  };
+  walk(expr);
+  return domains;
 }
 
 /** Find the first `agg(..., domain, body)` anywhere inside `expr` and return its raw `body`. */
@@ -1016,7 +1101,10 @@ export function findAggBody(expr: Expr, domain: string): Expr {
   };
   const out = walk(expr);
   if (!out) {
-    throw new Error(`Aggregation domain "${domain}" not found in Expr.`);
+    const found = collectAggDomains(expr);
+    throw new Error(
+      `Aggregation domain "${domain}" not found in Expr. Found domains: [${found.join(", ")}].`,
+    );
   }
   return out;
 }
@@ -1071,7 +1159,10 @@ export function extractLetBinding(expr: Expr, name: string): Expr {
     preceding.push({ name: cur.name, value: cur.value });
     cur = cur.body;
   }
-  throw new Error(`Let binding "${name}" not found in Expr.`);
+  const foundNames = preceding.map((p) => p.name);
+  throw new Error(
+    `Let binding "${name}" not found in Expr. Available let bindings: [${foundNames.join(", ")}].`,
+  );
 }
 
 /** Strip outer `let` bindings to return the final scalar/vector body expression. */

@@ -19,7 +19,10 @@ import {
   formatMathML,
   formatUnicode,
   simplifyExpr,
+  validateExprBindings,
+  validateRuntimeEnvAgainstSchema,
   type Expr,
+  type ExprEnvSchema,
   type ExprEvalEnv,
   type FormatExprOptions,
 } from "../math/expr.js";
@@ -761,6 +764,10 @@ export interface BoundExprTermBuilder<S, C, G> {
 export interface ExprEnvAdapter<S, C, G, Env extends ExprEvalEnv> {
   /** Default symbol/domain formatting applied to every term created by this factory. */
   readonly defaultFormat?: FormatExprOptions;
+  /** Human-readable source label shown in binding error hints (e.g. `"adEnv.ts (createEnv)"`). */
+  readonly envLabel?: string;
+  /** Declarative environment schema validated statically at term-definition time. */
+  readonly envSchema?: ExprEnvSchema;
   readonly createEnv: (
     tape: Tape,
     state: S,
@@ -778,6 +785,14 @@ export interface ExprEnvAdapter<S, C, G, Env extends ExprEvalEnv> {
 export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
   adapter: ExprEnvAdapter<S, C, G, Env>,
 ): BoundExprTermBuilder<S, C, G> {
+  let runtimeSchemaChecked = false;
+  const checkRuntimeOnce = (env: Env): void => {
+    if (!runtimeSchemaChecked && adapter.envSchema) {
+      runtimeSchemaChecked = true;
+      validateRuntimeEnvAgainstSchema(env, adapter.envSchema, adapter.envLabel);
+    }
+  };
+
   return ((spec: BoundExprTermSpec): TierlessEnergyTerm<S, C, G> => {
     const ast = simplifyExpr(parseExpr(spec.formula));
     const constants = spec.constants ? { ...spec.constants } : {};
@@ -787,6 +802,13 @@ export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
         `Energy term "${spec.id}" declared unused constant(s): [${audit.unused.join(", ")}].`,
       );
     }
+    if (adapter.envSchema) {
+      validateExprBindings(ast, adapter.envSchema, audit.used, {
+        termId: spec.id,
+        envLabel: adapter.envLabel,
+      });
+    }
+    const evalCtx = { termId: spec.id, envLabel: adapter.envLabel };
     const constKeys = Object.keys(audit.used);
     const dof = spec.dof ?? audit.dof;
 
@@ -830,16 +852,48 @@ export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
       eval(state: S, ctx: C): number {
         const tape = new Tape();
         const env = adapter.createEnv(tape, state, ctx, audit.used);
-        return evalExprOnTape(ast, tape, env).value;
+        checkRuntimeOnce(env);
+        return evalExprOnTape(ast, tape, env, evalCtx).value;
       },
       grad(state: S, ctx: C, out: G): void {
         const tape = new Tape();
         const env = adapter.createEnv(tape, state, ctx, audit.used);
-        const root = evalExprOnTape(ast, tape, env);
+        checkRuntimeOnce(env);
+        const root = evalExprOnTape(ast, tape, env, evalCtx);
         tape.backward(root);
         adapter.scatterGrad(tape, env, out);
       },
     };
   }) as BoundExprTermBuilder<S, C, G>;
+}
+
+/**
+ * Exhaustiveness guard ensuring every term in `allTermIds` is wired into a backend (no silent
+ * skipped terms) and flagging stale/unknown handled IDs.
+ */
+export function assertAllTermsHandled(
+  allTermIds: readonly string[],
+  handledTermIds: Iterable<string>,
+  backendLabel: string,
+  hint?: string,
+): void {
+  const allSet = new Set(allTermIds);
+  const handledSet = new Set(handledTermIds);
+  const missing = allTermIds.filter((id) => !handledSet.has(id));
+  const extra = [...handledSet].filter((id) => !allSet.has(id));
+
+  if (missing.length > 0 || extra.length > 0) {
+    const parts: string[] = [];
+    if (missing.length > 0) {
+      parts.push(`unhandled term(s): [${missing.join(", ")}]`);
+    }
+    if (extra.length > 0) {
+      parts.push(`unknown/stale term(s): [${extra.join(", ")}]`);
+    }
+    const defaultHint = `Either tag new single-agent terms with scope: "local" for auto-compilation or wire them explicitly in ${backendLabel}.`;
+    throw new Error(
+      `[${backendLabel}] Term exhaustiveness mismatch (${parts.join("; ")}). ${hint ?? defaultHint}`,
+    );
+  }
 }
 

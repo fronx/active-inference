@@ -10,7 +10,7 @@
 
 import { createExprTermFactory } from "../../../../packages/aif-ts/src/dsl/energy.js";
 import type { Tape, Var } from "../../../../packages/aif-ts/src/math/diff.js";
-import type { ExprEvalEnv } from "../../../../packages/aif-ts/src/math/expr.js";
+import type { ExprEnvSchema, ExprEvalEnv } from "../../../../packages/aif-ts/src/math/expr.js";
 import { clamp } from "../../../../packages/aif-ts/src/math/kalman.js";
 import { VarVec2 } from "../../../../packages/aif-ts/src/math/vec2.js";
 import { wendlandC2Var } from "../../../../packages/aif-ts/src/spatial/kernels.js";
@@ -45,6 +45,63 @@ export interface Level1cExprEnv extends ExprEvalEnv {
 }
 
 /**
+ * Declarative environment schema validated statically when each `LEVEL1C_TERMS` formula is parsed
+ * (catching unbound symbols or typos even inside currently empty aggregation domains).
+ */
+export const LEVEL1C_ENV_SCHEMA: ExprEnvSchema = {
+  vectors: ["b_i", "s_i", "x_i", "v_i", "b0_i", "x_p", "b_p"],
+  scalars: [
+    "Z_0",
+    "g_i",
+    "ell_g0",
+    "pi_bms",
+    "vel_align",
+    "c_0",
+    "E_out",
+    "pi_c",
+    "kappa_g",
+    "pi_auth",
+    "pi_w",
+    "r_w",
+    "r_wf",
+    "w_A",
+    "w_A_field",
+    "pi_patch",
+    "r_p",
+    "r_space",
+    "r_body",
+    "R_arena",
+    "eta_w",
+    "A_aim",
+    "kappa_E",
+    "E_pref",
+    "gamma_w",
+    "w_soc",
+    "v_pref",
+    "pi_self",
+    "k_ring",
+    "g_bin",
+    "c_dist",
+    "kappa_need",
+    "kappa_g_need",
+    "e_geom",
+  ],
+  domains: {
+    peers: { scalars: ["W_ij", "ell_ij", "K_ij"], vectors: ["s_j", "v_j"] },
+    influencedPeers: { scalars: ["K_ij", "pi_j", "w_ji", "gain_ji", "P_bel_j"] },
+    nearbyBodies: { vectors: ["x_j"] },
+    rays: { vectors: ["u_m"] },
+    occPeers: { scalars: ["K_occ"], vectors: ["x_j"] },
+    cells: { vectors: ["x_g", "z_g"] },
+    workCells: {
+      scalars: ["c_other", "lam_g", "den_other", "alpha_other"],
+      vectors: ["x_g"],
+    },
+    sites: { scalars: ["R_s"], vectors: ["x_s"] },
+  },
+};
+
+/**
  * Pure-math expression EnergyTerm binder (`exprTerm`) for Level 1c.
  * Evaluates declarative math formula strings over `Level1cState` on `Tape`, so
  * `eval()`, exact `grad()`, `dof`, and MathML/LaTeX/Unicode equations share one source of truth.
@@ -55,6 +112,8 @@ export const exprTerm = createExprTermFactory<
   Level1cAgentGrad,
   Level1cExprEnv
 >({
+  envLabel: "spirit-realm/src/models/level1c/adEnv.ts (createEnv)",
+  envSchema: LEVEL1C_ENV_SCHEMA,
   defaultFormat: {
     domains: {
       peers: "j ≠ i",

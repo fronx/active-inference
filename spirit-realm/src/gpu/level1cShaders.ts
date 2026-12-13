@@ -17,6 +17,7 @@
  * Layer boundary: ZERO imports from `../engine/*`.
  */
 
+import { assertAllTermsHandled } from "../../../packages/aif-ts/src/dsl/energy.js";
 import {
   emitClosedFormBlock,
   extractAggSummand,
@@ -527,6 +528,19 @@ const SPARSE_GPU_LOCAL_GRAD_TARGETS: Readonly<Record<string, string>> = {
 };
 
 const SPARSE_GPU_LOCAL_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "local");
+assertAllTermsHandled(
+  Object.keys(LEVEL1C_TERMS),
+  [
+    ...SPARSE_GPU_LOCAL_TERMS.map((t) => t.id),
+    "social_belief_bms",
+    "social_conformity",
+    "world_likelihood",
+    "body_space_arena",
+    "agency_empowerment",
+    "needs_foraging",
+  ],
+  "level1cShaders.ts (Spatial-Hash WebGPU)",
+);
 const SPARSE_GPU_PRE_LOCAL = SPARSE_GPU_LOCAL_TERMS.filter(
   (t) => !collectFreeSymbols(t.expr!).has("v_pref"),
 );
@@ -550,6 +564,7 @@ const SPARSE_GPU_LOCAL_BELIEF_WGSL = [
       includeEnergy: false,
       gradTargets: SPARSE_GPU_LOCAL_GRAD_TARGETS,
       guard: t.zeroGuard ? `${SPARSE_GPU_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+      context: `level1cShaders.ts :: local/${t.id}`,
       indent: "  ",
       tempPrefix: `_loc${idx}_`,
     }),
@@ -571,6 +586,7 @@ const SPARSE_GPU_LOCAL_SPEED_WGSL = [
       includeEnergy: false,
       gradTargets: SPARSE_GPU_LOCAL_GRAD_TARGETS,
       guard: t.zeroGuard ? `${SPARSE_GPU_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+      context: `level1cShaders.ts :: local/${t.id}`,
       indent: "  ",
       tempPrefix: `_spd${idx}_`,
     }),
@@ -899,6 +915,7 @@ const SPARSE_GPU_NEEDS_SITE_WGSL = [
     target: "wgsl",
     energyTarget: "siteLogit",
     gradTargets: { x: "dLogitDx", y: "dLogitDy" },
+    context: "level1cShaders.ts :: needs_foraging (sites)",
     indent: "      ",
     tempPrefix: "_ns",
   }),

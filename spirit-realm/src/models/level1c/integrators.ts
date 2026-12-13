@@ -8,7 +8,10 @@
  * Strictly zero imports from `../engine/*`.
  */
 
-import type { CompositeFreeEnergy } from "../../../../packages/aif-ts/src/dsl/energy.js";
+import {
+  assertAllTermsHandled,
+  type CompositeFreeEnergy,
+} from "../../../../packages/aif-ts/src/dsl/energy.js";
 import {
   compileClosedFormJS,
   extractAggSummand,
@@ -394,6 +397,7 @@ export class Level1cRuntime {
             energyTarget: "acc.totalF",
             gradTargets: localGradTargets,
             guard,
+            context: `integrators.ts :: local/${term.id}`,
           }),
           grad: compileClosedFormJS<LocalFn>({
             argNames: ["a", "P", "gVal", "ellG0", "acc"],
@@ -405,6 +409,7 @@ export class Level1cRuntime {
             includeEnergy: false,
             gradTargets: localGradTargets,
             guard,
+            context: `integrators.ts :: local/${term.id}`,
           }),
         };
       });
@@ -738,6 +743,7 @@ export class Level1cRuntime {
       },
       energyTarget: "acc.logit",
       gradTargets: { x: "acc.dLogitDx", y: "acc.dLogitDy" },
+      context: "integrators.ts :: needs_foraging (sites)",
     });
     const needsGateExpr = extractNonAggResidual(needsSpec.expr);
     this.kNeedsGateFull = compileClosedFormJS({
@@ -748,6 +754,7 @@ export class Level1cRuntime {
       symbolMap: { g_i: "gVal", kappa_g_need: "kappaGNeed" },
       energyTarget: "acc.totalF",
       gradTargets: { g_i: "acc.dFdg" },
+      context: "integrators.ts :: needs_foraging (gate)",
     });
     this.kNeedsGateGrad = compileClosedFormJS({
       argNames: ["gVal", "kappaGNeed", "acc"],
@@ -757,7 +764,22 @@ export class Level1cRuntime {
       symbolMap: { g_i: "gVal", kappa_g_need: "kappaGNeed" },
       includeEnergy: false,
       gradTargets: { g_i: "acc.dFdg" },
+      context: "integrators.ts :: needs_foraging (gate)",
     });
+
+    assertAllTermsHandled(
+      energy.termIds(),
+      [
+        ...this.localKernels.map((k) => k.id),
+        "social_belief_bms",
+        "social_conformity",
+        "world_likelihood",
+        "body_space_arena",
+        "agency_empowerment",
+        "needs_foraging",
+      ],
+      "integrators.ts (CPU runtime)",
+    );
 
     const n = state.agents.length;
     const fld = state.field;

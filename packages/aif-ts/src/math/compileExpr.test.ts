@@ -820,4 +820,44 @@ describe("compileExpr symbolic differentiation & JS / WGSL codegen", () => {
     expect(wgslBlocks).not.toMatch(/\bpow\(/);
     console.log("\n=== Derived WGSL Pairwise/Field Preview ===\n" + wgslBlocks);
   });
+
+  it("emits actionable symbolMap suggestions and guards against unintended WGSL pow() emission", () => {
+    const ast = simplifyExpr(parseExpr(`R_s * ||x_i - x_s||^2`));
+    expect(() =>
+      emitClosedFormBlock({
+        expr: ast,
+        vectors: { x_i: { x: "x", y: "y" }, x_s: { x: "xs", y: "ys" } },
+        wrt: ["x", "y"],
+        symbolMap: { x: "x", y: "y", xs: "xs", ys: "ys", Rs: "Rs" },
+        target: "js",
+        energyTarget: "e",
+        gradTargets: { x: "gx", y: "gy" },
+        context: "integrators.ts :: needs_foraging",
+      }),
+    ).toThrow(/\[integrators\.ts :: needs_foraging\].*Missing symbolMap entry for "R_s".*did you mean "Rs"/);
+
+    const nonIntAst = simplifyExpr(parseExpr(`x^1.5`));
+    expect(() =>
+      emitClosedFormBlock({
+        expr: nonIntAst,
+        wrt: ["x"],
+        symbolMap: { x: "x" },
+        target: "wgsl",
+        energyTarget: "e",
+        gradTargets: { x: "gx" },
+        context: "testShaders.ts :: non_int",
+      }),
+    ).toThrow(/\[testShaders\.ts :: non_int\].*Unsupported non-integer WGSL exponentiation.*allowWgslPow/);
+
+    const allowedWgsl = emitClosedFormBlock({
+      expr: nonIntAst,
+      wrt: ["x"],
+      symbolMap: { x: "x" },
+      target: "wgsl",
+      energyTarget: "e",
+      gradTargets: { x: "gx" },
+      allowWgslPow: true,
+    });
+    expect(allowedWgsl).toContain("pow(");
+  });
 });

@@ -107,6 +107,17 @@ Three pieces still live outside `LEVEL1C_TERMS` across CPU & GPU backends:
 
 ---
 
+## Built-in Guardrails & Diagnostics
+
+The framework validates incomplete or mismatched edits early with targeted error messages:
+
+- **Import-time symbol & domain validation (`envSchema`)**: [`adEnv.ts`](../spirit-realm/src/models/level1c/adEnv.ts) declares `LEVEL1C_ENV_SCHEMA`, so unbound symbols, scalar/vector type errors, or unknown domains fail immediately on module load (even inside empty domains) with close-match suggestions and fix locations.
+- **Compiler diagnostics (`compileExpr.ts`)**: Missing `symbolMap` entries report the offending backend/term `context` plus closest symbol suggestions, and unintended non-integer WGSL exponents (`pow(`) throw at compile time unless `allowWgslPow: true` is set.
+- **Cross-backend term exhaustiveness (`assertAllTermsHandled`)**: [`level1cModel.ts`](../spirit-realm/src/models/level1cModel.ts), [`integrators.ts`](../spirit-realm/src/models/level1c/integrators.ts), [`exactDenseShaders.ts`](../spirit-realm/src/gpu/exactDenseShaders.ts), and [`level1cShaders.ts`](../spirit-realm/src/gpu/level1cShaders.ts) assert that every registered term is handled (or tagged `scope: "local"`) so CPU and GPU backends never drift silently.
+- **Compile-time uniform exhaustiveness (`simUniforms.ts`)**: Adding an entry to `SIM_UNIFORM_FLOAT_FIELDS` causes a TypeScript error in [`WebGpuLevel1cEngine.ts`](../spirit-realm/src/gpu/WebGpuLevel1cEngine.ts) until `packSimUniformFloats(...)` packs it.
+
+---
+
 ## Verification Gate
 
 Always run local workspace binaries directly (never `npx`/`npm`, which invoke Corepack outside the workspace):

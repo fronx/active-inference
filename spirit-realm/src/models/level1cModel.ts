@@ -20,6 +20,7 @@
 
 import {
   CompositeFreeEnergy,
+  assertAllTermsHandled,
   composeFreeEnergy,
   type EnergyBreakdown,
   type ProvenanceTermDescriptor,
@@ -286,7 +287,7 @@ export function buildLevel1cEnergy(
     exactGrad: false,
   };
 
-  return composeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad>({
+  const energy = composeFreeEnergy<Level1cState, Level1cEvalCtx, Level1cAgentGrad>({
     id: "spirit_realm_level1c_vfe",
     label: "Level 1c Zero-Graft-Debt Variational Free Energy",
 
@@ -316,6 +317,14 @@ export function buildLevel1cEnergy(
 
     aux: [field.describeProvenance(), laplaceVarianceAux],
   });
+
+  assertAllTermsHandled(
+    Object.keys(LEVEL1C_TERMS),
+    energy.termIds(),
+    "level1cModel.ts :: buildLevel1cEnergy()",
+    "Add every entry in LEVEL1C_TERMS to inference, world, or priors in buildLevel1cEnergy().",
+  );
+  return energy;
 }
 
 // ---------------------------------------------------------------------------

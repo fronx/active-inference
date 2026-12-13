@@ -632,4 +632,29 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     expect(meanSpeed(hier)).toBeGreaterThan(meanSpeed(cult) * 1.4);
     expect(hierHarvestWork + hierRelocs).toBeGreaterThan(cultHarvestWork + cultRelocs);
   });
+
+  it("rejects unbound symbols at exprTerm definition time and unwired non-local terms in Level1cRuntime", () => {
+    expect(() =>
+      exprTerm({
+        id: "bad_needs_typo",
+        label: "Typo symbol test",
+        scope: "local",
+        formula: `0.5 * kappa_typo * ||b_i||^2`,
+      }),
+    ).toThrow(/\[bad_needs_typo\].*Unbound symbol "kappa_typo".*adEnv\.ts/);
+
+    const m = new Level1cModel({ nAgents: 6 }, 42);
+    const unwiredField = exprTerm({
+      id: "unwired_custom_field",
+      label: "Unwired Field Term",
+      provenance: "T2_REGIME_PRIOR",
+      scope: "field",
+      formula: `0.5 * pi_self * ||b_i||^2`,
+    });
+    m.energy.addTerm(unwiredField);
+
+    expect(() => new Level1cRuntime(m.state, m.energy, () => 0.5)).toThrow(
+      /\[integrators\.ts \(CPU runtime\)\].*unhandled term\(s\): \[unwired_custom_field\]/,
+    );
+  });
 });

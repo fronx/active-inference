@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CompositeFreeEnergy,
+  assertAllTermsHandled,
   composeFreeEnergy,
   createAutodiffTermFactory,
   createExprTermFactory,
@@ -266,5 +267,42 @@ describe("createAutodiffTermFactory & wendlandC2Var", () => {
     state.pos.x += eps;
 
     expect(gradOut.pos.x).toBeCloseTo((epx - emx) / (2 * eps), 8);
+  });
+
+  it("enforces envSchema validation at term definition and assertAllTermsHandled across backends", () => {
+    interface SchemaEnv extends ExprEvalEnv {
+      readonly pos: VarVec2;
+    }
+    const termWithSchema = createExprTermFactory<ParticleState, undefined, ParticleGrad, SchemaEnv>({
+      envLabel: "ParticleEnv (createEnv)",
+      envSchema: { scalars: ["pi", "pi_self"], vectors: ["x", "target"] },
+      createEnv(tape, state, _ctx, constants) {
+        const pos = VarVec2.variable(tape, state.pos);
+        return {
+          pos,
+          scalars: { ...constants, pi: state.precision, pi_self: 0.5 },
+          vectors: { x: pos, target: state.target },
+        };
+      },
+      scatterGrad(tape, env, out) {
+        out.pos.addPairScaled(tape.grad(env.pos.x), tape.grad(env.pos.y), 1);
+      },
+    });
+
+    expect(() =>
+      termWithSchema({
+        id: "typo_term",
+        label: "Typo term",
+        formula: "0.5 * pi_need * ||x - target||^2",
+      }),
+    ).toThrow(/\[typo_term\].*Unbound symbol "pi_need".*did you mean.*"pi_self".*ParticleEnv/);
+
+    expect(() =>
+      assertAllTermsHandled(["a", "b", "c"], ["a", "b"], "mockBackend.ts"),
+    ).toThrow(/\[mockBackend\.ts\].*unhandled term\(s\): \[c\]/);
+
+    expect(() =>
+      assertAllTermsHandled(["a", "b"], ["a", "b", "stale_d"], "mockBackend.ts"),
+    ).toThrow(/\[mockBackend\.ts\].*unknown\/stale term\(s\): \[stale_d\]/);
   });
 });

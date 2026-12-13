@@ -16,6 +16,7 @@
  * Layer boundary: ZERO imports from `../engine/*`.
  */
 
+import { assertAllTermsHandled } from "../../../packages/aif-ts/src/dsl/energy.js";
 import {
   emitClosedFormBlock,
   extractAggSummand,
@@ -322,6 +323,7 @@ const EXACT_DENSE_OCC_RAY_WGSL = [
     energyTarget: "(*acc).tauRay[m]",
     gradTargets: { dx: "(*acc).dTauDx[m]", dy: "(*acc).dTauDy[m]", K_occ: "dTauDK" },
     guard: "-(dx * ux + dy * uy) > 0.0",
+    context: "exactDenseShaders.ts :: world_likelihood (occPeers)",
     indent: "      ",
     tempPrefix: "_oc",
   }),
@@ -720,6 +722,21 @@ const EXACT_DENSE_LOCAL_GRAD_TARGETS: Readonly<Record<string, string>> = {
 };
 
 /** Auto-derived WGSL code for all `scope: "local"` Level 1c VFE terms. */
+const EXACT_DENSE_LOCAL_TERMS = Object.values(LEVEL1C_TERMS).filter((t) => t.scope === "local");
+assertAllTermsHandled(
+  Object.keys(LEVEL1C_TERMS),
+  [
+    ...EXACT_DENSE_LOCAL_TERMS.map((t) => t.id),
+    "social_belief_bms",
+    "social_conformity",
+    "world_likelihood",
+    "body_space_arena",
+    "agency_empowerment",
+    "needs_foraging",
+  ],
+  "exactDenseShaders.ts (Exact-Dense WebGPU)",
+);
+
 export const EXACT_DENSE_LOCAL_TERMS_WGSL = [
   "  // Auto-derived from LEVEL1C_TERMS via compileExpr.ts",
   "  let vxN = vx / velScale;",
@@ -727,23 +744,22 @@ export const EXACT_DENSE_LOCAL_TERMS_WGSL = [
   "  let vPrefN = vPref / velScale;",
   "  let g0c = clamp(ap.g0, 0.04, 0.96);",
   "  let ellG0 = log(g0c / (1.0 - g0c));",
-  ...Object.values(LEVEL1C_TERMS)
-    .filter((t) => t.scope === "local")
-    .map((t, idx) =>
-      emitClosedFormBlock({
-        expr: t.expr!,
-        constants: t.constants,
-        vectors: EXACT_DENSE_LOCAL_VECTORS,
-        wrt: EXACT_DENSE_LOCAL_WRT,
-        symbolMap: EXACT_DENSE_LOCAL_SYMBOL_MAP,
-        target: "wgsl",
-        energyTarget: "acc.totalF",
-        gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
-        guard: t.zeroGuard ? `${EXACT_DENSE_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
-        indent: "  ",
-        tempPrefix: `_loc${idx}_`,
-      }),
-    ),
+  ...EXACT_DENSE_LOCAL_TERMS.map((t, idx) =>
+    emitClosedFormBlock({
+      expr: t.expr!,
+      constants: t.constants,
+      vectors: EXACT_DENSE_LOCAL_VECTORS,
+      wrt: EXACT_DENSE_LOCAL_WRT,
+      symbolMap: EXACT_DENSE_LOCAL_SYMBOL_MAP,
+      target: "wgsl",
+      energyTarget: "acc.totalF",
+      gradTargets: EXACT_DENSE_LOCAL_GRAD_TARGETS,
+      guard: t.zeroGuard ? `${EXACT_DENSE_LOCAL_SYMBOL_MAP[t.zeroGuard]} > 0.0` : undefined,
+      context: `exactDenseShaders.ts :: local/${t.id}`,
+      indent: "  ",
+      tempPrefix: `_loc${idx}_`,
+    }),
+  ),
 ].join("\n");
 
 /** Auto-derived WGSL blocks for pairwise & field terms in `DENSE_STEP_AGENTS_WGSL`. */
@@ -1047,6 +1063,7 @@ const EXACT_DENSE_NEEDS_SITE_WGSL = [
     target: "wgsl",
     energyTarget: "siteLogit",
     gradTargets: { x: "dLogitDx", y: "dLogitDy" },
+    context: "exactDenseShaders.ts :: needs_foraging (sites)",
     indent: "      ",
     tempPrefix: "_ns",
   }),

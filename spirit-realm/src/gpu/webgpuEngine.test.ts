@@ -199,6 +199,30 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
       );
     }
 
+    // Static WGSL @binding audit across both shader suites: contiguous 0..N-1 & <= 8 storage buffers per stage
+    for (const [suiteName, suite] of [
+      ["LEVEL1C_WGSL_SHADERS", LEVEL1C_WGSL_SHADERS],
+      ["EXACT_DENSE_WGSL_SHADERS", EXACT_DENSE_WGSL_SHADERS],
+    ] as const) {
+      for (const [shaderName, src] of Object.entries(suite)) {
+        const noComments = src.replace(/\/\/[^\n]*/g, "");
+        const bindings = [...noComments.matchAll(/@group\(0\)\s*@binding\((\d+)\)\s*var(?:<([^>]+)>)?/g)].map(
+          (m) => ({ idx: Number(m[1]), addrSpace: m[2] ?? "" }),
+        );
+        expect(bindings.length, `${suiteName}.${shaderName} must declare bindings`).toBeGreaterThan(0);
+        const sortedIdx = bindings.map((b) => b.idx).sort((a, b) => a - b);
+        expect(
+          sortedIdx,
+          `${suiteName}.${shaderName} must have contiguous @binding(0..N-1) without gaps or duplicates`,
+        ).toEqual(Array.from({ length: bindings.length }, (_, k) => k));
+        const storageCount = bindings.filter((b) => b.addrSpace.startsWith("storage")).length;
+        expect(
+          storageCount,
+          `${suiteName}.${shaderName} exceeds WebGPU baseline maxStorageBuffersPerShaderStage = 8`,
+        ).toBeLessThanOrEqual(8);
+      }
+    }
+
     // Feature detector returns boolean cleanly in Node
     expect(typeof isWebGpuSupported()).toBe("boolean");
   });

@@ -155,6 +155,304 @@ export function collectFreeSymbols(expr: Expr): Set<string> {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Static & Runtime Binding Validation + Symbol Suggestions
+// ---------------------------------------------------------------------------
+
+export interface ExprDomainSchema {
+  readonly scalars?: readonly string[];
+  readonly vectors?: readonly string[];
+}
+
+export interface ExprEnvSchema {
+  readonly scalars?: readonly string[];
+  readonly vectors?: readonly string[];
+  readonly domains?: Readonly<Record<string, ExprDomainSchema>>;
+}
+
+export interface ExprValidationContext {
+  readonly termId?: string;
+  readonly envLabel?: string;
+}
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0]!;
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cur = dp[j]!;
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j]! + 1, dp[j - 1]! + 1, prev + cost);
+      prev = cur;
+    }
+  }
+  return dp[n]!;
+}
+
+/** Rank candidate symbol/domain names closest to `name` for actionable error hints. */
+export function suggestSimilarSymbols(
+  name: string,
+  candidates: Iterable<string>,
+  maxResults = 3,
+): string[] {
+  const targetLow = name.toLowerCase();
+  const targetNorm = targetLow.replaceAll("_", "");
+  const targetHead = targetLow.includes("_") ? targetLow.slice(0, targetLow.indexOf("_")) : "";
+  const scored: Array<{ readonly sym: string; readonly score: number }> = [];
+  const seen = new Set<string>();
+
+  for (const cand of candidates) {
+    if (seen.has(cand) || cand === name) continue;
+    seen.add(cand);
+    const candLow = cand.toLowerCase();
+    const candNorm = candLow.replaceAll("_", "");
+    const candHead = candLow.includes("_") ? candLow.slice(0, candLow.indexOf("_")) : "";
+    const dist = levenshtein(targetLow, candLow);
+    const normDist = levenshtein(targetNorm, candNorm);
+    let score = Math.min(dist, normDist + 0.25);
+    if (candNorm === targetNorm) {
+      score = 0;
+    } else if (targetHead.length >= 2 && targetHead === candHead) {
+      score = Math.min(score, 2.1 + dist * 0.05);
+    } else if (
+      Math.min(targetNorm.length, candNorm.length) >= 3 &&
+      (candNorm.includes(targetNorm) || targetNorm.includes(candNorm))
+    ) {
+      score = Math.min(score, 2.3 + dist * 0.05);
+    }
+    if (score <= 2.6) {
+      scored.push({ sym: cand, score });
+    }
+  }
+
+  scored.sort((a, b) => a.score - b.score || a.sym.localeCompare(b.sym));
+  return scored.slice(0, maxResults).map((s) => s.sym);
+}
+
+function formatCtxPrefix(ctx?: ExprValidationContext): string {
+  return ctx?.termId ? `[${ctx.termId}] ` : "";
+}
+
+function formatUnboundSymbolMessage(
+  name: string,
+  candidates: Iterable<string>,
+  ctx?: ExprValidationContext,
+  constantsHint = true,
+): string {
+  const suggestions = suggestSimilarSymbols(name, candidates);
+  const didYouMean =
+    suggestions.length > 0 ? ` (did you mean ${suggestions.map((s) => `"${s}"`).join(" or ")}?)` : "";
+  const where = ctx?.envLabel ?? "createEnv()";
+  const tail = constantsHint
+    ? ` Bind "${name}" in ${where} or declare it in constants: { ${name}: ... }.`
+    : ` Add a symbolMap entry for "${name}" or declare it in constants.`;
+  return `${formatCtxPrefix(ctx)}Unbound symbol "${name}"${didYouMean}.${tail}`;
+}
+
+function formatUnboundDomainMessage(
+  domain: string,
+  op: string,
+  indexVar: string,
+  availableDomains: Iterable<string>,
+  ctx?: ExprValidationContext,
+): string {
+  const availList = [...availableDomains];
+  const suggestions = suggestSimilarSymbols(domain, availList);
+  const didYouMean =
+    suggestions.length > 0 ? ` (did you mean ${suggestions.map((s) => `"${s}"`).join(" or ")}?)` : "";
+  const where = ctx?.envLabel ?? "createEnv().domains";
+  const availStr = availList.length > 0 ? availList.join(", ") : "<none>";
+  return `${formatCtxPrefix(ctx)}Unknown domain "${domain}" in ${op}(${indexVar} in ${domain}, ...)${didYouMean}. Available domains: [${availStr}]. Bind it in ${where}.`;
+}
+
+type ExprValueType = "scalar" | "vector";
+
+/**
+ * Statically validate that every symbol, vector component, and aggregation domain referenced
+ * in `expr` is declared in `constants` or `schema` (including inside currently empty domains).
+ */
+export function validateExprBindings(
+  expr: Expr,
+  schema: ExprEnvSchema,
+  constants: Readonly<Record<string, number>> = {},
+  ctx: ExprValidationContext = {},
+): void {
+  const baseScalars = new Set<string>([...Object.keys(constants), ...(schema.scalars ?? [])]);
+  const baseVectors = new Set<string>(schema.vectors ?? []);
+  const domains = schema.domains ?? {};
+  const prefix = formatCtxPrefix(ctx);
+
+  const check = (
+    node: Expr,
+    scalars: ReadonlySet<string>,
+    vectors: ReadonlySet<string>,
+  ): ExprValueType => {
+    switch (node.kind) {
+      case "lit":
+        return "scalar";
+
+      case "sym": {
+        if (scalars.has(node.name)) return "scalar";
+        if (vectors.has(node.name)) return "vector";
+        throw new Error(formatUnboundSymbolMessage(node.name, [...scalars, ...vectors], ctx, true));
+      }
+
+      case "neg":
+        return check(node.arg, scalars, vectors);
+
+      case "comp": {
+        const t = check(node.vec, scalars, vectors);
+        if (t !== "vector") {
+          throw new Error(`${prefix}Cannot access .${node.axis} on scalar expression.`);
+        }
+        return "scalar";
+      }
+
+      case "norm": {
+        const t = check(node.arg, scalars, vectors);
+        if (t !== "vector") {
+          throw new Error(`${prefix}Norm ||...|| requires a 2D vector argument.`);
+        }
+        return "scalar";
+      }
+
+      case "posPart": {
+        const t = check(node.arg, scalars, vectors);
+        if (t !== "scalar") {
+          throw new Error(`${prefix}Positive part [...]_+ requires a scalar argument.`);
+        }
+        return "scalar";
+      }
+
+      case "call": {
+        for (const a of node.args) {
+          const t = check(a, scalars, vectors);
+          if (t !== "scalar") {
+            throw new Error(`${prefix}Function "${node.fn}" requires scalar arguments.`);
+          }
+        }
+        return "scalar";
+      }
+
+      case "bin": {
+        if (
+          node.op === "^" &&
+          node.left.kind === "norm" &&
+          node.right.kind === "lit" &&
+          node.right.value === 2
+        ) {
+          const vecT = check(node.left.arg, scalars, vectors);
+          if (vecT !== "vector") {
+            throw new Error(`${prefix}Squared norm ||...||^2 requires a 2D vector argument.`);
+          }
+          return "scalar";
+        }
+        const lt = check(node.left, scalars, vectors);
+        const rt = check(node.right, scalars, vectors);
+        switch (node.op) {
+          case "+":
+          case "-":
+            if (lt !== rt) {
+              throw new Error(`${prefix}Cannot ${node.op === "+" ? "add" : "subtract"} scalar and vector in Expr.`);
+            }
+            return lt;
+          case "*":
+            if (lt === "scalar" && rt === "scalar") return "scalar";
+            if (lt !== rt) return "vector";
+            throw new Error(`${prefix}Cannot multiply two vectors with '*' (use dot product instead).`);
+          case "/":
+            if (rt !== "scalar") {
+              throw new Error(`${prefix}Cannot divide by a vector in Expr.`);
+            }
+            return lt;
+          case "^":
+            if (lt !== "scalar" || rt !== "scalar") {
+              throw new Error(`${prefix}Exponentiation '^' requires scalar operands (or ||vec||^p).`);
+            }
+            return "scalar";
+        }
+      }
+
+      case "let": {
+        const valT = check(node.value, scalars, vectors);
+        const nextScalars = new Set(scalars);
+        const nextVectors = new Set(vectors);
+        if (valT === "vector") {
+          nextScalars.delete(node.name);
+          nextVectors.add(node.name);
+        } else {
+          nextVectors.delete(node.name);
+          nextScalars.add(node.name);
+        }
+        return check(node.body, nextScalars, nextVectors);
+      }
+
+      case "agg": {
+        const domSchema = domains[node.domain];
+        if (!domSchema) {
+          throw new Error(
+            formatUnboundDomainMessage(node.domain, node.op, node.indexVar, Object.keys(domains), ctx),
+          );
+        }
+        const nextScalars = new Set(scalars);
+        const nextVectors = new Set(vectors);
+        for (const s of domSchema.scalars ?? []) {
+          nextVectors.delete(s);
+          nextScalars.add(s);
+        }
+        for (const v of domSchema.vectors ?? []) {
+          nextScalars.delete(v);
+          nextVectors.add(v);
+        }
+        const bodyT = check(node.body, nextScalars, nextVectors);
+        if (bodyT !== "scalar") {
+          throw new Error(`${prefix}${node.op}(${node.indexVar} in ${node.domain}, ...) body must evaluate to a scalar.`);
+        }
+        return "scalar";
+      }
+    }
+  };
+
+  const rootT = check(expr, baseScalars, baseVectors);
+  if (rootT !== "scalar") {
+    throw new Error(`${prefix}Root Expr must evaluate to a scalar, got a 2D vector.`);
+  }
+}
+
+/**
+ * Verify that a runtime `ExprEvalEnv` produced by `createEnv()` supplies every scalar, vector,
+ * and domain declared in `schema` (preventing schema drift).
+ */
+export function validateRuntimeEnvAgainstSchema(
+  env: ExprEvalEnv,
+  schema: ExprEnvSchema,
+  envLabel = "createEnv()",
+): void {
+  const scalars = env.scalars ?? {};
+  const vectors = env.vectors ?? {};
+  const domains = env.domains ?? {};
+  const missing: string[] = [];
+
+  for (const s of schema.scalars ?? []) {
+    if (!(s in scalars)) missing.push(`scalars.${s}`);
+  }
+  for (const v of schema.vectors ?? []) {
+    if (!(v in vectors)) missing.push(`vectors.${v}`);
+  }
+  for (const d of Object.keys(schema.domains ?? {})) {
+    if (!(d in domains)) missing.push(`domains.${d}`);
+  }
+
+  if (missing.length > 0) {
+    throw new Error(
+      `${envLabel} omitted key(s) declared in envSchema: [${missing.join(", ")}]. Return them from ${envLabel} or remove stale keys from envSchema.`,
+    );
+  }
+}
+
 /**
  * Audit a dictionary of declared fixed constants against `expr` and auto-compute `dof`
  * from only the constants actually referenced in the expression.
@@ -1135,7 +1433,12 @@ function asTapeVec(tape: Tape, v: VarVec2 | ReadonlyVec2): VarVec2 {
   return v instanceof VarVec2 ? v : VarVec2.constant(tape, v);
 }
 
-function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
+function evalNode(
+  expr: Expr,
+  tape: Tape,
+  env: ExprEvalEnv,
+  ctx?: ExprValidationContext,
+): EvalVal {
   switch (expr.kind) {
     case "lit":
       return tape.constant(expr.value);
@@ -1150,16 +1453,20 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
       if (env.vectors && expr.name in env.vectors) {
         return asTapeVec(tape, env.vectors[expr.name]!);
       }
-      throw new Error(`Unbound symbol "${expr.name}" during Expr evaluation.`);
+      const avail = [
+        ...Object.keys(env.scalars ?? {}),
+        ...Object.keys(env.vectors ?? {}),
+      ];
+      throw new Error(formatUnboundSymbolMessage(expr.name, avail, ctx, true));
     }
 
     case "neg": {
-      const a = evalNode(expr.arg, tape, env);
+      const a = evalNode(expr.arg, tape, env, ctx);
       return isVarVec2(a) ? a.scale(-1) : a.neg();
     }
 
     case "comp": {
-      const v = evalNode(expr.vec, tape, env);
+      const v = evalNode(expr.vec, tape, env, ctx);
       if (!isVarVec2(v)) {
         throw new Error(`Cannot access .${expr.axis} on scalar expression.`);
       }
@@ -1167,7 +1474,7 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
     }
 
     case "norm": {
-      const v = evalNode(expr.arg, tape, env);
+      const v = evalNode(expr.arg, tape, env, ctx);
       if (!isVarVec2(v)) {
         throw new Error(`Norm ||...|| requires a 2D vector argument.`);
       }
@@ -1175,7 +1482,7 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
     }
 
     case "posPart": {
-      const v = evalNode(expr.arg, tape, env);
+      const v = evalNode(expr.arg, tape, env, ctx);
       if (isVarVec2(v)) {
         throw new Error(`Positive part [...]_+ requires a scalar argument.`);
       }
@@ -1189,15 +1496,15 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
         expr.right.kind === "lit" &&
         expr.right.value === 2
       ) {
-        const vec = evalNode(expr.left.arg, tape, env);
+        const vec = evalNode(expr.left.arg, tape, env, ctx);
         if (!isVarVec2(vec)) {
           throw new Error(`Squared norm ||...||^2 requires a 2D vector argument.`);
         }
         return vec.normSq();
       }
 
-      const l = evalNode(expr.left, tape, env);
-      const r = evalNode(expr.right, tape, env);
+      const l = evalNode(expr.left, tape, env, ctx);
+      const r = evalNode(expr.right, tape, env, ctx);
       const lVec = isVarVec2(l);
       const rVec = isVarVec2(r);
 
@@ -1232,7 +1539,7 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
 
     case "call": {
       const args = expr.args.map((a) => {
-        const v = evalNode(a, tape, env);
+        const v = evalNode(a, tape, env, ctx);
         if (isVarVec2(v)) {
           throw new Error(`Function "${expr.fn}" requires scalar arguments.`);
         }
@@ -1279,17 +1586,25 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
     }
 
     case "let": {
-      const val = evalNode(expr.value, tape, env);
+      const val = evalNode(expr.value, tape, env, ctx);
       const nextEnv: ExprEvalEnv = isVarVec2(val)
         ? { ...env, vectors: { ...env.vectors, [expr.name]: val } }
         : { ...env, scalars: { ...env.scalars, [expr.name]: val } };
-      return evalNode(expr.body, tape, nextEnv);
+      return evalNode(expr.body, tape, nextEnv, ctx);
     }
 
     case "agg": {
       const domainFn = env.domains?.[expr.domain];
       if (!domainFn) {
-        throw new Error(`Unbound domain "${expr.domain}" in ${expr.op}(${expr.indexVar} in ${expr.domain}, ...).`);
+        throw new Error(
+          formatUnboundDomainMessage(
+            expr.domain,
+            expr.op,
+            expr.indexVar,
+            Object.keys(env.domains ?? {}),
+            ctx,
+          ),
+        );
       }
       if (expr.op === "logSumExp") {
         const vals: Var[] = [];
@@ -1299,7 +1614,7 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
             vectors: { ...env.vectors, ...item.vectors },
             domains: { ...env.domains, ...item.domains },
           };
-          const termVal = evalNode(expr.body, tape, itemEnv);
+          const termVal = evalNode(expr.body, tape, itemEnv, ctx);
           if (isVarVec2(termVal)) {
             throw new Error(`logSumExp(...) body must evaluate to a scalar.`);
           }
@@ -1326,7 +1641,7 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
           vectors: { ...env.vectors, ...item.vectors },
           domains: { ...env.domains, ...item.domains },
         };
-        const termVal = evalNode(expr.body, tape, itemEnv);
+        const termVal = evalNode(expr.body, tape, itemEnv, ctx);
         if (isVarVec2(termVal)) {
           throw new Error(`${expr.op}(...) body must evaluate to a scalar.`);
         }
@@ -1339,10 +1654,15 @@ function evalNode(expr: Expr, tape: Tape, env: ExprEvalEnv): EvalVal {
 }
 
 /** Evaluate `expr` on a reverse-mode AD `Tape`, returning the root scalar `Var`. */
-export function evalExprOnTape(expr: Expr, tape: Tape, env: ExprEvalEnv): Var {
-  const res = evalNode(expr, tape, env);
+export function evalExprOnTape(
+  expr: Expr,
+  tape: Tape,
+  env: ExprEvalEnv,
+  ctx?: ExprValidationContext,
+): Var {
+  const res = evalNode(expr, tape, env, ctx);
   if (isVarVec2(res)) {
-    throw new Error(`Root Expr must evaluate to a scalar, got a 2D vector.`);
+    throw new Error(`${formatCtxPrefix(ctx)}Root Expr must evaluate to a scalar, got a 2D vector.`);
   }
   return res;
 }

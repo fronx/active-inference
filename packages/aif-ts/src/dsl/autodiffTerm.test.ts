@@ -204,6 +204,7 @@ describe("createAutodiffTermFactory & wendlandC2Var", () => {
     }
 
     const exprTerm = createExprTermFactory<ParticleState, undefined, ParticleGrad, ExprTestEnv>({
+      defaultFormat: { symbols: { target: "x_{\\mathrm{tar}}" } },
       createEnv(tape, state, _ctx, constants) {
         const pos = VarVec2.variable(tape, state.pos);
         return {
@@ -245,6 +246,7 @@ describe("createAutodiffTermFactory & wendlandC2Var", () => {
     expect(prov[0]?.constants).toEqual({ alpha: 0.4 });
     expect(prov[0]?.equation).toContain("where err =");
     expect(prov[0]?.equationLatex).toContain("\\pi");
+    expect(prov[0]?.equationLatex).toContain("x_{\\mathrm{tar}}");
     expect(prov[0]?.equationMathML).toContain("<math");
     expect(prov[0]?.equationWhereMathML).toHaveLength(1);
 

@@ -18,7 +18,6 @@
  * helpers live inside `./level1c/`.
  */
 
-import type { FormatExprOptions } from "../../../packages/aif-ts/src/math/expr.js";
 import {
   CompositeFreeEnergy,
   composeFreeEnergy,
@@ -132,18 +131,6 @@ export { level1cAgentAccessors } from "./level1c/sandboxTools.js";
 // Composable Zero-Graft-Debt Variational Free Energy (`CompositeFreeEnergy`)
 // ---------------------------------------------------------------------------
 
-const LEVEL1C_EXPR_FORMAT: FormatExprOptions = {
-  domains: {
-    peers: "j ≠ i",
-    influencedPeers: "j : W_ji > 0",
-    nearbyBodies: "j ∈ N(i)",
-    cells: "g",
-    workCells: "g",
-    rays: "m = 1..8",
-    occPeers: "j ≠ i",
-  },
-};
-
 /**
  * Construct the exact zero-`T3_GRAFT_DEBT` `CompositeFreeEnergy` for Spirit Realm Level 1c.
  * Each of the 11 terms is compiled once from its pure mathematical formula string (`exprTerm`),
@@ -173,7 +160,6 @@ export function buildLevel1cEnergy(
         id: "social_belief_bms",
         label: "Markov-Blanket BMS, Velocity Alignment & IG_2D Trust KL",
         constants: { Z_0: Z0 },
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `
           (1 / Z_0) * sum(j in peers,
             let E_b = 0.5 * pi_bms * ||b_i - s_j||^2;
@@ -186,21 +172,18 @@ export function buildLevel1cEnergy(
       exprTerm({
         id: "social_conformity",
         label: "Trusted-Peer Public Speech Conformity",
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `(pi_c / (2 * Z_0)) * sum(j in peers, K_ij * W_ij * ||s_i - s_j||^2)`,
       }),
 
       exprTerm({
         id: "sensory_gate_kl",
         label: "Active Sensory Gate Bernoulli KL Prior",
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `kappa_g * kl(g_i, ell_g0)`,
       }),
 
       exprTerm({
         id: "authenticity_cost",
         label: "Speech-Belief Authenticity Precision",
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `0.5 * pi_auth * ||s_i - b_i||^2`,
       }),
     ],
@@ -211,7 +194,6 @@ export function buildLevel1cEnergy(
         id: "world_likelihood",
         label: "Gated 8-Ray Horizon Transmittance World Likelihood",
         constants: { beta_occ: BETA_OCC, eps_occ: OCC_EPS_D2, N_rays: OCC_RAYS },
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `
           let g_c = clamp(g_i, 1e-7, 1 - 1e-7);
           let e_geom = (1 / N_rays) * sum(m in rays,
@@ -236,7 +218,6 @@ export function buildLevel1cEnergy(
           k_belief: BELIEF_BOUND_K,
           R_b: BELIEF_BOUND_R,
         },
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `
           sum(j in nearbyBodies,
             0.5 * k_space * [r_space - ||x_i - x_j||]_+^2
@@ -254,7 +235,6 @@ export function buildLevel1cEnergy(
         id: "agency_empowerment",
         label: "Counterfactual Work & Kalman Empowerment Deficit",
         constants: { Z_0: Z0 },
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `
           let g_c = clamp(g_i, 1e-7, 1 - 1e-7);
           let base_c = eta_w * e_geom * g_c * A_aim;
@@ -273,14 +253,12 @@ export function buildLevel1cEnergy(
         id: "kinetic_self_propulsion",
         label: "Zero-Constant Epistemic & Authorship Kinetic Speed",
         constants: { k_v: SPEED_WELL_K },
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `0.25 * k_v * (||v_i||^2 - v_pref^2)^2`,
       }),
 
       exprTerm({
         id: "identity_anchor",
         label: "Slow Personal Identity Anchor Prior",
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `0.5 * pi_self * ||b_i - b0_i||^2`,
       }),
 
@@ -288,7 +266,6 @@ export function buildLevel1cEnergy(
         id: "conviction_ring",
         label: "Isotropic 2D Stance-Conviction Ring Prior",
         constants: { r_0: RING_R0 },
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `0.25 * k_ring * (||b_i||^2 - r_0^2)^2`,
       }),
 
@@ -296,7 +273,6 @@ export function buildLevel1cEnergy(
         id: "binary_worldview",
         label: "Optional Binary Either-Or Worldview Prior",
         constants: { k: BIN_K, m: BIN_M },
-        format: LEVEL1C_EXPR_FORMAT,
         formula: `g_bin * (0.5 * b_i.x^2 - (m / k) * logCosh(k * b_i.x) + 0.75 * b_i.y^2)`,
       }),
     ],

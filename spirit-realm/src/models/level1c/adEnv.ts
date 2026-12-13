@@ -399,6 +399,17 @@ export const exprTerm = createExprTermFactory<
   Level1cAgentGrad,
   Level1cExprEnv
 >({
+  defaultFormat: {
+    domains: {
+      peers: "j ≠ i",
+      influencedPeers: "j : W_ji > 0",
+      nearbyBodies: "j ∈ N(i)",
+      cells: "g",
+      workCells: "g",
+      rays: "m = 1..8",
+      occPeers: "j ≠ i",
+    },
+  },
   createEnv(
     tape: Tape,
     state: Level1cState,

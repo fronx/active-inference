@@ -748,6 +748,8 @@ export interface BoundExprTermBuilder<S, C, G> {
 }
 
 export interface ExprEnvAdapter<S, C, G, Env extends ExprEvalEnv> {
+  /** Default symbol/domain formatting applied to every term created by this factory. */
+  readonly defaultFormat?: FormatExprOptions;
   readonly createEnv: (
     tape: Tape,
     state: S,
@@ -777,9 +779,23 @@ export function createExprTermFactory<S, C, G, Env extends ExprEvalEnv>(
     const constKeys = Object.keys(audit.used);
     const dof = spec.dof ?? audit.dof;
 
-    const equation = formatUnicode(ast, spec.format).full;
-    const equationLatex = formatLatex(ast, spec.format).full;
-    const mml = formatMathML(ast, spec.format);
+    const format: FormatExprOptions | undefined =
+      adapter.defaultFormat || spec.format
+        ? {
+            ...adapter.defaultFormat,
+            ...spec.format,
+            ...(adapter.defaultFormat?.symbols || spec.format?.symbols
+              ? { symbols: { ...adapter.defaultFormat?.symbols, ...spec.format?.symbols } }
+              : {}),
+            ...(adapter.defaultFormat?.domains || spec.format?.domains
+              ? { domains: { ...adapter.defaultFormat?.domains, ...spec.format?.domains } }
+              : {}),
+          }
+        : undefined;
+
+    const equation = formatUnicode(ast, format).full;
+    const equationLatex = formatLatex(ast, format).full;
+    const mml = formatMathML(ast, format);
     const equationWhereMathML =
       mml.where.length > 0 ? mml.where.map((w) => ({ name: w.name, mathml: w.mathml })) : undefined;
 

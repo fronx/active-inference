@@ -23,6 +23,17 @@ import {
 } from "../models/level1cDidacticAdapter.js";
 import { getAgentArchetype } from "../models/level1cLayoutLoader.js";
 import {
+  createInitialResourceSites,
+  DEFAULT_INITIAL_VITALITY,
+  NEEDS_UNIFORM_BYTES,
+  NEEDS_UNIFORM_FLOATS,
+  packNeedsUniforms,
+  SOLO_INITIAL_VITALITY,
+  stepResourceSites,
+  type ResourceSite,
+  type SiteGatherSample,
+} from "../models/level1cNeeds.js";
+import {
   DEFAULT_LEVEL1C_PARAMS,
   hasCustomLevel1cOverrides,
   level1cEnvBaselineAt,
@@ -98,6 +109,7 @@ import {
   SIM_FLAG_EVENT_EXPOSE,
   SIM_FLAG_EVENT_WEDGE,
   SIM_FLAG_LOOP_ENABLED,
+  SIM_FLAG_NEEDS_ENABLED,
   SIM_FLAG_PAINT_ACTIVE,
   SIM_FLAG_PATCH_ACTIVE,
   SIM_FLAG_RECORD_TRAIL,
@@ -177,6 +189,8 @@ export interface GpuExternalFrameInput {
     readonly alpha: Float32Array | Float64Array;
   };
   readonly time: number;
+  readonly needsEnabled?: boolean;
+  readonly resourceSites?: readonly ResourceSite[];
 }
 
 export interface ExactGpuGeometry extends GpuScaleGeometry {
@@ -243,7 +257,7 @@ export function computeExactGpuGeometry(
   count: number,
   params?: Partial<Level1cParams>,
 ): ExactGpuGeometry {
-  const n = Math.max(2, Math.min(MAX_EXACT_AGENTS, Math.round(count)));
+  const n = Math.max(1, Math.min(MAX_EXACT_AGENTS, Math.round(count)));
   let arenaRadius: number;
   let bodyRadius: number;
   let spaceRadius: number;
@@ -364,6 +378,7 @@ export function packSimUniforms(
   if (input.clearGroups) flags |= SIM_FLAG_CLEAR_GROUPS;
   if (input.recordTrail) flags |= SIM_FLAG_RECORD_TRAIL;
   if (input.errorsOn) flags |= SIM_FLAG_ERRORS_ON;
+  if (P.needsEnabled) flags |= SIM_FLAG_NEEDS_ENABLED;
 
   // Slot 0 (u0: vec4<u32>)
   const terrainCode = P.terrainMode === "pockets_and_basins" ? 1 : 0;
@@ -672,7 +687,16 @@ export function buildInitialAgentsBuffer(
     let gateLogit = q0;
     let groupTag = 0;
 
-    if (presetId === "tribes") {
+    if (count === 1 || presetId === "solo") {
+      x = 0.04;
+      y = -0.03;
+      vx = vCruise * 0.85;
+      vy = vCruise * 0.65;
+      bx = 0.76;
+      by = 0.28;
+      sigma2 = 0.26;
+      gateLogit = q0;
+    } else if (presetId === "tribes") {
       const leftCamp = (i & 1) === 0;
       const cx = leftCamp ? -R * 0.42 : R * 0.42;
       const localR = Math.sqrt(nextRand()) * R * 0.48;
@@ -921,6 +945,7 @@ export class WebGpuLevel1cEngine {
   private readonly simUniformBuf: GPUBuffer;
   private readonly renderUniformBuf: GPUBuffer;
   private readonly labelUniformBuf: GPUBuffer;
+  private readonly needsUniformBuf: GPUBuffer;
   private readonly cellCountsBuf: GPUBuffer;
   private readonly cellStartBuf: GPUBuffer;
   private readonly cellEndBuf: GPUBuffer;
@@ -1034,7 +1059,10 @@ export class WebGpuLevel1cEngine {
   private readonly simUniformF32 = new Float32Array(this.simUniformRaw);
   private readonly simUniformU32 = new Uint32Array(this.simUniformRaw);
   private readonly renderUniformF32 = new Float32Array(RENDER_UNIFORM_FLOATS);
+  private readonly needsUniformF32 = new Float32Array(NEEDS_UNIFORM_FLOATS);
   private readonly extFieldScratch = new Float32Array(FIELD_CELLS * 4);
+  private exactResourceSites: ResourceSite[] = [];
+  private exactSiteSamples: SiteGatherSample[] = [];
 
   private count: number;
   private geom: GpuScaleGeometry;
@@ -1250,6 +1278,13 @@ export class WebGpuLevel1cEngine {
       size: LABEL_UNIFORM_BYTES,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
     });
+    this.needsUniformBuf = device.createBuffer({
+      label: "needsUniforms",
+      size: NEEDS_UNIFORM_BYTES,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+    });
+    packNeedsUniforms(this.needsUniformF32, false, [], initialParams.etaW, initialCount);
+    device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
     const hashBytes = HASH_CELLS * 4;
     this.cellCountsBuf = device.createBuffer({
       label: "cellCounts",
@@ -1382,6 +1417,7 @@ export class WebGpuLevel1cEngine {
       entries: [
         { binding: 0, resource: { buffer: this.renderUniformBuf } },
         { binding: 1, resource: { buffer: this.fieldStateBuf } },
+        { binding: 2, resource: { buffer: this.needsUniformBuf } },
       ],
     });
     this.extRenderFieldBG = device.createBindGroup({
@@ -1389,6 +1425,7 @@ export class WebGpuLevel1cEngine {
       entries: [
         { binding: 0, resource: { buffer: this.renderUniformBuf } },
         { binding: 1, resource: { buffer: this.extFieldBuf } },
+        { binding: 2, resource: { buffer: this.needsUniformBuf } },
       ],
     });
     this.extRenderEdgesBG = device.createBindGroup({
@@ -1647,7 +1684,7 @@ export class WebGpuLevel1cEngine {
       this.densePreTelemBuf = this.device.createBuffer({
         label: "densePreTelem",
         size: targetCap * 8 * 16,
-        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST,
       });
       this.denseTrailsBuf = this.device.createBuffer({
         label: "denseTrails",
@@ -1806,6 +1843,7 @@ export class WebGpuLevel1cEngine {
           { binding: 6, resource: { buffer: this.densePreTelemBuf! } },
           { binding: 7, resource: { buffer: this.fieldStateBuf } },
           { binding: 8, resource: { buffer: this.denseHashBuf! } },
+          { binding: 9, resource: { buffer: this.needsUniformBuf } },
         ],
       });
     };
@@ -1994,13 +2032,51 @@ export class WebGpuLevel1cEngine {
     this.uploadInitialState();
   }
 
+  private uploadNeedsUniforms(): void {
+    const enabled = Boolean(this.params.needsEnabled);
+    if (enabled && this.exactResourceSites.length === 0) {
+      this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+    }
+    packNeedsUniforms(
+      this.needsUniformF32,
+      enabled,
+      this.exactResourceSites,
+      this.params.etaW,
+      this.count,
+    );
+    this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
+  }
+
   public setParams(params: Level1cParams, loopEnabled: boolean): void {
     const changed = this.lastParamsRef !== params || this.loopEnabled !== loopEnabled;
     if (!changed) return;
     this.lastParamsRef = params;
     const wasCut = this.params.commCut;
+    const wasNeeds = Boolean(this.params.needsEnabled);
+    const nowNeeds = Boolean(params.needsEnabled);
     this.params = { ...params };
     this.loopEnabled = loopEnabled;
+    if (nowNeeds !== wasNeeds) {
+      if (nowNeeds) {
+        this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+        const initVit = this.count === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
+        for (let i = 0; i < this.count; i++) {
+          this.latestExactTelem[i * EXACT_TELEM_FLOATS + 15] = initVit;
+        }
+        if (this.densePreTelemBuf && this.computeMode === "exact") {
+          this.device.queue.writeBuffer(
+            this.densePreTelemBuf,
+            this.exactEllStride * 2 * 16,
+            this.latestExactTelem,
+            0,
+            this.count * EXACT_TELEM_FLOATS,
+          );
+        }
+      }
+      this.uploadNeedsUniforms();
+    } else if (nowNeeds) {
+      this.uploadNeedsUniforms();
+    }
     this.bumpExactSnap();
     if (this.computeMode === "exact" && wasCut && !params.commCut && this.ellABuf) {
       this.reinitExactEllFromCpu();
@@ -2175,7 +2251,11 @@ export class WebGpuLevel1cEngine {
     this.device.queue.writeBuffer(this.exactActiveEllBuf(), 0, ellBuf);
   }
 
-  private seedExactTelemFromCpu(ellFlat: Float32Array | null, ellRowStride: number): void {
+  private seedExactTelemFromCpu(
+    ellFlat: Float32Array | null,
+    ellRowStride: number,
+    cpuVitalities?: readonly number[],
+  ): void {
     const n = this.count;
     const P = this.params;
     const inv2Rs2 = 0.5 / Math.max(1e-8, this.geom.senseRadius * this.geom.senseRadius);
@@ -2266,7 +2346,12 @@ export class WebGpuLevel1cEngine {
       this.latestExactTelem[tOff + 12] = 0;
       this.latestExactTelem[tOff + 13] = 0;
       this.latestExactTelem[tOff + 14] = peerGapDen > 1e-6 ? clamp(peerGapNum / peerGapDen, 0, 1.5) : 0;
-      this.latestExactTelem[tOff + 15] = Math.hypot(localZ.zx - bx, localZ.zy - by);
+      const initVit = clamp(
+        cpuVitalities?.[i] ?? (n === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY),
+        0.04,
+        1.0,
+      );
+      this.latestExactTelem[tOff + 15] = P.needsEnabled ? initVit : 0;
       this.latestExactTelem[tOff + 16] = topIds[0]!;
       this.latestExactTelem[tOff + 17] = topWs[0]!;
       this.latestExactTelem[tOff + 18] = topIds[1]!;
@@ -2275,6 +2360,15 @@ export class WebGpuLevel1cEngine {
       this.latestExactTelem[tOff + 21] = topWs[2]!;
       this.latestExactTelem[tOff + 22] = topIds[3]!;
       this.latestExactTelem[tOff + 23] = topWs[3]!;
+    }
+    if (this.densePreTelemBuf && n > 0) {
+      this.device.queue.writeBuffer(
+        this.densePreTelemBuf,
+        this.exactEllStride * 2 * 16,
+        this.latestExactTelem,
+        0,
+        n * EXACT_TELEM_FLOATS,
+      );
     }
   }
 
@@ -2558,7 +2652,16 @@ export class WebGpuLevel1cEngine {
     this.device.queue.writeBuffer(this.denseTrailsBuf!, 0, trailsUpload);
     this.device.queue.writeBuffer(this.denseSelMaskBuf!, 0, this.exactSelMaskCpu, 0, n);
 
-    this.seedExactTelemFromCpu(ellUpload, ellStride);
+    this.exactResourceSites =
+      st.resourceSites.length > 0
+        ? st.resourceSites.map((s) => ({ ...s }))
+        : createInitialResourceSites(this.geom.arenaRadius);
+    this.uploadNeedsUniforms();
+    this.seedExactTelemFromCpu(
+      ellUpload,
+      ellStride,
+      agents.map((a) => a.vitality),
+    );
     this.resetExactCpuTrails();
     this.refreshExactEdges();
     this.bumpExactSnap();
@@ -2566,7 +2669,7 @@ export class WebGpuLevel1cEngine {
 
   public enterExactPopulation(count: number, presetId: DidacticPresetId, params: Level1cParams): void {
     if (this.disposed || this.deviceLost) return;
-    const n = Math.max(2, Math.min(MAX_EXACT_AGENTS, Math.round(count)));
+    const n = Math.max(1, Math.min(MAX_EXACT_AGENTS, Math.round(count)));
 
     this.computeMode = "exact";
     const exactGeom = computeExactGpuGeometry(n, n <= 24 ? params : undefined);
@@ -2669,6 +2772,8 @@ export class WebGpuLevel1cEngine {
     this.device.queue.writeBuffer(this.denseTrailsBuf!, 0, trailsUpload);
     this.device.queue.writeBuffer(this.denseSelMaskBuf!, 0, this.exactSelMaskCpu, 0, n);
 
+    this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+    this.uploadNeedsUniforms();
     this.seedExactTelemFromCpu(n <= 256 ? ellUpload : null, ellStride);
     this.resetExactCpuTrails();
     this.refreshExactEdges();
@@ -3213,6 +3318,35 @@ export class WebGpuLevel1cEngine {
     this.stepIdx += 1;
     this.frameCounter += 1;
 
+    if (this.params.needsEnabled && safeDt > 0) {
+      if (this.exactResourceSites.length === 0) {
+        this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+      }
+      const n = this.count;
+      while (this.exactSiteSamples.length < n) {
+        this.exactSiteSamples.push({ x: 0, y: 0, work: 0 });
+      }
+      this.exactSiteSamples.length = n;
+      const aBuf = this.latestExactAgents;
+      for (let i = 0; i < n; i++) {
+        const aOff = i * AGENT_STRIDE_FLOATS;
+        const sig2 = clamp(aBuf[aOff + 10] ?? 0.25, 0.015, 0.9);
+        const actionAim = 1 / (1 + sig2 / 0.3);
+        const s = this.exactSiteSamples[i]!;
+        s.x = aBuf[aOff] ?? 0;
+        s.y = aBuf[aOff + 1] ?? 0;
+        s.work = 0.4 + 0.6 * actionAim;
+      }
+      stepResourceSites(
+        this.exactResourceSites,
+        this.exactSiteSamples,
+        safeDt,
+        this.params.etaW,
+        this.geom.arenaRadius,
+      );
+      this.uploadNeedsUniforms();
+    }
+
     packSimUniforms(this.simUniformF32, this.simUniformU32, {
       params: this.params,
       geom: this.geom,
@@ -3358,6 +3492,35 @@ export class WebGpuLevel1cEngine {
     this.simTime += safeDt;
     this.stepIdx += 1;
     this.frameCounter += 1;
+
+    if (this.params.needsEnabled && safeDt > 0) {
+      if (this.exactResourceSites.length === 0) {
+        this.exactResourceSites = createInitialResourceSites(this.geom.arenaRadius);
+      }
+      const n = this.count;
+      while (this.exactSiteSamples.length < n) {
+        this.exactSiteSamples.push({ x: 0, y: 0, work: 0 });
+      }
+      this.exactSiteSamples.length = n;
+      const aBuf = this.latestExactAgents;
+      for (let i = 0; i < n; i++) {
+        const aOff = i * AGENT_STRIDE_FLOATS;
+        const sig2 = clamp(aBuf[aOff + 10] ?? 0.25, 0.015, 0.9);
+        const actionAim = 1 / (1 + sig2 / 0.3);
+        const s = this.exactSiteSamples[i]!;
+        s.x = aBuf[aOff] ?? 0;
+        s.y = aBuf[aOff + 1] ?? 0;
+        s.work = 0.4 + 0.6 * actionAim;
+      }
+      stepResourceSites(
+        this.exactResourceSites,
+        this.exactSiteSamples,
+        safeDt,
+        this.params.etaW,
+        this.geom.arenaRadius,
+      );
+      this.uploadNeedsUniforms();
+    }
 
     let recordTrail = false;
     if (safeDt > 0 && (this.simTime - this.lastExactTrailT >= 0.06 || this.lastExactTrailT < 0)) {
@@ -3811,6 +3974,20 @@ export class WebGpuLevel1cEngine {
         }
       }
       this.device.queue.writeBuffer(this.extFieldBuf, 0, dst);
+    }
+
+    if (input.needsEnabled && input.resourceSites) {
+      packNeedsUniforms(
+        this.needsUniformF32,
+        true,
+        input.resourceSites.map((s) => ({ ...s, relocations: 0 })),
+        this.params.etaW,
+        n,
+      );
+      this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
+    } else if (this.needsUniformF32[0] !== 0) {
+      packNeedsUniforms(this.needsUniformF32, false, [], this.params.etaW, n);
+      this.device.queue.writeBuffer(this.needsUniformBuf, 0, this.needsUniformF32);
     }
 
     const u = this.renderUniformF32;
@@ -4306,6 +4483,7 @@ export class WebGpuLevel1cEngine {
         xiWorld,
         xiPeers,
         xiMask,
+        vitality: P.needsEnabled ? clamp(tBuf[tOff + 15] ?? DEFAULT_INITIAL_VITALITY, 0.04, 1.0) : undefined,
         groupTag: this.exactGroupTags[i] ?? decodeGroupTag(aBuf[aOff + 15] ?? 0),
         hasCustomOverrides: hasCustomLevel1cOverrides({ overrides: ov }),
         trailX: N <= 160 ? (this.exactCpuTrailX[i] ?? emptyTrail) : emptyTrail,
@@ -4572,6 +4750,8 @@ export class WebGpuLevel1cEngine {
       loopEnabled: this.loopEnabled,
       commCut: P.commCut,
       binaryActive: P.gBinary > 0.35,
+      needsEnabled: Boolean(P.needsEnabled),
+      resourceSites: P.needsEnabled ? this.exactResourceSites.map((s) => ({ ...s })) : undefined,
       agents,
       clusters,
       edges,
@@ -4776,6 +4956,8 @@ export class WebGpuLevel1cEngine {
       loopEnabled: this.loopEnabled,
       commCut: P.commCut,
       binaryActive: P.gBinary > 0.35,
+      needsEnabled: Boolean(P.needsEnabled),
+      resourceSites: P.needsEnabled ? this.exactResourceSites.map((s) => ({ ...s })) : undefined,
       agents,
       clusters: [],
       edges: [],
@@ -4826,6 +5008,7 @@ export class WebGpuLevel1cEngine {
     this.simUniformBuf.destroy();
     this.renderUniformBuf.destroy();
     this.labelUniformBuf.destroy();
+    this.needsUniformBuf.destroy();
     this.cellCountsBuf.destroy();
     this.cellStartBuf.destroy();
     this.cellEndBuf.destroy();

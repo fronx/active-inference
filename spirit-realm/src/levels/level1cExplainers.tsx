@@ -377,5 +377,72 @@ export function buildLevel1cExplainer(
           fits: "An explicit T2 homeostatic agency prior inside Model (μ) over counterfactual world work (ΔΦ) and precision-normalized Kalman social reach (R_soc), analytically differentiated in ∇_x F_i and ∇_g F_i.",
         },
       };
+
+    case "needs": {
+      const etaW = p.etaW ?? 0.68;
+      const mal = 0.2 + 1.4 * clamp(etaW, 0, 1.5);
+      const hillYield = (K: number) => (work: number) => {
+        const eff = Math.max(0, work) * mal;
+        if (eff <= 1e-6) return 0;
+        const wn = Math.pow(eff, 2.4);
+        return wn / (wn + Math.pow(K, 2.4));
+      };
+      return {
+        title: "Needs layer: Vitality & collective sites",
+        plain: [
+          "Off by default to keep the epistemic playground uncluttered. When switched ON, each individual maintains metabolic Vitality V_i ∈ [0, 1] and navigates between two kinds of World Resource Sites that relocate once harvested.",
+          "Soft emerald sites (K = 0.42) sustain even a single active agent (~85% yield). Stubborn amber sites (K = 2.60) lock out solitary effort (<25% yield alone), requiring 6–8+ aligned agents teaming up with Shapeable world (η_W).",
+        ],
+        low: "Needs OFF: pure epistemic/social Active Inference with zero metabolic drive or resource sites.",
+        high: "Needs ON: hunger urgency (1 − V_i) opens the sensory gate g_i, mobilizes movement (even in strict hierarchies), and rewards coordinated teams.",
+        chart: (
+          <MiniCurve
+            domain={[0.2, 8.5]}
+            xLabel="aligned collective work W"
+            yLabel="harvest yield Y_s"
+            xTicks={[
+              { x: 1.0, label: "1 agent" },
+              { x: 4.5, label: "small crew" },
+              { x: 8.0, label: "8 team" },
+            ]}
+            curves={[
+              { fn: hillYield(0.42), label: "Soft emerald site (K=0.42)", emphasis: true },
+              { fn: hillYield(2.6), label: "Stubborn amber site (K=2.60)" },
+            ]}
+          />
+        ),
+        tryLabel: sc.label,
+        onTry: () => onTry(key),
+        math: {
+          formula: (
+            <>
+              <MVar v="Y" sub="s" />
+              <MOp>=</MOp>
+              <MFrac
+                num={
+                  <>
+                    (<MVar v="η" sub="W" /><MVar v="W" sub="s" />)<sup className="sr-m-sup">2.4</sup>
+                  </>
+                }
+                den={
+                  <>
+                    (<MVar v="η" sub="W" /><MVar v="W" sub="s" />)<sup className="sr-m-sup">2.4</sup>
+                    <MOp>+</MOp>
+                    <MVar v="K" sub="s" /><sup className="sr-m-sup">2.4</sup>
+                  </>
+                }
+                compact
+              />
+            </>
+          ),
+          symbols: [
+            { sym: <MVar v="V" sub="i" />, meaning: "Individual Vitality ring around each agent (green >=45%, amber <45%).", now: agent.vitality !== undefined ? `${Math.round(agent.vitality * 100)}%` : "OFF" },
+            { sym: <MVar v="K" sub="s" />, meaning: "Site threshold: 0.42 (soft solo) vs. 2.60 (stubborn team)." },
+            { sym: <MVar v="η" sub="W" />, meaning: "Shapeable world dial scaling effective collective work.", now: etaW.toFixed(2) },
+          ],
+          fits: "Couples hunger urgency (1 − V_i) into sensory gate opening (∇_g F), foraging affordance motion (∇_x F), and shared World work via η_W without adding extra per-agent dials.",
+        },
+      };
+    }
   }
 }

@@ -1169,6 +1169,33 @@ export function RealmCanvas({
       ctx.restore();
     }
 
+    // 5b. Opt-in Needs Resource Sites (Canvas 2D fallback when GPU field shader is inactive)
+    if (snap.needsEnabled && snap.resourceSites && curProj === "space" && !useDirectExactGpu && !useExternalGpu) {
+      for (const s of snap.resourceSites) {
+        const [sxPos, syPos] = toScreen(s.x, s.y, vp);
+        const rPx = Math.max(12, s.radius * vp.scale);
+        const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
+        const rgb = s.kind === 1 ? "245, 158, 11" : "52, 211, 153";
+        ctx.save();
+        ctx.fillStyle = `rgba(${rgb}, ${(0.06 + 0.12 * eFrac).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(sxPos, syPos, rPx, 0, Math.PI * 2);
+        ctx.fill();
+        if (s.kind === 1) ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = `rgba(${rgb}, ${(0.35 + 0.45 * eFrac).toFixed(3)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(sxPos, syPos, rPx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = `rgba(${rgb}, ${(0.5 + 0.48 * eFrac).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(sxPos, syPos, 4.2 + 4.2 * eFrac, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
     // 6 & 7. Unified WebGPU Render (edges + trails + morphing minds) OR Canvas 2D fallback
     const nowSec = performance.now() / 1000;
     const pulse = 0.5 + 0.5 * Math.sin(nowSec * 5.2);
@@ -1355,6 +1382,8 @@ export function RealmCanvas({
         showField: curProj === "space",
         grid: snap.grid,
         time: snap.t,
+        needsEnabled: snap.needsEnabled,
+        resourceSites: snap.resourceSites?.map((s) => ({ ...s, relocations: 0 })),
       });
       }
 
@@ -1569,6 +1598,21 @@ export function RealmCanvas({
           ctx.restore();
         }
 
+        if (snap.needsEnabled && a.vitality !== undefined) {
+          const v = clamp(a.vitality, 0, 1);
+          const startAng = -Math.PI / 2;
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 2.6, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = v >= 0.45 ? "#34d399" : "#f59e0b";
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(ax, ay, baseR + 2.6, startAng, startAng + v * Math.PI * 2);
+          ctx.stroke();
+        }
+
         drawMorphingMind(
           ctx,
           ax,
@@ -1706,6 +1750,21 @@ export function RealmCanvas({
       }
     }
     if (bestId >= 0) return { kind: "agent", id: bestId };
+
+    if (snap.needsEnabled && snap.resourceSites && uiRef.current.projection === "space") {
+      let bestSiteId = -1;
+      let bestSiteD = Infinity;
+      for (const s of snap.resourceSites) {
+        const [rx, ry] = toScreen(s.x, s.y, vp);
+        const hitR = Math.max(18, Math.min(36, s.radius * vp.scale * 0.55));
+        const d = Math.hypot(sx - rx, sy - ry);
+        if (d <= hitR && d < bestSiteD) {
+          bestSiteD = d;
+          bestSiteId = s.id;
+        }
+      }
+      if (bestSiteId >= 0) return { kind: "site", id: bestSiteId };
+    }
 
     if (!snap.commCut) {
       const selIds = uiRef.current.selectedIds;

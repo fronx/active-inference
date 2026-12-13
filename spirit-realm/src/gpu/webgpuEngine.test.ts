@@ -22,6 +22,12 @@ import {
 } from "../models/level1cDidacticAdapter.js";
 import { DEFAULT_LEVEL1C_PARAMS, type Level1cParams } from "../models/level1cModel.js";
 import {
+  createInitialResourceSites,
+  NEEDS_UNIFORM_BYTES,
+  NEEDS_UNIFORM_FLOATS,
+  packNeedsUniforms,
+} from "../models/level1cNeeds.js";
+import {
   DENSE_WG_SIZE,
   EXACT_DENSE_WGSL_SHADERS,
   EXACT_EDGE_SEGS_PER_AGENT,
@@ -494,5 +500,20 @@ describe("WebGPU Level 1c Engine — Architecture, Shaders, Packing & Scaling", 
     expect(ren[25]).toBeCloseTo(0.25, 5);
     expect(ren[26]).toBe(0);
     expect(ren[27]).toBe(0);
+  });
+
+  it("packs NeedsUniforms cleanly as a 208-byte 16-byte-aligned buffer", () => {
+    expect(NEEDS_UNIFORM_BYTES).toBe(208);
+    expect(NEEDS_UNIFORM_BYTES % 16).toBe(0);
+    const sites = createInitialResourceSites(0.92);
+    const buf = new Float32Array(NEEDS_UNIFORM_FLOATS);
+    packNeedsUniforms(buf, true, sites, 0.72, 1);
+    expect(buf[0]).toBe(1);
+    expect(buf[1]).toBe(6);
+    expect(buf[2]).toBeCloseTo(0.72, 5);
+    expect(buf[3]).toBe(1);
+    for (let i = 0; i < buf.length; i++) {
+      expect(Number.isFinite(buf[i]!)).toBe(true);
+    }
   });
 });

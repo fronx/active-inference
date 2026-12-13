@@ -361,6 +361,8 @@ export function SelectionDock({
   let sumMask = 0;
   let sumGate = 0;
   let sumEmp = 0;
+  let sumVit = 0;
+  let vitCount = 0;
   for (let i = 0; i < selectedIds.length; i++) {
     const a = snapshot.agents[selectedIds[i]!];
     if (!a || !a.alive) continue;
@@ -370,12 +372,17 @@ export function SelectionDock({
     sumMask += a.maskGap;
     sumGate += a.gate;
     sumEmp += a.empowerment;
+    if (a.vitality !== undefined) {
+      sumVit += a.vitality;
+      vitCount += 1;
+    }
   }
   const isSelecting = targets.length > 0;
   const single = targets.length === 1 ? targets[0]! : null;
   const avgMask = isSelecting ? sumMask / targets.length : 0;
   const avgGate = isSelecting ? sumGate / targets.length : 0;
   const avgEmp = isSelecting ? sumEmp / targets.length : 0;
+  const avgVit = vitCount > 0 ? sumVit / vitCount : null;
 
   const clusterPeers = single
     ? snapshot.agents
@@ -387,10 +394,9 @@ export function SelectionDock({
         .map((a) => a.id)
     : [];
 
-  const visiblePresets =
-    isSelecting && targets.length < 2
-      ? presets.filter((p) => p.id !== "cult_vs_mainstream")
-      : presets;
+  const visiblePresets = isSelecting
+    ? presets.filter((p) => p.id !== "solo" && (targets.length >= 2 || p.id !== "cult_vs_mainstream"))
+    : presets;
 
   const presetStrip =
     visiblePresets.length > 0 && onSelectPreset ? (
@@ -507,6 +513,11 @@ export function SelectionDock({
                 <span>
                   <em>Agency</em> {Math.round(avgEmp * 100)}%
                 </span>
+                {snapshot.needsEnabled && avgVit !== null && (
+                  <span style={{ color: avgVit >= 0.45 ? "#34d399" : "#f59e0b" }}>
+                    <em>Vitality</em> {Math.round(avgVit * 100)}%
+                  </span>
+                )}
               </span>
             </>
           )}

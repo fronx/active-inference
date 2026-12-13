@@ -54,6 +54,19 @@ export const SIM_FLAG_EVENT_EXPOSE = 1 << 6;
 export const SIM_FLAG_CLEAR_GROUPS = 1 << 7;
 export const SIM_FLAG_RECORD_TRAIL = 1 << 8;
 export const SIM_FLAG_ERRORS_ON = 1 << 9;
+export const SIM_FLAG_NEEDS_ENABLED = 1 << 10;
+
+export const WGSL_NEEDS_UNIFORMS = /* wgsl */ `
+struct ResourceSiteGpu {
+  posRadThresh: vec4<f32>, // x, y, radius, threshold
+  energyMeta: vec4<f32>,   // energy, maxEnergy, lastYield, kind (0=soft, 1=stubborn)
+};
+
+struct NeedsUniforms {
+  header: vec4<f32>,       // enabled (>0.5), siteCount (0..6), etaWorld, popNorm
+  sites: array<ResourceSiteGpu, 6>,
+};
+`;
 
 export const WGSL_COMMON_STRUCTS = /* wgsl */ `
 const HASH_DIM: u32 = ${HASH_DIM}u;
@@ -1242,10 +1255,12 @@ struct RenderUniforms {
 export const RENDER_FIELD_WGSL = /* wgsl */ `
 const FIELD_DIM: u32 = ${FIELD_DIM}u;
 ${WGSL_RENDER_UNIFORMS}
+${WGSL_NEEDS_UNIFORMS}
 ${WGSL_COLOR_HELPERS}
 
 @group(0) @binding(0) var<uniform> ren: RenderUniforms;
 @group(0) @binding(1) var<storage, read> fieldState: array<vec4<f32>>;
+@group(0) @binding(2) var<uniform> needs: NeedsUniforms;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -1424,6 +1439,50 @@ fn fs_field(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       col = mix(col, pCol, orbA);
       col = mix(col, vec3<f32>(0.973, 0.980, 0.988), borderA);
     }
+
+    // Opt-in Needs layer: World Resource Sites (emerald solo soft + amber collective stubborn)
+    if (needs.header.x > 0.5) {
+      let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
+      let timeS = ren.r2.w;
+      for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
+        if (sIdx >= siteCount) {
+          break;
+        }
+        let prt = needs.sites[sIdx].posRadThresh;
+        let em = needs.sites[sIdx].energyMeta;
+        let sPos = prt.xy;
+        let sRad = max(0.05, prt.z);
+        let energyFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
+        let yieldFrac = clamp(em.z, 0.0, 1.0);
+        let isStubborn = em.w >= 0.5;
+
+        let sCol = select(
+          vec3<f32>(0.204, 0.827, 0.600), // #34d399 emerald soft site
+          vec3<f32>(0.961, 0.620, 0.043), // #f59e0b amber stubborn site
+          isStubborn
+        );
+
+        let dSitePx = length(vec2<f32>(wx, wy) - sPos) * worldScale;
+        let rPx = max(12.0, sRad * worldScale);
+        if (dSitePx < rPx + 18.0) {
+          let washT = clamp(1.0 - dSitePx / rPx, 0.0, 1.0);
+          let pulse = 1.0 + 0.14 * sin(timeS * 3.8 + f32(sIdx)) * select(0.0, 1.0, yieldFrac > 0.25);
+          col = col + sCol * (0.04 + 0.14 * energyFrac) * washT * washT * pulse;
+
+          let sAng = atan2(wy - sPos.y, wx - sPos.x);
+          let dash = select(1.0, step(0.0, sin(sAng * 12.0)), isStubborn);
+          let ringD = abs(dSitePx - rPx);
+          let ringA = (1.0 - smoothstep(0.0, 1.8, ringD)) * dash * (0.34 + 0.46 * energyFrac);
+          col = mix(col, sCol, ringA);
+
+          let coreR = 4.2 + 4.4 * energyFrac;
+          let coreA = 1.0 - smoothstep(coreR - 1.0, coreR + 1.0, dSitePx);
+          let coreRim = 1.0 - smoothstep(0.3, 1.5, abs(dSitePx - coreR));
+          col = mix(col, mix(vec3<f32>(0.08, 0.12, 0.20), sCol, 0.45 + 0.55 * energyFrac), coreA * 0.92);
+          col = mix(col, vec3<f32>(0.94, 0.98, 1.0), coreRim * 0.62);
+        }
+      }
+    }
   }
 
   return vec4<f32>(col, 1.0);
@@ -1533,7 +1592,7 @@ fn vs_agents(
   let tagZ = a.stateTag.z;
   var wingMorph = smoothstep(0.05, 0.24, speed);
   var corePx = baseR * (0.88 + 0.30 * emp);
-  var ringOut = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  var ringOut = vec4<f32>(0.0, 0.0, -1.0, 0.0);
   if (tagZ > 1.5) {
     let rem = tagZ - 2.0;
     if (rem >= 3.5) {
@@ -1548,7 +1607,8 @@ fn vs_agents(
     }
   } else if (ren.r4.y > 0.5) {
     let rm = ringMeta[iid];
-    let isSel = rm.y > 0.5;
+    let metaBits = u32(round(max(0.0, rm.y)));
+    let isSel = (metaBits & 1u) != 0u;
     let isApex = (ren.r4.w > 0.19) && (i32(iid) == i32(round(ren.r4.z)));
     if (isApex) {
       corePx = baseR * (12.5 / 9.4);
@@ -1557,7 +1617,7 @@ fn vs_agents(
     } else {
       corePx = baseR * (0.94 + 0.16 * emp);
     }
-    ringOut = vec4<f32>(rm.x, rm.y + select(0.0, 2.0, isApex), rm.z, rm.w);
+    ringOut = vec4<f32>(rm.x, f32(metaBits | select(0u, 2u, isApex)), rm.z, rm.w);
   }
 
   let haloMult = select(2.08, 1.65, corePx < 2.6);
@@ -1722,13 +1782,39 @@ fn fs_agents(vIn: VsOut) -> @location(0) vec4<f32> {
   // GPU interactive & epistemic-strain rings in Exact-Dense mode (zero 2D canvas stroke overhead)
   if (ren.r4.y > 0.5) {
     let strain = vIn.ringInfo.x;
-    let selApexBits = u32(round(vIn.ringInfo.y));
+    let selApexBits = u32(round(max(0.0, vIn.ringInfo.y)));
     let isSel = (selApexBits & 1u) != 0u;
     let isApex = (selApexBits & 2u) != 0u;
-    let isCustom = vIn.ringInfo.z > 0.5;
-    let isPinned = vIn.ringInfo.w > 0.5;
+    let isCustom = (selApexBits & 4u) != 0u;
+    let isPinned = (selApexBits & 8u) != 0u;
+    let vitality = vIn.ringInfo.z;
     let pulse = 0.5 + 0.5 * sin(ren.r2.w * 5.2);
     let rW = max(0.055, 0.85 / max(rPx, 2.5)) + aa * 0.6;
+
+    // Optional Vitality gauge arc when Needs ON (clockwise from top, green >= 45%, amber < 45%)
+    if (vitality >= 0.0 && ren.r2.y <= 2500.0) {
+      let clockFrac = fract((ang + 1.5707963) / 6.2831853);
+      let onArc = clockFrac <= clamp(vitality, 0.0, 1.0);
+      let vBaseCol = select(
+        vec3<f32>(0.961, 0.620, 0.043),
+        vec3<f32>(0.204, 0.827, 0.600),
+        vitality >= 0.45
+      );
+      let vRingCol = select(vec3<f32>(0.580, 0.639, 0.722), vBaseCol, onArc);
+      let vRingAlpha = select(0.20, 0.88, onArc) * detailT;
+      let vArc = (1.0 - smoothstep(0.0, rW * 1.15, abs(d - 1.24))) * vRingAlpha;
+      if (vArc > 0.005) {
+        col = mix(col, vRingCol, clamp(vArc / max(alpha + vArc, 1e-4), 0.0, 1.0));
+        alpha = max(alpha, vArc);
+      }
+      if (vitality < 0.25) {
+        let lowA = (1.0 - smoothstep(0.0, rW * 1.4, abs(d - 1.38))) * (0.32 + 0.36 * pulse) * detailT;
+        if (lowA > 0.005) {
+          col = mix(col, vec3<f32>(0.984, 0.443, 0.522), clamp(lowA / max(alpha + lowA, 1e-4), 0.0, 1.0));
+          alpha = max(alpha, lowA);
+        }
+      }
+    }
 
     if (isPinned) {
       let dashP = step(0.0, sin(ang * 12.0));

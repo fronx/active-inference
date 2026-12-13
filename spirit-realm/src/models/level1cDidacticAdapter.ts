@@ -44,6 +44,7 @@ import type {
 } from "../ui/realmTypes.js";
 
 export type DidacticPresetId =
+  | "solo"
   | "flock"
   | "tribes"
   | "hierarchy"
@@ -58,7 +59,8 @@ export type DidacticExplainKey =
   | "certainty"
   | "binary"
   | "mask"
-  | "agency";
+  | "agency"
+  | "needs";
 
 export interface DidacticControls {
   realityExposure: number;
@@ -69,6 +71,7 @@ export interface DidacticControls {
   conformityPressure: number;
   agencyDrive: number;
   terrainMode: Level1cTerrainMode;
+  needsEnabled: boolean;
   loopEnabled: boolean;
 }
 
@@ -152,6 +155,9 @@ export function didacticControlsToLevel1cPatch(
   if (controls.terrainMode !== undefined) {
     out.terrainMode = controls.terrainMode;
   }
+  if (controls.needsEnabled !== undefined) {
+    out.needsEnabled = controls.needsEnabled;
+  }
   return out as Partial<Level1cParams>;
 }
 
@@ -177,6 +183,7 @@ export function level1cParamsToDidacticControls(
     conformityPressure,
     agencyDrive,
     terrainMode: params.terrainMode,
+    needsEnabled: Boolean(params.needsEnabled),
     loopEnabled,
   };
 }
@@ -489,6 +496,38 @@ export function describeLevel1cHover(
     };
   }
 
+  if (target.kind === "site") {
+    const site = snapshot.resourceSites?.find((s) => s.id === target.id);
+    if (!site) return null;
+    const isStubborn = site.kind === 1;
+    const color = isStubborn ? "#f59e0b" : "#34d399";
+    const pctEnergy = Math.round((site.energy / Math.max(0.1, site.maxEnergy)) * 100);
+    const pctYield = Math.round(site.lastYield * 100);
+    return {
+      composite: [
+        { type: "dot", fill: color, stroke: "#ffffff" },
+        { type: "ring", color, dash: isStubborn ? "4 3" : undefined, width: 1.5 },
+      ],
+      title: isStubborn ? `Stubborn Team Site #${site.id + 1}` : `Soft Solo Site #${site.id + 1}`,
+      sub: `Energy ${pctEnergy}% · Threshold K=${site.threshold.toFixed(2)} · Yield ${pctYield}%`,
+      layers: [
+        {
+          icon: { type: "dot", fill: color, stroke: "#ffffff" },
+          name: isStubborn ? "Collective work lock" : "Single-agent affordance",
+          text: isStubborn
+            ? "Too hard for one individual (<25% yield alone). Needs 6–8+ aligned agents teaming up with Shapeable world."
+            : "Yields readily (~85%) to even a single active agent searching and opening its sensory gate.",
+        },
+        {
+          icon: { type: "ring", color, width: 1.5 },
+          name: "Relocation on depletion",
+          text: "Once harvested down, the site shifts elsewhere in the arena so agents keep adapting.",
+        },
+      ],
+      hint: "Raise Shapeable world (η_W) to soften resistance across both solo and collective sites.",
+    };
+  }
+
   if (target.kind === "edge") {
     const a = snapshot.agents[target.from];
     const b = snapshot.agents[target.to];
@@ -560,6 +599,19 @@ export function describeLevel1cHover(
         name: "World & Social Agency",
         text: `World pull ${a.worldResp.toFixed(2)} · Peer influence ${a.socialResp.toFixed(2)} · Free energy ${a.freeEnergy.toFixed(2)}.`,
       },
+      ...(snapshot.needsEnabled && a.vitality !== undefined
+        ? [
+            {
+              icon: {
+                type: "ring" as const,
+                color: a.vitality > 0.45 ? "#34d399" : "#f59e0b",
+                width: 2,
+              },
+              name: "Metabolic Vitality",
+              text: `${Math.round(a.vitality * 100)}% full — depletes with motion and refills when harvesting nearby resource sites.`,
+            },
+          ]
+        : []),
     ],
     hint: "Click to inspect forces, pin belief/certainty, or tune personal sensitivity.",
   };
@@ -617,7 +669,7 @@ export class Level1cDidacticController {
   }
 
   public setPopulation(nAgents: number): void {
-    const n = Math.max(2, Math.min(3000, Math.round(nAgents)));
+    const n = Math.max(1, Math.min(3000, Math.round(nAgents)));
     const controls = this.getControls();
     const cur = this.model.state.params;
     const isLarge = n > LEVEL1C_SPARSE_THRESHOLD;
@@ -698,15 +750,20 @@ export class Level1cDidacticController {
   public startPresetGlide(presetId: DidacticPresetId): void {
     const spec = DIDACTIC_PRESETS.find((p) => p.id === presetId) ?? DIDACTIC_PRESETS[0]!;
 
-    // Only Cult vs. Mainstream divides the room into two contrasting heterogeneous groups.
-    // All uniform regime presets smoothly glide the 7 sliders in-place without resetting the scene.
-    if (presetId === "cult_vs_mainstream") {
+    // Only Cult vs. Mainstream (heterogeneous layout) and Solo (N = 1 quest) reset the scene.
+    // All uniform regime presets smoothly glide the 7 sliders in-place without resetting agents
+    // or toggling the active Needs layer.
+    if (presetId === "cult_vs_mainstream" || presetId === "solo") {
       this.applyPreset(presetId);
       return;
     }
 
+    const startControls = this.getControls();
     const targetParams: Level1cParams = { ...DEFAULT_LEVEL1C_PARAMS, ...spec.params };
-    const targetControls = level1cParamsToDidacticControls(targetParams, true);
+    const targetControls: DidacticControls = {
+      ...level1cParamsToDidacticControls(targetParams, true),
+      needsEnabled: startControls.needsEnabled,
+    };
 
     // Clear group-level cult/mainstream overrides when gliding into a uniform regime so every
     // member responds to the gliding sliders (preserving any user-dropped outsiders).
@@ -732,11 +789,11 @@ export class Level1cDidacticController {
       });
     }
 
-    const startControls = this.getControls();
+    const startControlsNow = this.getControls();
     this.activePreset = spec;
     this.model.setLoopEnabled(true);
     this.glide = {
-      start: startControls,
+      start: startControlsNow,
       target: targetControls,
       progress: 0,
       duration: 1.15,
@@ -1267,6 +1324,7 @@ export class Level1cDidacticController {
         xiWorld,
         xiPeers,
         xiMask,
+        vitality: P.needsEnabled ? a.vitality : undefined,
         groupTag: a.groupTag,
         hasCustomOverrides: hasCustomLevel1cOverrides(a),
         trailX: this.trailX[i] ?? [],
@@ -1401,6 +1459,10 @@ export class Level1cDidacticController {
       loopEnabled: this.model.isLoopEnabled(),
       commCut: P.commCut,
       binaryActive: P.gBinary > 0.35,
+      needsEnabled: Boolean(P.needsEnabled),
+      resourceSites: P.needsEnabled
+        ? st.resourceSites.map((s) => ({ ...s }))
+        : undefined,
       agents,
       clusters,
       edges,
@@ -1611,6 +1673,7 @@ export class Level1cDidacticController {
         xiWorld,
         xiPeers: 0,
         xiMask,
+        vitality: P.needsEnabled ? a.vitality : undefined,
         groupTag: a.groupTag,
         hasCustomOverrides: hasCustomLevel1cOverrides(a),
         trailX: emptyTrail,
@@ -1697,6 +1760,10 @@ export class Level1cDidacticController {
       loopEnabled: this.model.isLoopEnabled(),
       commCut: P.commCut,
       binaryActive: P.gBinary > 0.35,
+      needsEnabled: Boolean(P.needsEnabled),
+      resourceSites: P.needsEnabled
+        ? st.resourceSites.map((s) => ({ ...s }))
+        : undefined,
       agents,
       clusters: [],
       edges: [],

@@ -34,6 +34,14 @@ import rawLevel1cPresetsData from "../data/level1cPresets.json";
 import rawLevel1cSchemaData from "../data/level1cSchema.json";
 import { expandNamedLayout } from "./level1cLayoutLoader.js";
 import {
+  createInitialResourceSites,
+  DEFAULT_INITIAL_VITALITY,
+  SOLO_INITIAL_VITALITY,
+  stepResourceSites,
+  type ResourceSite,
+  type SiteGatherSample,
+} from "./level1cNeeds.js";
+import {
   CouplingChannel,
   bernoulliKLProb,
   dBernoulliKLProbDw,
@@ -200,6 +208,8 @@ export interface Level1cParams {
   readonly patchBx: number;
   readonly patchBy: number;
 
+  /** Optional Needs layer toggle (off by default): metabolic Vitality + World Resource Sites */
+  readonly needsEnabled?: boolean;
   /** Atlas Tile 01 falsification toggle: sever all inter-agent social coupling while preserving world sensing */
   readonly commCut: boolean;
   /** Optional named initial layout defined in `src/data/level1cLayouts.json` */
@@ -327,6 +337,7 @@ export interface Level1cAgentState {
   piAuth: number;
   piSelf: number;
   c0: number;
+  vitality: number;
   groupTag: string | null;
   overrides: Partial<Level1cAgentOverrides>;
 }
@@ -413,6 +424,7 @@ export interface Level1cState {
   grainPhase1: number;
   grainPhase2: number;
   grainPhase3: number;
+  resourceSites: ResourceSite[];
   time: number;
   stepCount: number;
 }
@@ -1699,7 +1711,10 @@ export class Level1cModel {
   private nVy: Float64Array;
   private nX: Float64Array;
   private nY: Float64Array;
+  private nVitality: Float64Array;
   private nEll: Float64Array | null;
+  private siteSamples: SiteGatherSample[] = [];
+  private readonly needsStepScratch = { dg: 0, dx: 0, dy: 0, vitality: DEFAULT_INITIAL_VITALITY };
   private dGeomDx: Float64Array;
   private dGeomDy: Float64Array;
   private pairK: Float64Array | null;
@@ -1827,6 +1842,7 @@ export class Level1cModel {
       grainPhase1,
       grainPhase2,
       grainPhase3,
+      resourceSites: createInitialResourceSites(finalParams.arenaRadius),
       time: 0,
       stepCount: 0,
     };
@@ -1844,6 +1860,7 @@ export class Level1cModel {
     this.nVy = new Float64Array(n);
     this.nX = new Float64Array(n);
     this.nY = new Float64Array(n);
+    this.nVitality = new Float64Array(n);
     this.nEll = !sparseMode ? new Float64Array(n * n) : null;
     this.dGeomDx = new Float64Array(n);
     this.dGeomDy = new Float64Array(n);
@@ -1941,6 +1958,7 @@ export class Level1cModel {
         piAuth: P.piAuth,
         piSelf: P.piSelf,
         c0: P.c0,
+        vitality: N === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY,
         groupTag: null,
         overrides: {},
       });
@@ -2100,6 +2118,19 @@ export class Level1cModel {
     if (patch.commCut !== undefined && patch.commCut !== prev.commCut) {
       this.setCommCut(patch.commCut);
       return;
+    }
+
+    if (patch.needsEnabled !== undefined && Boolean(patch.needsEnabled) !== Boolean(prev.needsEnabled)) {
+      if (next.needsEnabled) {
+        this.state.resourceSites = createInitialResourceSites(next.arenaRadius);
+        const initVit =
+          this.state.agents.length === 1 ? SOLO_INITIAL_VITALITY : DEFAULT_INITIAL_VITALITY;
+        for (const a of this.state.agents) {
+          a.vitality = initVit;
+        }
+      }
+    } else if (patch.arenaRadius !== undefined && next.needsEnabled) {
+      this.state.resourceSites = createInitialResourceSites(next.arenaRadius);
     }
 
     this.updateGeometryAndFieldState();
@@ -2338,7 +2369,10 @@ export class Level1cModel {
       );
       const speechPrec = a.piAuth + (a.piConformity * invZ0) * sumKW;
       a.authJacobian = speechPrec > 1e-8 ? a.piAuth / speechPrec : 1.0;
-      a.vPref = P.cruiseSpeed * a.actionAim * a.authJacobian;
+      const needsActive = Boolean(P.needsEnabled);
+      const urgency = needsActive ? clamp(1 - a.vitality, 0, 1) : 0;
+      const mobLift = needsActive ? P.cruiseSpeed * a.actionAim * (0.28 + 0.72 * urgency) : 0;
+      a.vPref = Math.max(P.cruiseSpeed * a.actionAim * a.authJacobian, mobLift);
     }
 
     // 2. Pure linear grid work capacity C_g = sum_k c_{kg} and enacted expression flux S_g
@@ -2563,6 +2597,90 @@ export class Level1cModel {
     this.updateGeometryAndFieldState();
   }
 
+  private syncAndStepNeedsSites(dt: number): void {
+    const P = this.state.params;
+    const agents = this.state.agents;
+    const n = agents.length;
+    while (this.siteSamples.length < n) {
+      this.siteSamples.push({ x: 0, y: 0, work: 0 });
+    }
+    this.siteSamples.length = n;
+    for (let i = 0; i < n; i++) {
+      const a = agents[i]!;
+      const sample = this.siteSamples[i]!;
+      sample.x = a.x;
+      sample.y = a.y;
+      sample.work = 0.4 + 0.6 * a.actionAim;
+    }
+    if (this.state.resourceSites.length === 0) {
+      this.state.resourceSites = createInitialResourceSites(P.arenaRadius);
+    }
+    stepResourceSites(this.state.resourceSites, this.siteSamples, dt, P.etaW, P.arenaRadius);
+  }
+
+  private readonly needsScores = new Float64Array(6);
+
+  private evalNeedsAgentStep(a: Level1cAgentState, dt: number, cruiseSpeed: number): void {
+    const sites = this.state.resourceSites;
+    const siteCount = Math.min(6, sites.length);
+    const invArenaR = 1 / Math.max(0.6, this.state.params.arenaRadius);
+    const urgency = clamp(1 - a.vitality, 0, 1);
+    const dg = -(0.45 + 1.55 * urgency);
+    let dxAdd = 0;
+    let dyAdd = 0;
+    let intake = 0;
+    let maxScore = -1e9;
+
+    // Pass 1: Expected Free Energy policy log-odds over discrete sites + site harvest
+    for (let sIdx = 0; sIdx < siteCount; sIdx++) {
+      const s = sites[sIdx]!;
+      const dx = a.x - s.x;
+      const dy = a.y - s.y;
+      const d2 = dx * dx + dy * dy;
+      const d = Math.sqrt(d2);
+      const eFrac = clamp(s.energy / Math.max(0.1, s.maxEnergy), 0, 1);
+      const feas =
+        s.kind === 0 ? 1.05 : 0.25 + 1.25 * s.lastYield + 0.45 * clamp(a.socialResp, 0, 1);
+      const reward = (s.kind === 0 ? 1.0 : 1.35) * eFrac * feas;
+      const score = reward - 0.85 * (d * invArenaR);
+      this.needsScores[sIdx] = score;
+      if (score > maxScore) maxScore = score;
+
+      if (d < s.radius && s.energy > 0.02) {
+        const falloff = 1 - d / s.radius;
+        const gainRate = s.kind === 0 ? 0.34 : 0.46;
+        intake += gainRate * s.lastYield * (0.55 + 0.45 * falloff) * (0.4 + 0.6 * a.actionAim);
+      }
+    }
+
+    // Pass 2: Log-sum-exp softmax weights and unit-normalized foraging pull
+    let sumW = 0;
+    let pullX = 0;
+    let pullY = 0;
+    for (let sIdx = 0; sIdx < siteCount; sIdx++) {
+      const s = sites[sIdx]!;
+      const w = Math.exp(clamp(4.5 * (this.needsScores[sIdx]! - maxScore), -20, 0));
+      sumW += w;
+      const dx = a.x - s.x;
+      const dy = a.y - s.y;
+      const invD = 1 / Math.hypot(dx, dy, 0.06);
+      pullX += w * dx * invD;
+      pullY += w * dy * invD;
+    }
+    if (sumW > 1e-6) {
+      const pullMag = (0.85 + 2.5 * urgency) / sumW;
+      dxAdd = pullMag * pullX;
+      dyAdd = pullMag * pullY;
+    }
+
+    const speedFrac = Math.hypot(a.vx, a.vy) / Math.max(0.08, cruiseSpeed);
+    const drain = 0.02 + 0.014 * Math.min(2.0, speedFrac);
+    this.needsStepScratch.dg = dg;
+    this.needsStepScratch.dx = dxAdd;
+    this.needsStepScratch.dy = dyAdd;
+    this.needsStepScratch.vitality = clamp(a.vitality + dt * (intake - drain), 0.04, 1.0);
+  }
+
   private integrateDenseSubstep(dt: number): void {
     this.state.time += dt;
     this.state.stepCount += 1;
@@ -2579,6 +2697,9 @@ export class Level1cModel {
       this.syncFieldEnvOnly();
     }
     this.updateGeometryAndFieldState(true);
+    if (P.needsEnabled) {
+      this.syncAndStepNeedsSites(dt);
+    }
 
     // Fused exact single-pass dense gradient + VFE evaluation (identical math & term toggles
     // to `this.energy.grad()` / `this.energy.eval()`, avoiding 5x redundant occlusion & grid loops).
@@ -2889,6 +3010,14 @@ export class Level1cModel {
 
       a.freeEnergy = totalF;
 
+      if (P.needsEnabled) {
+        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed);
+        dFdg += this.needsStepScratch.dg;
+        dFdx += this.needsStepScratch.dx;
+        dFdy += this.needsStepScratch.dy;
+        this.nVitality[i] = this.needsStepScratch.vitality;
+      }
+
       // 1. Perception: variance-scaled belief descent
       const kRate = 0.22 + 1.65 * a.sigma2;
       let dbxStep = -dt * kRate * dFdbx + (this.rng() - 0.5) * dt * P.noiseB;
@@ -3012,6 +3141,9 @@ export class Level1cModel {
       a.gate = sigmoid(a.gateLogit);
       a.sigma2 = this.nSig2[i]!;
       a.maskGap = clamp(0.5 * Math.hypot(a.sx - a.bx, a.sy - a.by), 0, 1);
+      if (P.needsEnabled) {
+        a.vitality = this.nVitality[i]!;
+      }
 
       const rowOff = i * n;
       for (let j = 0; j < n; j++) {
@@ -3043,6 +3175,9 @@ export class Level1cModel {
       this.syncFieldEnvOnly();
     }
     this.updateGeometryAndFieldState(true);
+    if (P.needsEnabled) {
+      this.syncAndStepNeedsSites(dt);
+    }
 
     const useBms = !P.commCut && !this.energy.isDisabled("social_belief_bms");
     const useConf = !P.commCut && !this.energy.isDisabled("social_conformity");
@@ -3371,6 +3506,14 @@ export class Level1cModel {
 
       a.worldErr = worldErr;
 
+      if (P.needsEnabled) {
+        this.evalNeedsAgentStep(a, dt, P.cruiseSpeed);
+        dFdg += this.needsStepScratch.dg;
+        dFdx += this.needsStepScratch.dx;
+        dFdy += this.needsStepScratch.dy;
+        this.nVitality[i] = this.needsStepScratch.vitality;
+      }
+
       // Integrate agent coordinates
       const kRate = 0.22 + 1.65 * a.sigma2;
       let dbxStep = -dt * kRate * dFdbx + (this.rng() - 0.5) * dt * P.noiseB;
@@ -3480,6 +3623,9 @@ export class Level1cModel {
       a.gate = sigmoid(a.gateLogit);
       a.sigma2 = this.nSig2[i]!;
       a.maskGap = clamp(0.5 * Math.hypot(a.sx - a.bx, a.sy - a.by), 0, 1);
+      if (P.needsEnabled) {
+        a.vitality = this.nVitality[i]!;
+      }
     }
   }
 
@@ -3769,6 +3915,7 @@ export class Level1cModel {
         piAuth: ov.piAuth ?? P.piAuth,
         piSelf,
         c0: ov.c0 ?? P.c0,
+        vitality: DEFAULT_INITIAL_VITALITY,
         groupTag: sp.groupTag ?? null,
         overrides: ov,
       };
@@ -3841,6 +3988,7 @@ export class Level1cModel {
     this.nVy = new Float64Array(nextN);
     this.nX = new Float64Array(nextN);
     this.nY = new Float64Array(nextN);
+    this.nVitality = new Float64Array(nextN);
     this.nEll = new Float64Array(nextN * nextN);
     this.dGeomDx = new Float64Array(nextN);
     this.dGeomDy = new Float64Array(nextN);

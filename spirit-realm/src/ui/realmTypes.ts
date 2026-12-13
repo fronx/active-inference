@@ -49,6 +49,7 @@ export interface RealmAgent {
   readonly xiWorld: number;
   readonly xiPeers: number;
   readonly xiMask: number;
+  readonly vitality?: number;
   readonly groupTag: string | null;
   readonly hasCustomOverrides: boolean;
   readonly trailX: readonly number[];
@@ -127,6 +128,19 @@ export interface RealmErrorItem {
   readonly val: number;
 }
 
+export interface RealmResourceSite {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly threshold: number;
+  readonly energy: number;
+  readonly maxEnergy: number;
+  readonly kind: 0 | 1;
+  readonly harvestRate: number;
+  readonly lastYield: number;
+}
+
 export interface RealmSnapshot {
   readonly t: number;
   readonly arenaRadius: number;
@@ -134,6 +148,8 @@ export interface RealmSnapshot {
   readonly loopEnabled: boolean;
   readonly commCut: boolean;
   readonly binaryActive: boolean;
+  readonly needsEnabled?: boolean;
+  readonly resourceSites?: readonly RealmResourceSite[];
   readonly agents: readonly RealmAgent[];
   readonly clusters: readonly RealmCluster[];
   readonly edges: readonly RealmEdge[];
@@ -208,6 +224,7 @@ export interface RealmHoverText {
 export type RealmHoverTarget =
   | { kind: "agent"; id: number }
   | { kind: "edge"; from: number; to: number; branch: boolean }
+  | { kind: "site"; id: number }
   | { kind: "reality" };
 
 export type RealmEntitySelection = { kind: "reality" } | { kind: "paint" };

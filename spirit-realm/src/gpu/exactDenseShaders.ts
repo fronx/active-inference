@@ -27,11 +27,13 @@ import {
   SIM_FLAG_EVENT_EXPOSE,
   SIM_FLAG_EVENT_WEDGE,
   SIM_FLAG_LOOP_ENABLED,
+  SIM_FLAG_NEEDS_ENABLED,
   SIM_FLAG_PAINT_ACTIVE,
   SIM_FLAG_PATCH_ACTIVE,
   SIM_FLAG_RECORD_TRAIL,
   WGSL_COLOR_HELPERS,
   WGSL_COMMON_STRUCTS,
+  WGSL_NEEDS_UNIFORMS,
 } from "./level1cShaders.js";
 
 export { AGENT_STRIDE_BYTES, FIELD_CELLS, FIELD_DIM };
@@ -647,6 +649,7 @@ fn dense_splat_field(@builtin(global_invocation_id) gid: vec3<u32>) {
 export const DENSE_STEP_AGENTS_WGSL = /* wgsl */ `
 ${WGSL_COMMON_STRUCTS}
 ${WGSL_EXACT_STRUCTS}
+${WGSL_NEEDS_UNIFORMS}
 
 const Z0: f32 = 6.0;
 const INV_Z0: f32 = 0.16666667;
@@ -675,10 +678,16 @@ const PI_VAL: f32 = 3.14159265359;
 @group(0) @binding(6) var<storage, read_write> preTelem: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> fieldState: array<vec4<f32>>;
 @group(0) @binding(8) var<storage, read> hashBuf: array<u32>;
+@group(0) @binding(9) var<uniform> needs: NeedsUniforms;
 
 fn readPre(idx: u32) -> AgentPre {
   let base = idx * ${EXACT_PRETELEM_VEC4S_PRE}u;
   return AgentPre(preTelem[base], preTelem[base + 1u]);
+}
+
+fn readPrevVitality(idx: u32, ellStride: u32) -> f32 {
+  let base = ellStride * ${EXACT_PRETELEM_VEC4S_PRE}u + idx * ${EXACT_PRETELEM_VEC4S_TELEM}u;
+  return preTelem[base + 3u].w;
 }
 
 fn writeTelem(idx: u32, ellStride: u32, tm: AgentTelem) {
@@ -1121,6 +1130,10 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let maskGapDrift = clamp(0.5 * length(vec2<f32>(sx - bx, sy - by)), 0.0, 1.0);
+    let driftNeeds = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
+    let rawDriftVit = readPrevVitality(i, ellStride);
+    let driftVitSeed = select(0.78, 0.62, count == 1u);
+    let driftVitOut = select(0.0, select(driftVitSeed, clamp(rawDriftVit, 0.04, 1.0), rawDriftVit > 0.01), driftNeeds);
     agentsOut[i] = Agent(
       vec4<f32>(xDrift, yDrift, nvx, nvy),
       vec4<f32>(bx, by, sx, sy),
@@ -1134,7 +1147,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         vec4<f32>(0.0, 0.0, 0.0, pre.p0.w),
         vec4<f32>(0.0, 0.0, 0.0, -1.0),
         vec4<f32>(bx, by, 0.0, 0.0),
-        vec4<f32>(0.0, 0.0, 0.0, 0.0),
+        vec4<f32>(0.0, 0.0, 0.0, driftVitOut),
         vec4<f32>(-1.0, 0.0, -1.0, 0.0),
         vec4<f32>(-1.0, 0.0, -1.0, 0.0),
       ),
@@ -1143,12 +1156,19 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // ---- Active Inference VFE Gradient Accumulators ----
+  let needsEnabled = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u && needs.header.x > 0.5;
+  let rawPrevVit = readPrevVitality(i, ellStride);
+  let vitSeed = select(0.78, 0.62, count == 1u);
+  let prevVitality = select(vitSeed, clamp(rawPrevVit, 0.04, 1.0), rawPrevVit > 0.01);
+  let urgency = select(0.0, clamp(1.0 - prevVitality, 0.0, 1.0), needsEnabled);
+
   let geomExp = pre.p0.x;
   let dGeomExpDx = pre.p0.y;
   let dGeomExpDy = pre.p0.z;
   let totalBeliefPrec = pre.p0.w;
-  let vPref = pre.p1.x;
   let actionAim = pre.p1.y;
+  let vPrefMob = select(0.0, sim.f8.z * velScale * actionAim * (0.28 + 0.72 * urgency), needsEnabled);
+  let vPref = max(pre.p1.x, vPrefMob);
   let baseCi = pre.p1.z;
   let effExposure = geomExp * gate;
 
@@ -1423,11 +1443,77 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     acc.dFdby = acc.dFdby + fB * by;
   }
 
-  // ---- Telemetry Output (includes top-4 peers in t4/t5) ----
+  // 10b. Opt-in Needs layer: Log-Sum-Exp Softmax policy selection over sites + Vitality step
+  var vitalityOut: f32 = 0.0;
+  if (needsEnabled) {
+    dFdg = dFdg - (0.45 + 1.55 * urgency);
+    let siteCount = min(6u, u32(round(max(0.0, needs.header.y))));
+    let invArenaR = 1.0 / max(0.6, arenaR);
+    var intake: f32 = 0.0;
+    var maxScore: f32 = -1e9;
+    var scores: array<f32, 6>;
+
+    for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
+      if (sIdx >= siteCount) {
+        scores[sIdx] = -1e9;
+        continue;
+      }
+      let prt = needs.sites[sIdx].posRadThresh;
+      let em = needs.sites[sIdx].energyMeta;
+      let sRad = max(0.05, prt.z);
+      let dxS = x - prt.x;
+      let dyS = y - prt.y;
+      let d2S = dxS * dxS + dyS * dyS;
+      let dS = sqrt(d2S);
+      let eFrac = clamp(em.x / max(em.y, 0.1), 0.0, 1.0);
+      let lastYield = clamp(em.z, 0.0, 1.0);
+      let isStubborn = em.w >= 0.5;
+      let feas = select(1.05, 0.25 + 1.25 * lastYield + 0.45 * clamp(socialResp, 0.0, 1.0), isStubborn);
+      let reward = select(1.0, 1.35, isStubborn) * eFrac * feas;
+      let sc = reward - 0.85 * (dS * invArenaR);
+      scores[sIdx] = sc;
+      if (sc > maxScore) {
+        maxScore = sc;
+      }
+      if (dS < sRad && em.x > 0.02) {
+        let falloff = 1.0 - dS / sRad;
+        let gainRate = select(0.34, 0.46, isStubborn);
+        intake = intake + gainRate * lastYield * (0.55 + 0.45 * falloff) * (0.4 + 0.6 * actionAim);
+      }
+    }
+
+    var sumW: f32 = 0.0;
+    var pullX: f32 = 0.0;
+    var pullY: f32 = 0.0;
+    for (var sIdx: u32 = 0u; sIdx < 6u; sIdx = sIdx + 1u) {
+      if (sIdx >= siteCount) {
+        break;
+      }
+      let prt = needs.sites[sIdx].posRadThresh;
+      let wS = exp(clamp(4.5 * (scores[sIdx] - maxScore), -20.0, 0.0));
+      sumW = sumW + wS;
+      let dxS = x - prt.x;
+      let dyS = y - prt.y;
+      let invD = 1.0 / sqrt(dxS * dxS + dyS * dyS + 0.0036);
+      pullX = pullX + wS * dxS * invD;
+      pullY = pullY + wS * dyS * invD;
+    }
+    if (sumW > 1e-6) {
+      let pullMag = (0.85 + 2.5 * urgency) / sumW;
+      acc.dFdx = acc.dFdx + pullMag * pullX;
+      acc.dFdy = acc.dFdy + pullMag * pullY;
+    }
+
+    let cruiseDen = max(0.08, sim.f8.z * velScale);
+    let speedFrac = length(vec2<f32>(vx, vy)) / cruiseDen;
+    let drain = 0.02 + 0.014 * min(2.0, speedFrac);
+    vitalityOut = clamp(prevVitality + dt * (intake - drain), 0.04, 1.0);
+  }
+
+  // ---- Telemetry Output (includes top-4 peers in t4/t5; t3.w stores Vitality when Needs ON) ----
   let inTrust = select(0.0, acc.inTrustSum / acc.kSum, acc.kSum > 0.05);
   let outTrust = select(0.0, acc.outTrustSum / acc.kSum, acc.kSum > 0.05);
   let xiPeers = select(0.0, clamp(acc.peerGapNum / acc.peerGapDen, 0.0, 1.5), acc.peerGapDen > 1e-6);
-  let xiWorld = length(vec2<f32>(localWorldBx - bx, localWorldBy - by));
   let netFx = -sim.f9.x * acc.dFdx;
   let netFy = -sim.f9.x * acc.dFdy;
 
@@ -1438,7 +1524,7 @@ fn dense_step_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
       vec4<f32>(worldResp, socialResp, acc.totalF, totalBeliefPrec),
       vec4<f32>(worldErr, inTrust, outTrust, f32(acc.parentId)),
       vec4<f32>(localWorldBx, localWorldBy, select(0.0, acc.bestParentW, acc.parentId >= 0), acc.bestParentEffW),
-      vec4<f32>(netFx, netFy, xiPeers, xiWorld),
+      vec4<f32>(netFx, netFy, xiPeers, vitalityOut),
       vec4<f32>(acc.topIds[0], acc.topWs[0], acc.topIds[1], acc.topWs[1]),
       vec4<f32>(acc.topIds[2], acc.topWs[2], acc.topIds[3], acc.topWs[3]),
     ),
@@ -1672,9 +1758,10 @@ fn dense_build_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let strain = clamp(tm.t1.x * 0.65 + clamp(a.stateTag.y, 0.0, 1.5) * 0.45, 0.0, 1.0);
   let ovFlags = u32(round(max(0.0, overrides[i].ov2.w)));
-  let isPinned = select(0.0, 1.0, (ovFlags & 1u) != 0u);
-  let isCustom = select(0.0, 1.0, (ovFlags & 2u) != 0u);
-  ringMeta[i] = vec4<f32>(strain, select(0.0, 1.0, selI), isCustom, isPinned);
+  let needsOn = (flags & ${SIM_FLAG_NEEDS_ENABLED}u) != 0u;
+  let metaBits = select(0u, 1u, selI) | select(0u, 4u, (ovFlags & 2u) != 0u) | select(0u, 8u, (ovFlags & 1u) != 0u);
+  let vitalityOut = select(-1.0, clamp(tm.t3.w, 0.0, 1.0), needsOn);
+  ringMeta[i] = vec4<f32>(strain, f32(metaBits), vitalityOut, 0.0);
 
   if (recordTrail) {
     appendTrail(i, posA.x, posA.y, sim.u0.y);

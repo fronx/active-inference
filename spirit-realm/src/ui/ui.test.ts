@@ -79,7 +79,7 @@ describe("Shared UI library & Level 1c didactic adapter", () => {
     expect(confidenceToSigma2(0.9)).toBeLessThan(confidenceToSigma2(0.2));
 
     const sliderKeys: Array<
-      Exclude<keyof DidacticControls, "terrainMode" | "loopEnabled">
+      Exclude<keyof DidacticControls, "terrainMode" | "needsEnabled" | "loopEnabled">
     > = [
       "realityExposure",
       "worldMalleability",
@@ -105,8 +105,9 @@ describe("Shared UI library & Level 1c didactic adapter", () => {
     }
   });
 
-  it("runs all 6 public presets cleanly for 60 frames with proper flock vs cult enclosure", () => {
+  it("runs all 7 public presets cleanly for 60 frames with proper flock vs cult enclosure", () => {
     expect(DIDACTIC_PRESETS.map((p) => p.id)).toEqual([
+      "solo",
       "flock",
       "tribes",
       "hierarchy",

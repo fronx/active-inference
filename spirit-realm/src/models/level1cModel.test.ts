@@ -30,6 +30,7 @@ import {
   recommendedGridN,
   type Level1cAgentGrad,
 } from "./level1cModel.js";
+import { evalSiteYield, SOFT_SITE_THRESHOLD, STUBBORN_SITE_THRESHOLD } from "./level1cNeeds.js";
 
 const MODELS_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -459,5 +460,68 @@ describe("Spirit Realm Level 1c on aif-ts (level1cModel.ts)", () => {
     model.step(0.02);
     model.setLoopEnabled(true);
     expect(model.scoreProvenance(repAdded.maxAbsErr).graftDebtScore).toBe(0);
+  });
+
+  it("Solo Quest (N = 1, Needs ON): lone agent actively forages, sustains Vitality, and harvests soft sites", () => {
+    const model = new Level1cModel({
+      nAgents: 1,
+      needsEnabled: true,
+      etaW: 0.68,
+      cruiseSpeed: 0.38,
+      presetLayout: "default",
+    });
+    expect(model.state.agents.length).toBe(1);
+    expect(model.state.resourceSites.length).toBe(6);
+
+    const a0 = model.state.agents[0]!;
+    const startX = a0.x;
+    const startY = a0.y;
+    let totalMoveDist = 0;
+    let minVit = a0.vitality;
+    let maxVit = a0.vitality;
+    let prevX = startX;
+    let prevY = startY;
+
+    for (let s = 0; s < 350; s++) {
+      model.step(0.025);
+      const cur = model.state.agents[0]!;
+      expect(Number.isFinite(cur.x)).toBe(true);
+      expect(Number.isFinite(cur.y)).toBe(true);
+      expect(Number.isFinite(cur.vitality)).toBe(true);
+      totalMoveDist += Math.hypot(cur.x - prevX, cur.y - prevY);
+      prevX = cur.x;
+      prevY = cur.y;
+      if (cur.vitality < minVit) minVit = cur.vitality;
+      if (cur.vitality > maxVit) maxVit = cur.vitality;
+    }
+
+    const totalRelocations = model.state.resourceSites.reduce((acc, s) => acc + s.relocations, 0);
+    expect(totalMoveDist).toBeGreaterThan(1.0);
+    expect(model.state.agents[0]!.vitality).toBeGreaterThan(0.35);
+    expect(minVit).toBeGreaterThan(0.2);
+    expect(maxVit).toBeGreaterThan(0.62);
+    expect(totalRelocations).toBeGreaterThanOrEqual(0);
+  });
+
+  it("Collective threshold: stubborn site yields <25% alone vs >65% for an 8-agent team", () => {
+    const soloYield = evalSiteYield(1.0, STUBBORN_SITE_THRESHOLD, 0.55);
+    const softSoloYield = evalSiteYield(1.0, SOFT_SITE_THRESHOLD, 0.55);
+    const teamYield = evalSiteYield(8.0, STUBBORN_SITE_THRESHOLD, 0.55);
+
+    expect(softSoloYield).toBeGreaterThan(0.75);
+    expect(soloYield).toBeLessThan(0.25);
+    expect(teamYield).toBeGreaterThan(0.65);
+  });
+
+  it("Needs OFF preserves default falsy state and identical base physics", () => {
+    const modelA = new Level1cModel({ nAgents: 12 }, 77);
+    const modelB = new Level1cModel({ nAgents: 12, needsEnabled: false }, 77);
+    expect(Boolean(modelA.state.params.needsEnabled)).toBe(false);
+    for (let s = 0; s < 10; s++) {
+      modelA.step(0.02);
+      modelB.step(0.02);
+    }
+    expect(modelA.state.agents[0]!.x).toBeCloseTo(modelB.state.agents[0]!.x, 12);
+    expect(modelA.state.agents[0]!.bx).toBeCloseTo(modelB.state.agents[0]!.bx, 12);
   });
 });

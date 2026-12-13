@@ -40,6 +40,7 @@ import {
   ContextMenu,
   EXPLAINER_ATTR,
   EntityToolbar,
+  ExplainButton,
   ExplainerPanel,
   MarkedSlider,
   RealmCanvas,
@@ -66,7 +67,7 @@ import "../ui/ui.css";
 import { buildLevel1cExplainer } from "./level1cExplainers.js";
 
 const BASE_TIME_SCALE = 0.65;
-const SMALL_POP_TIERS = [24, 100] as const;
+const SMALL_POP_TIERS = [1, 24, 100] as const;
 const SWARM_POP_TIERS = [1000, 10_000, 100_000, 1_000_000] as const;
 
 function formatPopTier(count: number): string {
@@ -640,7 +641,12 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
   const handleChangeControls = useCallback(
     (patch: Partial<DidacticControls>) => {
       pendingFocusRoleRef.current = null;
-      setActivePreset(null);
+      const keys = Object.keys(patch);
+      const onlyWorldSwitch =
+        keys.length > 0 && keys.every((k) => k === "needsEnabled" || k === "terrainMode");
+      if (!onlyWorldSwitch) {
+        setActivePreset(null);
+      }
       ctrl.setControls(patch, true);
       setControls(ctrl.getControls());
       commitFrame();
@@ -681,6 +687,22 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       setSelectedEntity(null);
       setContextMenu(null);
 
+      if (pid === "solo" && gpuEngine && gpuEngine.isReady()) {
+        setActivePopTier(1);
+        ctrl.applyPreset("solo");
+        setControls(ctrl.getControls());
+        gpuEngine.enterExactFromModel(ctrl.model, "solo");
+        gpuEngine.setExactSelection([], showErrorsRef.current);
+        gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
+        gpuComputeModeRef.current = "exact";
+        setGpuComputeMode("exact");
+        setGpuFps(gpuEngine.getTelemetry().fps);
+        bumpOverrideVersion();
+        commitFrame(null);
+        setPlaying(true);
+        return;
+      }
+
       if (mode === "exact" && gpuEngine && gpuEngine.isReady()) {
         if (pid === "cult_vs_mainstream") {
           ctrl.applyPreset(pid);
@@ -701,13 +723,18 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
           gpuEngine.clearExactGroupOverrides();
           gpuEngine.setParams(ctrl.model.state.params, ctrl.model.isLoopEnabled());
         }
+        setControls(ctrl.getControls());
         bumpOverrideVersion();
         commitFrame(null);
         setPlaying(true);
         return;
       }
 
+      if (pid === "solo") {
+        setActivePopTier(1);
+      }
       ctrl.startPresetGlide(pid);
+      setControls(ctrl.getControls());
       if (mode === "swarm" && gpuEngine && gpuEngine.isReady()) {
         if (pid === "cult_vs_mainstream") {
           gpuEngine.resetPreset(pid, ctrl.model.state.params);
@@ -1137,9 +1164,11 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
               setActivePopTier(ctrl.model.state.agents.length);
             }
             ctrl.startScenarioGlide(sc);
+            setControls(ctrl.getControls());
             gpuEngine.enterExactFromModel(ctrl.model, sc.presetId);
           } else {
             ctrl.startScenarioGlide(sc);
+            setControls(ctrl.getControls());
             gpuEngine.enterExactPopulation(
               activePopTierRef.current,
               sc.presetId,
@@ -1176,7 +1205,7 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
     onExplain: (from: HTMLElement) => {
       setExplainAnchor(
         from.closest<HTMLElement>(
-          ".sr-marked-slider, .sr-sel-slider, .sr-switch-row, .sr-loop-node",
+          ".sr-marked-slider, .sr-sel-slider, .sr-switch-row, .sr-loop-node, .sr-needs-pill",
         ) ?? from,
       );
       setExplainKey((cur) => (cur === k ? null : k));
@@ -2052,10 +2081,29 @@ export function SpiritRealmView({ headerNav }: { readonly headerNav: ReactNode }
       />
 
       <div className="sr-top-left-pills" aria-label="World setup">
-        <div className="sr-floating-strip sr-world-strip" aria-label="World terrain and nodes">
+        <div className="sr-floating-strip sr-world-strip" aria-label="World terrain, nodes, and needs">
           {renderTerrainToggle(false)}
           <span className="sr-strip-sep" aria-hidden="true" />
           {renderPopulationRow(false)}
+          <span className="sr-strip-sep" aria-hidden="true" />
+          <div className="sr-needs-pill">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={controls.needsEnabled}
+              className={`sr-needs-switch${controls.needsEnabled ? " active" : ""}`}
+              onClick={() => handleChangeControls({ needsEnabled: !controls.needsEnabled })}
+              title="Opt-in Needs layer: shared individual Vitality + World Resource Sites requiring teaming on stubborn sites"
+            >
+              <span className="sr-needs-dot" aria-hidden="true" />
+              <span>Needs</span>
+              <span className="sr-needs-state">{controls.needsEnabled ? "ON" : "OFF"}</span>
+            </button>
+            <ExplainButton
+              open={explainKey === "needs"}
+              onClick={(from) => explainProps("needs").onExplain(from)}
+            />
+          </div>
         </div>
       </div>
 

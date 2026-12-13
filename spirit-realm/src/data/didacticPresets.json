@@ -1,6 +1,41 @@
 {
   "presets": [
     {
+      "id": "solo",
+      "label": "Solo",
+      "summary": "Lone active-inference agent foraging across soft emerald resources and stubborn team sites.",
+      "warmupSteps": 6,
+      "params": {
+        "nAgents": 1,
+        "needsEnabled": true,
+        "arenaRadius": 0.92,
+        "terrainMode": "uniform",
+        "lambdaBase": 1.35,
+        "etaW": 0.68,
+        "piWorld": 1.05,
+        "envAmp": 0.25,
+        "envGrainMode": "smooth_field",
+        "envDriftSpeed": 0.06,
+        "piBms": 2.4,
+        "c0": 1.0,
+        "piConformity": 0.2,
+        "piAuth": 1.6,
+        "piSelf": 0.35,
+        "kRing": 1.65,
+        "gBinary": 0.0,
+        "kappaE": 12.0,
+        "ePref": 0.55,
+        "kappaG": 0.08,
+        "g0": 0.65,
+        "cruiseSpeed": 0.38,
+        "velAlign": 3.0,
+        "noiseX": 0.008,
+        "noiseB": 0.06,
+        "commCut": false,
+        "presetLayout": "default"
+      }
+    },
+    {
       "id": "flock",
       "label": "Flock",
       "summary": "Open 24-agent swarm roaming freely with shared movement and flat trust.",
@@ -159,6 +194,14 @@
       "targetControls": { "agencyDrive": 0.95, "worldMalleability": 0.85 },
       "duration": 1.5,
       "focusRole": "apex"
+    },
+    "needs": {
+      "key": "needs",
+      "label": "Try Solo Quest (N = 1)",
+      "presetId": "solo",
+      "clearSelection": true,
+      "targetControls": { "worldMalleability": 0.55 },
+      "duration": 0.9
     }
   },
   "termForces": {
